@@ -106,8 +106,22 @@ func TestNewTransport_HasOneIdleConnectionPerWorker(t *testing.T) {
 	if transport.MaxIdleConnsPerHost != 77 {
 		t.Errorf("MaxIdleConnsPerHost = %d, want the worker count 77", transport.MaxIdleConnsPerHost)
 	}
+	if transport.MaxIdleConns != 256 {
+		t.Errorf("MaxIdleConns = %d, want the 256 of the MinIO library, which is enough for 77 workers", transport.MaxIdleConns)
+	}
 	if transport.TLSClientConfig != nil {
 		t.Error("TLS is configured although useSSL is false")
+	}
+
+	// The limit for all hosts caps the one per host, so it must not be lower
+	cfg.Db.WorkerCount = 1000
+	transport, err = newTransport(cfg)
+	if err != nil {
+		t.Fatalf("newTransport with 1000 workers failed: %v", err)
+	}
+	if transport.MaxIdleConnsPerHost != 1000 || transport.MaxIdleConns != 1000 {
+		t.Errorf("idle connections per host and in total = %d and %d, want 1000 for 1000 workers",
+			transport.MaxIdleConnsPerHost, transport.MaxIdleConns)
 	}
 
 	cfg.Blob.UseSSL = true

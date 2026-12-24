@@ -279,8 +279,8 @@ func TestRead_RetriesServerErrorsThreeTimes(t *testing.T) {
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Read error = %v, want ErrUnavailable", err)
 	}
-	if attempts.Load() != maxRetries {
-		t.Errorf("object store was asked %d times, want %d", attempts.Load(), maxRetries)
+	if attempts.Load() != 3 {
+		t.Errorf("object store was asked %d times, want 3", attempts.Load())
 	}
 }
 
