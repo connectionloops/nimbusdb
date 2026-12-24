@@ -1,0 +1,93 @@
+# Publishes connectionloops/nimbusdb from main: tests, then a git tag, then the image under that version and `latest`.
+#
+# The tag comes first because it reserves the version. If publishing the image fails, re-run the workflow: the commit
+# keeps its version. A version that is already on Docker Hub is never overwritten.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One release at a time. GitHub keeps only the newest waiting run, which then covers the commits of the skipped ones.
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    # workflow_dispatch can be started from any branch, so every job here depends on this check.
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/test.yml
+
+  publish:
+    name: Tag and publish
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # push the version tag
+    env:
+      IMAGE: docker.io/connectionloops/nimbusdb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the version comes from the tags and commits
+
+      - name: Check that this is still the newest commit
+        id: head
+        # Re-running an old release must not move `latest` backwards. The newer commit has a run of its own.
+        run: |
+          newest=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [ "$newest" = "$GITHUB_SHA" ]; then
+            echo "newest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::main has moved on to $newest, so $GITHUB_SHA is not released."
+          fi
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.head.outputs.newest
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.head.outputs.newest
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Tag the version
+        id: version
+        if: steps.head.outputs.newest
+        run: |
+          version=$(.github/scripts/next-version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git rev-parse --verify --quiet "refs/tags/$version" >/dev/null; then
+            echo "$version already points at this commit."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag --annotate "$version" --message "Release $version"
+            git push origin "refs/tags/$version"
+          fi
+
+      - name: Publish the image
+        if: steps.head.outputs.newest
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if found=$(docker buildx imagetools inspect "$IMAGE:$VERSION" 2>&1); then
+            echo "$IMAGE:$VERSION is already published."
+          elif [[ $found != *": not found"* ]]; then
+            echo "::error::Cannot tell whether $IMAGE:$VERSION exists: $found"
+            exit 1
+          else
+            docker buildx build --push --platform linux/amd64,linux/arm64 \
+              --build-arg "VERSION=$VERSION" \
+              --build-arg "COMMIT=$(git rev-parse --short HEAD)" \
+              --build-arg "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              --tag "$IMAGE:$VERSION" .
+          fi
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:$VERSION"

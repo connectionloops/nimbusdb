@@ -1,74 +1,38 @@
-# Binaries for programs and plugins
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
-NimbusDb
-
-# Project-specific binaries
+# Build output
+/bin/
 /NimbusDb
-/main
+/nimbusdb
+/vendor/
+__debug_bin*
 
-# Test binary, built with `go test -c`
+# Tests, coverage and profiles
 *.test
-
-# Output of the go coverage tool, specifically when used with LiteIDE
 *.out
+/.coverage/
 
-# Dependency directories (also used by godep)
-vendor/
-
-# Go workspace file
+# Go workspace files are personal
 go.work
 go.work.sum
 
-# Build output
-/bin/
-/dist/
-/build/
+# Local settings and secrets
+.env
+.env.*
+*.creds
+config.local.*
+*.local.yaml
+*.local.yml
 
-# IDE and editor files
+# Logs and temporary files
+*.log
+*.tmp
+tmp/
+temp/
+
+# Editors and operating systems
 .idea/
 .vscode/
 *.swp
 *.swo
 *~
 .DS_Store
-
-# Environment files
-.env
-.env.local
-.env.*.local
-
-# Logs
-*.log
-
-# Temporary files
-tmp/
-temp/
-*.tmp
-
-# OS-specific files
-.DS_Store
-.DS_Store?
-._*
-.Spotlight-V100
-.Trashes
-ehthumbs.db
 Thumbs.db
-
-# Air (live reload tool) tmp directory
-tmp/
-
-# Delve debugger
-__debug_bin
-
-# Output of go mod vendor
-vendor/
-
-# Local configuration files (if any)
-config.local.*
-*.local.yaml
-*.local.yml
-

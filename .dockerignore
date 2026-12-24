@@ -1,54 +1,25 @@
-# Git
-.git
-.gitignore
-.gitattributes
+# Keep the build context to what `go build` needs, so unrelated edits do not invalidate the build cache.
+# A deny-list, because Podman does not support re-including files by pattern below an ignored directory.
 
-# Documentation
-*.md
-README.md
-LICENSE
-devdocs/
-AGENTS.md
+# Hidden files: git data, local settings, secrets
+.*
+**/.env*
 
-# CI/CD
-.github/
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Build artifacts
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
-*.test
-*.out
-nimbusdb
-
-# Test files
-*_test.go
+# Not part of the server
+e2e
+deploy
+devdocs
+**/*.md
 **/*_test.go
+compose.yaml
+doppler.yaml
+Dockerfile
+Makefile
+LICENSE
 
-# Temporary files
-tmp/
-temp/
-*.tmp
-*.log
-
-# Docker
-Dockerfile*
-.dockerignore
-docker-compose*.yml
-
-# CI/CD plans
-*.plan.md
-
+# Local build output
+bin
+NimbusDb
+**/*.test
+**/*.out
+**/*.log

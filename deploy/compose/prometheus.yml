@@ -1,0 +1,8 @@
+# Prometheus for the local compose stack: scrapes NimbusDb and nothing else.
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: nimbusdb
+    static_configs:
+      - targets: ["nimbusdb:8080"]

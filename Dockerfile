@@ -1,67 +1,52 @@
-# Build stage
-FROM golang:1.25-alpine AS builder
+# NimbusDb server image: one static binary, CA certificates and a tiny busybox for the health check.
+#
+#   docker build --build-arg VERSION=v1.2.3 .      release-like build
+#   docker build --build-arg COVER=1 .             server that records statement coverage into GOCOVERDIR
+#
+# Podman drops HEALTHCHECK unless told otherwise: podman build --format docker .
 
-# Install build dependencies
-RUN apk add --no-cache git ca-certificates tzdata
+# The builder runs on the build machine's own architecture and cross-compiles, which is much faster than emulation.
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
+WORKDIR /src
 
-# Set working directory
-WORKDIR /build
-
-# Copy go mod files
+# Dependencies change less often than code, so they get their own layer.
 COPY go.mod go.sum ./
-
-# Download dependencies
 RUN go mod download
 
-# Copy source code
 COPY . .
+ARG TARGETOS TARGETARCH
+ARG VERSION=dev COMMIT=unknown BUILD_DATE=unknown
+ARG COVER=
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath ${COVER:+-cover -coverpkg=./...} \
+    -ldflags="-s -w -X NimbusDb/version.Version=$VERSION -X NimbusDb/version.Commit=$COMMIT -X NimbusDb/version.BuildDate=$BUILD_DATE" \
+    -o /nimbusdb .
 
-# Build arguments
-ARG VERSION=dev
-ARG COMMIT=unknown
-ARG BUILD_DATE=unknown
+# Statically linked busybox for the target architecture.
+FROM docker.io/library/busybox:1.37-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d AS busybox
 
-# Build the application
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
-    -ldflags="-w -s -X 'NimbusDb/version.Version=${VERSION}' -X 'NimbusDb/version.Commit=${COMMIT}' -X 'NimbusDb/version.BuildDate=${BUILD_DATE}'" \
-    -o nimbusdb \
-    .
+FROM scratch
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=busybox /bin/busybox /bin/busybox
+# Owned by root: the runtime user can run the server but not replace it.
+COPY --from=builder /nimbusdb /usr/local/bin/nimbusdb
 
-# Final stage
-FROM alpine:latest
+# Numeric, so Kubernetes can verify runAsNonRoot.
+USER 65532:65532
+WORKDIR /
 
-# Install ca-certificates for HTTPS, tzdata for timezone support, and wget for health checks
-RUN apk --no-cache add ca-certificates tzdata wget
-
-# Create non-root user
-RUN addgroup -g 1000 nimbusdb && \
-    adduser -D -u 1000 -G nimbusdb nimbusdb
-
-# Set working directory
-WORKDIR /app
-
-# Copy binary from builder
-COPY --from=builder /build/nimbusdb /app/nimbusdb
-
-# Create health check script
-RUN echo '#!/bin/sh' > /app/healthcheck.sh && \
-    echo 'PORT=${HEALTH_PORT:-8080}' >> /app/healthcheck.sh && \
-    echo 'wget --no-verbose --tries=1 --spider "http://localhost:${PORT}/health" || exit 1' >> /app/healthcheck.sh && \
-    chmod +x /app/healthcheck.sh
-
-# Change ownership to non-root user
-RUN chown -R nimbusdb:nimbusdb /app
-
-# Switch to non-root user
-USER nimbusdb
-
-# Expose health check port (default 8080, can be overridden via HEALTH_PORT env var)
 EXPOSE 8080
 
-# Health check using HTTP endpoint (uses HEALTH_PORT env var, defaults to 8080)
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD /app/healthcheck.sh
+# busybox wget sends GET. The shell is only needed to read HEALTH_PORT when the container runs.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD ["/bin/busybox", "sh", "-c", "exec /bin/busybox wget -q -O /dev/null \"http://127.0.0.1:${HEALTH_PORT:-8080}/health\""]
 
-# Run the application
-CMD ["./nimbusdb"]
+ENTRYPOINT ["/usr/local/bin/nimbusdb"]
 
+ARG VERSION=dev COMMIT=unknown BUILD_DATE=unknown
+LABEL org.opencontainers.image.title="NimbusDb" \
+      org.opencontainers.image.description="Database on object storage, spoken to over NATS" \
+      org.opencontainers.image.source="https://github.com/connectionloops/nimbusdb" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="$VERSION" \
+      org.opencontainers.image.revision="$COMMIT" \
+      org.opencontainers.image.created="$BUILD_DATE"
