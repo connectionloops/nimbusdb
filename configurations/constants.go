@@ -31,6 +31,10 @@ const (
 	// DefaultLogLevel is the default logging level
 	DefaultLogLevel = LogLevelInfo
 
+	// DefaultShutdownTimeout is the default limit for the whole graceful shutdown.
+	// It stays below the 30s Kubernetes waits by default before it kills a pod.
+	DefaultShutdownTimeout = 25 * time.Second
+
 	// DefaultDeleteMarkerCleanupDelayDays is the default delay in days before delete markers are cleaned up
 	DefaultDeleteMarkerCleanupDelayDays = 1
 
@@ -42,10 +46,6 @@ const (
 
 	// DefaultNATSSubjectPrefix is the default subject prefix for NATS
 	DefaultNATSSubjectPrefix = "nimbus"
-
-	// DefaultNATSDrainTimeout is the default limit for the whole graceful shutdown.
-	// It stays below the 30s Kubernetes waits by default before it kills a pod.
-	DefaultNATSDrainTimeout = 25 * time.Second
 
 	// DefaultDbWorkerCount is the default number of workers
 	DefaultDbWorkerCount = 64

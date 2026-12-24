@@ -82,7 +82,7 @@ func TestDrainingServerIsNotReadyButAlive(t *testing.T) {
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	// Neither limit may end the shutdown while the test is looking. Opening the gate does.
-	server := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "5m", "NATS_DRAIN_TIMEOUT": "4m"})
+	server := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "5m", "SHUTDOWN_TIMEOUT": "4m"})
 	db := server.Connect()
 	bucket := db.NewBucket()
 	open := holdOneRequest(t, gate, db, bucket)
@@ -111,7 +111,7 @@ func TestShutdownHasATimeLimit(t *testing.T) {
 	t.Parallel()
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
-	server := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "5m", "NATS_DRAIN_TIMEOUT": "2s"})
+	server := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "5m", "SHUTDOWN_TIMEOUT": "2s"})
 	db := server.Connect()
 	holdOneRequest(t, gate, db, db.NewBucket())
 

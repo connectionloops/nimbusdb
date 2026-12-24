@@ -139,7 +139,7 @@ func (s *Server) Start() error {
 
 	err := s.subscribeAll()
 	if err != nil {
-		stopCtx, cancel := context.WithTimeout(context.Background(), s.cfg.NATS.NatsDrainTimeout)
+		stopCtx, cancel := context.WithTimeout(context.Background(), s.cfg.ShutdownTimeout)
 		defer cancel()
 		err = errors.Join(err, s.Shutdown(stopCtx))
 	}

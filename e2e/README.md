@@ -197,7 +197,7 @@ Tests without a prefix are in `functional`. C = `consistency`, R = `resilience`,
 | Create-only is atomic everywhere | C `TestCreateOnlyRaceInOneInstance`, C `TestCreateOnlyRaceAcrossInstances` |
 | Shutdown answers what was accepted, exit code 0 | `TestIdleServerStopsCleanly`, `TestShutdownUnderLoadAnswersEverything`, R `TestServerRestartUnderLoad`, R `TestRollingRestartIsInvisible` |
 | Shutdown order: not ready first, HTTP last | `TestDrainingServerIsNotReadyButAlive` |
-| Shutdown limit, exit code 1 when requests are abandoned | `TestShutdownHasATimeLimit`, `TestDefaultDrainTimeout`, R `TestShutdownDuringNATSOutage` |
+| Shutdown limit, exit code 1 when requests are abandoned | `TestShutdownHasATimeLimit`, `TestDefaultShutdownTimeout`, R `TestShutdownDuringNATSOutage` |
 | **NATS connection** | |
 | Reconnects without limit | R `TestNATSOutageLongerThanTwoMinutes`, R `TestNATSRestart` |
 | Reconnects after repeated login errors | R `TestNATSRejectsTheLoginForAWhile` |
@@ -222,7 +222,7 @@ Tests without a prefix are in `functional`. C = `consistency`, R = `resilience`,
 | Metric types, label names, label values, buckets; help texts are free | `TestEveryRequestIsCounted`, `TestHostileHeadersStayOutOfMetrics` |
 | **Configuration** | |
 | The rules of the table; exit code exactly 1 | `TestInvalidSettingsFailStartup`, `TestValidSettingsAreAccepted`, `TestShardCountSetting`, `TestHealthPortSetting`, `TestSubjectPrefixSeparatesServers` |
-| Defaults: shards, workers, queue, request and drain timeout, HTTP port, prefix | `TestShardCountSetting`, `TestDefaults`, `TestDefaultDrainTimeout`, `TestLeastNATSPermissions` |
+| Defaults: shards, workers, queue, request and shutdown timeout, HTTP port, prefix | `TestShardCountSetting`, `TestDefaults`, `TestDefaultShutdownTimeout`, `TestLeastNATSPermissions` |
 | Default `nats.url` | not testable in a lab, where nothing listens on the local host of the container |
 | Variables of other tools are ignored | `TestValidSettingsAreAccepted` |
 | An empty variable counts as unset | the shared stack: `compose.yaml` passes several empty ones |

@@ -19,6 +19,10 @@ type Config struct {
 	// LogLevel is one of trace, debug, info, warn or error (case-insensitive). Env: LOG_LEVEL.
 	LogLevel string `yaml:"logLevel"`
 
+	// ShutdownTimeout limits the whole graceful shutdown.
+	// Must be at least MinTimeout. Env: SHUTDOWN_TIMEOUT.
+	ShutdownTimeout time.Duration `yaml:"shutdownTimeout"`
+
 	// Blob configures the object store.
 	Blob BlobConfig `yaml:"blob"`
 
@@ -42,10 +46,6 @@ type NATSConfig struct {
 	// SubjectPrefix is the start of every subject NimbusDb listens on. It may have
 	// several dot-separated tokens, none of them empty. Env: NATS_SUBJECT_PREFIX.
 	SubjectPrefix string `yaml:"subjectPrefix"`
-
-	// NatsDrainTimeout limits the whole graceful shutdown, not only the NATS part.
-	// Must be at least MinTimeout. Env: NATS_DRAIN_TIMEOUT.
-	NatsDrainTimeout time.Duration `yaml:"natsDrainTimeout"`
 }
 
 // BlobConfig holds the configuration for the S3 compatible object store.

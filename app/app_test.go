@@ -126,9 +126,9 @@ func TestShutdown_AnswersEverythingAndFlushesReplies(t *testing.T) {
 	}
 }
 
-func TestShutdown_GivesUpAtTheDrainTimeout(t *testing.T) {
+func TestShutdown_GivesUpAtTheShutdownTimeout(t *testing.T) {
 	env := startApp(t, &natsserver.Options{}, func(cfg *configurations.Config) {
-		cfg.NATS.NatsDrainTimeout = 100 * time.Millisecond
+		cfg.ShutdownTimeout = 100 * time.Millisecond
 	}, Options{})
 	entered, _ := blockS3(t, env.s3)
 	env.send(shardRequest("0", "stuck", "data"))

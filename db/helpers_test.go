@@ -213,7 +213,7 @@ type harness struct {
 func testConfig() *configurations.Config {
 	cfg := &configurations.Config{ShardCount: 4}
 	cfg.NATS.SubjectPrefix = "nimbus"
-	cfg.NATS.NatsDrainTimeout = testWait
+	cfg.ShutdownTimeout = testWait
 	cfg.Db.WorkerCount = 4
 	cfg.Db.WorkerQueueSize = 16
 	cfg.Db.RequestTimeout = testWait

@@ -7,6 +7,7 @@
 shardCount: 16
 healthPort: 8080
 logLevel: debug
+shutdownTimeout: 25s
 blob:
   endpoint: localhost:19000
   accessKeyID: nimbusdb
@@ -18,7 +19,6 @@ nats:
   url: nats://nimbusdb-server:throwaway-server-password@localhost:14222
   # creds: the content of a creds file, only needed when the server asks for one
   subjectPrefix: nimbus
-  natsDrainTimeout: 25s
 db:
   workerCount: 64
   workerQueueSize: 16

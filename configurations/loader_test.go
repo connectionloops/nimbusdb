@@ -15,6 +15,7 @@ const fullYAML = `
 shardCount: 32
 healthPort: 9090
 logLevel: warn
+shutdownTimeout: 5s
 blob:
   endpoint: yaml-store:9000
   accessKeyID: yaml-key
@@ -26,7 +27,6 @@ nats:
   url: nats://yaml-nats:4222
   creds: "BEGIN NATS USER JWT yaml"
   subjectPrefix: yaml.prefix
-  natsDrainTimeout: 5s
 db:
   workerCount: 8
   workerQueueSize: 9
@@ -36,9 +36,10 @@ db:
 // fullYAMLConfig returns the configuration that fullYAML describes.
 func fullYAMLConfig() Config {
 	return Config{
-		ShardCount: 32,
-		HealthPort: 9090,
-		LogLevel:   "warn",
+		ShardCount:      32,
+		HealthPort:      9090,
+		LogLevel:        "warn",
+		ShutdownTimeout: 5 * time.Second,
 		Blob: BlobConfig{
 			Endpoint:                          "yaml-store:9000",
 			AccessKeyID:                       "yaml-key",
@@ -48,10 +49,9 @@ func fullYAMLConfig() Config {
 			NonCurrentVersionCleanupDelayDays: 3,
 		},
 		NATS: NATSConfig{
-			URL:              "nats://yaml-nats:4222",
-			Creds:            "BEGIN NATS USER JWT yaml",
-			SubjectPrefix:    "yaml.prefix",
-			NatsDrainTimeout: 5 * time.Second,
+			URL:           "nats://yaml-nats:4222",
+			Creds:         "BEGIN NATS USER JWT yaml",
+			SubjectPrefix: "yaml.prefix",
 		},
 		Db: DbConfig{WorkerCount: 8, WorkerQueueSize: 9, RequestTimeout: 1500 * time.Millisecond},
 	}
@@ -67,9 +67,10 @@ func TestLoad_Defaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Config{
-		ShardCount: 16,
-		HealthPort: 8080,
-		LogLevel:   "info",
+		ShardCount:      16,
+		HealthPort:      8080,
+		LogLevel:        "info",
+		ShutdownTimeout: 25 * time.Second,
 		Blob: BlobConfig{
 			Endpoint:                          "store:9000",
 			AccessKeyID:                       "key-id",
@@ -78,9 +79,8 @@ func TestLoad_Defaults(t *testing.T) {
 			NonCurrentVersionCleanupDelayDays: 1,
 		},
 		NATS: NATSConfig{
-			URL:              "nats://localhost:4222",
-			SubjectPrefix:    "nimbus",
-			NatsDrainTimeout: 25 * time.Second,
+			URL:           "nats://localhost:4222",
+			SubjectPrefix: "nimbus",
 		},
 		Db: DbConfig{WorkerCount: 64, WorkerQueueSize: 16, RequestTimeout: 10 * time.Second},
 	}
@@ -122,7 +122,7 @@ func TestLoad_EnvOverridesYAML(t *testing.T) {
 		{"NATS_URL", "nats://env:1", func(c *Config) { c.NATS.URL = "nats://env:1" }},
 		{"NATS_CREDS", testCreds, func(c *Config) { c.NATS.Creds = testCreds }},
 		{"NATS_SUBJECT_PREFIX", "env", func(c *Config) { c.NATS.SubjectPrefix = "env" }},
-		{"NATS_DRAIN_TIMEOUT", "7s", func(c *Config) { c.NATS.NatsDrainTimeout = 7 * time.Second }},
+		{"SHUTDOWN_TIMEOUT", "7s", func(c *Config) { c.ShutdownTimeout = 7 * time.Second }},
 		{"DB_WORKER_COUNT", "7", func(c *Config) { c.Db.WorkerCount = 7 }},
 		{"DB_WORKER_QUEUE_SIZE", "7", func(c *Config) { c.Db.WorkerQueueSize = 7 }},
 		{"DB_REQUEST_TIMEOUT", "7ms", func(c *Config) { c.Db.RequestTimeout = 7 * time.Millisecond }},
@@ -191,7 +191,7 @@ func TestLoad_Limits(t *testing.T) {
 		{"NATS_SUBJECT_PREFIX", "nats.subjectPrefix",
 			[]string{"nimbus", "a.b.c", "A-1_b:c"},
 			[]string{".", ".a", "a.", "a..b", "a b", " ", "a.*", "a.>", "$SYS", "a\n"}},
-		{"NATS_DRAIN_TIMEOUT", "nats.natsDrainTimeout", []string{"1ms", "1h"}, []string{"0", "999us", "-1s"}},
+		{"SHUTDOWN_TIMEOUT", "shutdownTimeout", []string{"1ms", "1h"}, []string{"0", "999us", "-1s"}},
 		{"DB_WORKER_COUNT", "db.workerCount", []string{"1", "4096"}, []string{"0", "4097", "-1"}},
 		{"DB_WORKER_QUEUE_SIZE", "db.workerQueueSize", []string{"1", "65536"}, []string{"0", "65537", "-1"}},
 		{"DB_REQUEST_TIMEOUT", "db.requestTimeout", []string{"1ms", "1h"}, []string{"0", "999us", "-1s"}},
@@ -227,10 +227,10 @@ func TestLoad_UnparsableEnv(t *testing.T) {
 		"BLOB_USE_SSL":                          {"maybe"},
 		"BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS": {"1d"},
 		"BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS": {"1d"},
-		"NATS_DRAIN_TIMEOUT":                          {"25", "soon"},
-		"DB_WORKER_COUNT":                             {"many"},
-		"DB_WORKER_QUEUE_SIZE":                        {"many"},
-		"DB_REQUEST_TIMEOUT":                          {"10", "soon"},
+		"SHUTDOWN_TIMEOUT":     {"25", "soon"},
+		"DB_WORKER_COUNT":      {"many"},
+		"DB_WORKER_QUEUE_SIZE": {"many"},
+		"DB_REQUEST_TIMEOUT":   {"10", "soon"},
 	}
 	for name, values := range tests {
 		for _, value := range values {
@@ -291,7 +291,7 @@ func TestLoad_InvalidYAML(t *testing.T) {
 		{"removed nats.shutdownGracePeriod", "nats:\n  shutdownGracePeriod: 1s", []string{"shutdownGracePeriod"}},
 		{"duplicate key", "shardCount: 1\nshardCount: 2", []string{"shardCount"}},
 		{"wrong type", "shardCount: many", []string{"line 1", "int"}},
-		{"drain timeout without unit", "nats:\n  natsDrainTimeout: 25", []string{"line 2", "time.Duration"}},
+		{"shutdown timeout without unit", "logLevel: info\nshutdownTimeout: 25", []string{"line 2", "time.Duration"}},
 		{"request timeout without unit", "db:\n  requestTimeout: 10", []string{"line 2", "time.Duration"}},
 		{"second document", "shardCount: 1\n---\nshardCount: 2", []string{"only one YAML document"}},
 		{"second document that is broken", "shardCount: 1\n---\n{", []string{"only one YAML document"}},
@@ -526,7 +526,7 @@ func TestLoad_Logging(t *testing.T) {
 		`"blob.endpoint":"store:9000"`, `"blob.useSSL":false`,
 		`"blob.deleteMarkerCleanupDelayDays":1`, `"blob.nonCurrentVersionCleanupDelayDays":1`,
 		`"nats.url":"nats://xxxxx@a:1,nats://xxxxx@b:2"`, `"nats.credsProvided":true`,
-		`"nats.subjectPrefix":"nimbus"`, `"nats.natsDrainTimeout":"25s"`,
+		`"nats.subjectPrefix":"nimbus"`, `"shutdownTimeout":"25s"`,
 		`"db.workerCount":64`, `"db.workerQueueSize":16`, `"db.requestTimeout":"10s"`,
 	} {
 		if !strings.Contains(logged, want) {

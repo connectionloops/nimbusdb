@@ -23,6 +23,7 @@ func validate(cfg *Config) error {
 		checkRange("shardCount", cfg.ShardCount, MinShardCount, MaxShardCount),
 		checkRange("healthPort", cfg.HealthPort, 1, MaxPort),
 		logLevelError,
+		checkTimeout("shutdownTimeout", cfg.ShutdownTimeout),
 
 		checkBlobEndpoint(cfg.Blob.Endpoint),
 		checkRequired("blob.accessKeyID", cfg.Blob.AccessKeyID),
@@ -33,7 +34,6 @@ func validate(cfg *Config) error {
 		natsURLError,
 		checkNATSCreds(cfg.NATS.Creds),
 		checkSubjectPrefix(cfg.NATS.SubjectPrefix),
-		checkTimeout("nats.natsDrainTimeout", cfg.NATS.NatsDrainTimeout),
 
 		checkRange("db.workerCount", cfg.Db.WorkerCount, 1, MaxDbWorkerCount),
 		checkRange("db.workerQueueSize", cfg.Db.WorkerQueueSize, 1, MaxDbWorkerQueueSize),

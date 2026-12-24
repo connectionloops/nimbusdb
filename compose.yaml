@@ -8,7 +8,7 @@
 #   NIMBUS_NATS_PORT, NIMBUS_STORAGE_PORT, NIMBUS_HEALTH_PORT, NIMBUS_PROMETHEUS_PORT    host ports
 #   NATS_MAX_PAYLOAD       largest NATS message in bytes
 #   DB_WORKER_COUNT, DB_WORKER_QUEUE_SIZE, DB_REQUEST_TIMEOUT, SHARD_COUNT, LOG_LEVEL,
-#   NATS_DRAIN_TIMEOUT     passed to NimbusDb as they are; empty means "use NimbusDb's own default"
+#   SHUTDOWN_TIMEOUT       passed to NimbusDb as they are; empty means "use NimbusDb's own default"
 #
 # The "z" on mounted files lets containers read them on hosts with SELinux (Fedora, RHEL). Others ignore it.
 name: nimbusdb
@@ -70,7 +70,7 @@ services:
       HEALTH_PORT: 8080
       SHARD_COUNT: ${SHARD_COUNT:-}
       LOG_LEVEL: ${LOG_LEVEL:-}
-      NATS_DRAIN_TIMEOUT: ${NATS_DRAIN_TIMEOUT:-}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-}
       DB_WORKER_COUNT: ${DB_WORKER_COUNT:-}
       DB_WORKER_QUEUE_SIZE: ${DB_WORKER_QUEUE_SIZE:-}
       DB_REQUEST_TIMEOUT: ${DB_REQUEST_TIMEOUT:-}

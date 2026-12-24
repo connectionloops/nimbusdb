@@ -86,7 +86,7 @@ func testConfig(natsURL string, fake *s3fake.Server) *configurations.Config {
 	cfg := &configurations.Config{ShardCount: 2, HealthPort: 0, LogLevel: "debug"}
 	cfg.NATS.URL = natsURL
 	cfg.NATS.SubjectPrefix = "nimbus"
-	cfg.NATS.NatsDrainTimeout = testWait
+	cfg.ShutdownTimeout = testWait
 	cfg.Blob.Endpoint = fake.Endpoint()
 	cfg.Blob.AccessKeyID = "test-key"
 	cfg.Blob.SecretAccessKey = "test-secret"

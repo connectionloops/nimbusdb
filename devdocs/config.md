@@ -34,6 +34,7 @@ All instances that serve the same subject prefix must use the same `shardCount` 
 | `shardCount` | `SHARD_COUNT` | `16` | 1 to 256 | Number of shard subjects. Clients calculate shard ids from it, so changing it later changes the shard of most objects. |
 | `healthPort` | `HEALTH_PORT` | `8080` | 1 to 65535 | Port for `/health`, `/ready` and `/metrics`. In a container set it with `HEALTH_PORT`: the health check of the image reads only that variable, not the YAML file. |
 | `logLevel` | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn` or `error`, in any case | Logs go to stderr: readable text on a terminal, JSON otherwise |
+| `shutdownTimeout` | `SHUTDOWN_TIMEOUT` | `25s` | at least `1ms` | Limit for the whole [shutdown](/devdocs/README.md#shutdown) |
 
 ### Object store
 
@@ -56,7 +57,6 @@ All instances that serve the same subject prefix must use the same `shardCount` 
 | `nats.url` | `NATS_URL` | `nats://localhost:4222` | valid URLs | One URL, or several separated by commas. From the second on, a URL with credentials needs its scheme (`nats://`). |
 | `nats.creds` | `NATS_CREDS` | - | content of a creds file | See [Secrets](#secrets) |
 | `nats.subjectPrefix` | `NATS_SUBJECT_PREFIX` | `nimbus` | tokens of letters, digits, `_`, `-` and `:`, separated by single dots | Start of all [subjects](/devdocs/api.md) |
-| `nats.natsDrainTimeout` | `NATS_DRAIN_TIMEOUT` | `25s` | at least `1ms` | Limit for the whole [shutdown](/devdocs/README.md#shutdown), not only for NATS |
 
 ### Request processing
 
@@ -70,8 +70,8 @@ Things to keep in mind when you change them:
 
 - The workers hold at most `workerCount × (workerQueueSize + 1)` requests, 1088 by default. In the worst case each is as
   large as the `max_payload` of NATS, so the defaults with 1 MiB messages can need about 1.1 GiB.
-- `nats.natsDrainTimeout` should be longer than `db.requestTimeout`, or a shutdown can cut off running requests.
-- Whatever stops the process should wait longer than `nats.natsDrainTimeout` before it kills it. The default fits the 30 s
+- `shutdownTimeout` should be longer than `db.requestTimeout`, or a shutdown can cut off running requests.
+- Whatever stops the process should wait longer than `shutdownTimeout` before it kills it. The default fits the 30 s
   of Kubernetes.
 - Clients should wait longer than `db.requestTimeout` for a reply.
 

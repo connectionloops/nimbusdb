@@ -104,19 +104,19 @@ func TestNATSRestartUnderLoad(t *testing.T) {
 // succeed then, but the time limit still holds.
 func TestShutdownDuringNATSOutage(t *testing.T) {
 	t.Parallel()
-	const drainTimeout = 5 * time.Second
+	const shutdownTimeout = 5 * time.Second
 	lab := harness.NewLab(t)
-	server := lab.StartServer(harness.Env{"NATS_DRAIN_TIMEOUT": drainTimeout.String()})
+	server := lab.StartServer(harness.Env{"SHUTDOWN_TIMEOUT": shutdownTimeout.String()})
 	lab.NATS.Stop()
 	server.WaitUntilNotReady(5 * time.Second)
 
 	server.Terminate()
 	terminated := time.Now()
-	code := server.ExitCode(drainTimeout + 5*time.Second)
+	code := server.ExitCode(shutdownTimeout + 5*time.Second)
 	took := time.Since(terminated)
 	t.Logf("exit code %d after %v", code, took.Round(time.Millisecond))
 	// No request is open, so a quick end is a clean one. A server that insists on draining runs into the limit.
-	if timedOut := took > drainTimeout-time.Second; code != 0 && (code != 1 || !timedOut) {
-		t.Errorf("exit code %d after %v, want 0, or 1 when the limit of %v is reached", code, took, drainTimeout)
+	if timedOut := took > shutdownTimeout-time.Second; code != 0 && (code != 1 || !timedOut) {
+		t.Errorf("exit code %d after %v, want 0, or 1 when the limit of %v is reached", code, took, shutdownTimeout)
 	}
 }

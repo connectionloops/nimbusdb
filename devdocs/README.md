@@ -82,7 +82,7 @@ SIGINT and SIGTERM start a graceful shutdown. The order matters:
 5. Drain the NATS connection, so the last replies reach the NATS server.
 6. Stop the HTTP server. `/health` answers until then.
 
-`nats.natsDrainTimeout` limits all steps together. If it runs out, NimbusDb logs what it gave up, closes the connection and
+`shutdownTimeout` limits all steps together. If it runs out, NimbusDb logs what it gave up, closes the connection and
 exits with code 1. After a clean shutdown the exit code is 0.
 
 During a NATS outage step 2 closes the subscriptions without draining, because there is nobody to ask.

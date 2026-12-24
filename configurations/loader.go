@@ -47,17 +47,17 @@ func Load(path string) (*Config, error) {
 // defaultConfig returns a configuration with every default filled in.
 func defaultConfig() *Config {
 	return &Config{
-		ShardCount: DefaultShardCount,
-		HealthPort: DefaultHealthPort,
-		LogLevel:   DefaultLogLevel,
+		ShardCount:      DefaultShardCount,
+		HealthPort:      DefaultHealthPort,
+		LogLevel:        DefaultLogLevel,
+		ShutdownTimeout: DefaultShutdownTimeout,
 		Blob: BlobConfig{
 			DeleteMarkerCleanupDelayDays:      DefaultDeleteMarkerCleanupDelayDays,
 			NonCurrentVersionCleanupDelayDays: DefaultNonCurrentVersionCleanupDelayDays,
 		},
 		NATS: NATSConfig{
-			URL:              DefaultNATSURL,
-			SubjectPrefix:    DefaultNATSSubjectPrefix,
-			NatsDrainTimeout: DefaultNATSDrainTimeout,
+			URL:           DefaultNATSURL,
+			SubjectPrefix: DefaultNATSSubjectPrefix,
 		},
 		Db: DbConfig{
 			WorkerCount:     DefaultDbWorkerCount,
@@ -148,6 +148,7 @@ func applyEnv(cfg *Config) error {
 		override(&cfg.ShardCount, "SHARD_COUNT", strconv.Atoi),
 		override(&cfg.HealthPort, "HEALTH_PORT", strconv.Atoi),
 		override(&cfg.LogLevel, "LOG_LEVEL", asString),
+		override(&cfg.ShutdownTimeout, "SHUTDOWN_TIMEOUT", time.ParseDuration),
 
 		override(&cfg.Blob.Endpoint, "BLOB_ENDPOINT", asString),
 		override(&cfg.Blob.AccessKeyID, "BLOB_ACCESS_KEY_ID", asString),
@@ -159,7 +160,6 @@ func applyEnv(cfg *Config) error {
 		override(&cfg.NATS.URL, "NATS_URL", asString),
 		override(&cfg.NATS.Creds, "NATS_CREDS", asString),
 		override(&cfg.NATS.SubjectPrefix, "NATS_SUBJECT_PREFIX", asString),
-		override(&cfg.NATS.NatsDrainTimeout, "NATS_DRAIN_TIMEOUT", time.ParseDuration),
 
 		override(&cfg.Db.WorkerCount, "DB_WORKER_COUNT", strconv.Atoi),
 		override(&cfg.Db.WorkerQueueSize, "DB_WORKER_QUEUE_SIZE", strconv.Atoi),
@@ -193,6 +193,7 @@ func logConfig(cfg *Config) {
 		Int("shardCount", cfg.ShardCount).
 		Int("healthPort", cfg.HealthPort).
 		Str("logLevel", cfg.LogLevel).
+		Str("shutdownTimeout", cfg.ShutdownTimeout.String()).
 		Str("blob.endpoint", cfg.Blob.Endpoint).
 		Bool("blob.useSSL", cfg.Blob.UseSSL).
 		Int("blob.deleteMarkerCleanupDelayDays", cfg.Blob.DeleteMarkerCleanupDelayDays).
@@ -200,7 +201,6 @@ func logConfig(cfg *Config) {
 		Str("nats.url", RedactNATSURL(cfg.NATS.URL)).
 		Bool("nats.credsProvided", cfg.NATS.Creds != "").
 		Str("nats.subjectPrefix", cfg.NATS.SubjectPrefix).
-		Str("nats.natsDrainTimeout", cfg.NATS.NatsDrainTimeout.String()).
 		Int("db.workerCount", cfg.Db.WorkerCount).
 		Int("db.workerQueueSize", cfg.Db.WorkerQueueSize).
 		Str("db.requestTimeout", cfg.Db.RequestTimeout.String()).

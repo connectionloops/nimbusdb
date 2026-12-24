@@ -100,7 +100,7 @@ func (a *App) connectNATS(extra []nats.Option) error {
 		nats.Name(connectionName),
 		nats.MaxReconnects(-1),
 		nats.IgnoreAuthErrorAbort(),
-		nats.DrainTimeout(a.cfg.NATS.NatsDrainTimeout),
+		nats.DrainTimeout(a.cfg.ShutdownTimeout),
 		nats.DisconnectErrHandler(a.onDisconnect),
 		nats.ReconnectHandler(a.onReconnect),
 		nats.ClosedHandler(a.onClosed),
@@ -196,7 +196,7 @@ func (a *App) HTTPAddr() string {
 	return a.http.Addr()
 }
 
-// Shutdown stops the instance gracefully within nats.natsDrainTimeout.
+// Shutdown stops the instance gracefully within shutdownTimeout.
 // The order matters: mark not ready, let the db server answer everything it has
 // received, drain the NATS connection so the last replies reach the NATS server, and
 // stop the HTTP server last so the shutdown can be observed until the end.
@@ -208,7 +208,7 @@ func (a *App) Shutdown() error {
 	// Mark as not ready to stop accepting new requests
 	a.stopping.Store(true)
 
-	ctx, cancel := context.WithTimeout(context.Background(), a.cfg.NATS.NatsDrainTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), a.cfg.ShutdownTimeout)
 	defer cancel()
 
 	err := a.server.Shutdown(ctx)
@@ -216,7 +216,7 @@ func (a *App) Shutdown() error {
 		err = a.drainNATS(ctx)
 	}
 	if err != nil {
-		log.Warn().Dur("timeout", a.cfg.NATS.NatsDrainTimeout).Msg("Graceful shutdown did not finish in time, closing NATS connection")
+		log.Warn().Dur("timeout", a.cfg.ShutdownTimeout).Msg("Graceful shutdown did not finish in time, closing NATS connection")
 		a.nc.Close()
 	}
 	return errors.Join(err, a.http.Shutdown(ctx))

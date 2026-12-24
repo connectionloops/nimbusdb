@@ -34,7 +34,7 @@ func TestInvalidSettingsFailStartup(t *testing.T) {
 		// Watch out: the nats command line tool uses this variable for a path.
 		"NATS_CREDS":           {"/run/secrets/nimbusdb.creds"},
 		"NATS_SUBJECT_PREFIX":  {"a..b", ".a", "a.", "a.*", ">", "a b", "$SYS", "nimbüs"},
-		"NATS_DRAIN_TIMEOUT":   {"25", "0s", "999us"},
+		"SHUTDOWN_TIMEOUT":     {"25", "0s", "999us"},
 		"DB_WORKER_COUNT":      {"0", "4097"},
 		"DB_WORKER_QUEUE_SIZE": {"0", "65537"},
 		"DB_REQUEST_TIMEOUT":   {"10", "0s", "-1s", "999us"},
@@ -66,11 +66,11 @@ func TestValidSettingsAreAccepted(t *testing.T) {
 	server := harness.CalmLab(t).StartServer(nil)
 	for title, settings := range map[string]harness.Env{
 		"lowest values": {
-			"DB_WORKER_COUNT": "1", "DB_WORKER_QUEUE_SIZE": "1", "NATS_DRAIN_TIMEOUT": "1ms", "DB_REQUEST_TIMEOUT": "1ms",
+			"DB_WORKER_COUNT": "1", "DB_WORKER_QUEUE_SIZE": "1", "SHUTDOWN_TIMEOUT": "1ms", "DB_REQUEST_TIMEOUT": "1ms",
 			"BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS": "1", "BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS": "1",
 		},
 		"most workers": {
-			"DB_WORKER_COUNT": "4096", "DB_WORKER_QUEUE_SIZE": "1", "NATS_DRAIN_TIMEOUT": "1m30s", "DB_REQUEST_TIMEOUT": "1h",
+			"DB_WORKER_COUNT": "4096", "DB_WORKER_QUEUE_SIZE": "1", "SHUTDOWN_TIMEOUT": "1m30s", "DB_REQUEST_TIMEOUT": "1h",
 			"BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS": "365", "BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS": "365",
 		},
 		"longest queue":            {"DB_WORKER_COUNT": "1", "DB_WORKER_QUEUE_SIZE": "65536"},
@@ -137,8 +137,8 @@ func TestDefaults(t *testing.T) {
 	many.Finish(requestTimeout + 5*time.Second).EveryRequestAnsweredOnce(t)
 }
 
-// TestDefaultDrainTimeout proves that a stuck shutdown ends after 25 s, before Kubernetes would kill the process.
-func TestDefaultDrainTimeout(t *testing.T) {
+// TestDefaultShutdownTimeout proves that a stuck shutdown ends after 25 s, before Kubernetes would kill the process.
+func TestDefaultShutdownTimeout(t *testing.T) {
 	t.Parallel()
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
@@ -217,6 +217,7 @@ func completeFile(prefix string, port int, endpoint string, changes map[string]s
 		{"shardCount", "3"},
 		{"healthPort", strconv.Itoa(port)},
 		{"logLevel", "debug"},
+		{"shutdownTimeout", "1s"},
 		{"blob", ""},
 		{"  endpoint", endpoint},
 		{"  accessKeyID", accessKey},
@@ -228,7 +229,6 @@ func completeFile(prefix string, port int, endpoint string, changes map[string]s
 		{"  url", "nats://nats:4222"},
 		{"  creds", `""`},
 		{"  subjectPrefix", prefix},
-		{"  natsDrainTimeout", "1s"},
 		{"db", ""},
 		{"  workerCount", "2"},
 		{"  workerQueueSize", "3"},
@@ -285,7 +285,7 @@ func TestEverySettingInTheFileHasAnEffect(t *testing.T) {
 	}
 	server.Kill()
 
-	// A second server from the same file shows its natsDrainTimeout of 1s. Its requests never expire by themselves,
+	// A second server from the same file shows its shutdownTimeout of 1s. Its requests never expire by themselves,
 	// so it does not matter how long the container engine takes to deliver the signal.
 	gate.Open()
 	patient := maps.Clone(fileOnly)
@@ -320,7 +320,7 @@ func TestConfigurationFile(t *testing.T) {
 		"shardCount": "257", "healthPort": "65536", "logLevel": "loud",
 		"  endpoint": "http://storage:9000", "  accessKeyID": "nobody", "  secretAccessKey": "wrong-secret", "  useSSL": "true",
 		"  deleteMarkerCleanupDelayDays": "366", "  nonCurrentVersionCleanupDelayDays": "366",
-		"  url": "nats://nats:1", "  creds": "/run/secrets/nimbusdb.creds", "  subjectPrefix": "a..b", "  natsDrainTimeout": "0s",
+		"  url": "nats://nats:1", "  creds": "/run/secrets/nimbusdb.creds", "  subjectPrefix": "a..b", "shutdownTimeout": "0s",
 		"  workerCount": "4097", "  workerQueueSize": "65537", "  requestTimeout": "0s",
 	} {
 		title := "wrong " + strings.TrimSpace(key)
