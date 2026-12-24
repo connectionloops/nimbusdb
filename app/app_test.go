@@ -95,7 +95,8 @@ func TestShutdown_AnswersEverythingAndFlushesReplies(t *testing.T) {
 		replies = append(replies, env.send(shardRequest("0", fmt.Sprintf("file-%d", i), "data")))
 	}
 	receive(t, entered, "a request to reach the object store")
-	// An invalid request is answered in the callback, after all messages before it were taken.
+	// The invalid request is a marker: the callback answers it itself, so its reply
+	// shows that the callbacks have taken every message sent before it.
 	if status, _ := env.request(shardRequest("0", "a/../b", "")); status != "400" {
 		t.Fatalf("invalid request = %s, want 400", status)
 	}
@@ -458,9 +459,10 @@ func authOptions(password string) *natsserver.Options {
 	return &natsserver.Options{Users: []*natsserver.User{{Username: "nimbus", Password: password}}}
 }
 
-// While credentials are rotated the NATS server can refuse NimbusDb several times in a
-// row. nats.go gives up after the second identical authentication error by default;
-// NimbusDb must keep trying until its credentials are accepted again.
+// The NATS server can refuse the credentials of NimbusDb several times in a row, for
+// example while its accounts are being changed. nats.go gives up after the second
+// identical authentication error by default; NimbusDb must keep trying until its
+// credentials are accepted again.
 func TestApp_KeepsReconnectingAfterRepeatedAuthErrors(t *testing.T) {
 	var attempts atomic.Int32
 	natsServer := startNATS(t, 0, authOptions("secret"))

@@ -4,9 +4,9 @@ import (
 	"NimbusDb/configurations"
 	"NimbusDb/internal/s3fake"
 	"io"
+	"net"
 	"net/http"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -189,17 +189,48 @@ func (env *environment) send(msg *nats.Msg) (await func() (string, string)) {
 	}
 }
 
-// httpGet returns status and body of a GET on the HTTP server at the given address.
+// httpGet returns status and body of a GET on the HTTP server at the given address,
+// or status 0 and the error text if there was no answer within testWait.
 func httpGet(t *testing.T, address, path string) (int, string) {
 	t.Helper()
-	_, port, _ := strings.Cut(address[strings.LastIndex(address, ":"):], ":")
-	response, err := http.Get("http://127.0.0.1:" + port + path)
+	client := http.Client{Timeout: testWait}
+	response, err := client.Get("http://" + dialAddress(t, address) + path)
 	if err != nil {
 		return 0, err.Error()
 	}
 	defer func() { _ = response.Body.Close() }()
 	body, _ := io.ReadAll(response.Body)
 	return response.StatusCode, string(body)
+}
+
+// dialAddress turns the address a server listens on into one that reaches this very
+// server. A server on all interfaces is dialled on the loopback address of the family
+// it listens on: Go listens on "[::]", and another process may hold the same port
+// number on an IPv4 address, in which case 127.0.0.1 would lead to that process.
+func dialAddress(t *testing.T, address string) string {
+	t.Helper()
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		t.Fatalf("invalid address %q: %v", address, err)
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+		if ip.To4() == nil && hasIPv6Loopback() {
+			host = "::1"
+		}
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// hasIPv6Loopback reports whether this machine has the address ::1. Containers without
+// IPv6 lack it, although a server on "[::]" still takes IPv4 connections there.
+func hasIPv6Loopback() bool {
+	listener, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		return false
+	}
+	_ = listener.Close()
+	return true
 }
 
 // eventually waits until the condition holds, checking it every few milliseconds.

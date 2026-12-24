@@ -30,13 +30,15 @@ func run(ctx context.Context, t *testing.T, args ...string) (int, string) {
 }
 
 // setEnvironment points the configuration at the given servers through environment
-// variables and returns the HTTP port it chose.
-func setEnvironment(t *testing.T, natsURL, blobEndpoint string) int {
+// variables and returns the address the HTTP server will listen on. The port is picked
+// the way the HTTP server binds it, on all interfaces, so that it is free for that.
+func setEnvironment(t *testing.T, natsURL, blobEndpoint string) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", ":0")
 	if err != nil {
 		t.Fatalf("listen failed: %v", err)
 	}
+	address := listener.Addr().String()
 	port := listener.Addr().(*net.TCPAddr).Port
 	_ = listener.Close()
 
@@ -47,7 +49,7 @@ func setEnvironment(t *testing.T, natsURL, blobEndpoint string) int {
 	t.Setenv("HEALTH_PORT", fmt.Sprint(port))
 	t.Setenv("SHARD_COUNT", "2")
 	t.Setenv("LOG_LEVEL", "error")
-	return port
+	return address
 }
 
 func TestRun_Version(t *testing.T) {
@@ -113,7 +115,7 @@ func TestRun_FailsWhenItCannotStart(t *testing.T) {
 func TestRun_ServesUntilCancelled(t *testing.T) {
 	natsServer := startNATS(t, 0, &natsserver.Options{})
 	fake := startS3(t)
-	port := setEnvironment(t, natsServer.ClientURL(), fake.Endpoint())
+	address := setEnvironment(t, natsServer.ClientURL(), fake.Endpoint())
 	configPath := filepath.Join(t.TempDir(), "config.yml")
 	if err := os.WriteFile(configPath, []byte("nats:\n  subjectPrefix: fromfile\n"), 0o600); err != nil {
 		t.Fatalf("failed to write the config file: %v", err)
@@ -130,7 +132,6 @@ func TestRun_ServesUntilCancelled(t *testing.T) {
 		done <- result{code, stdout}
 	}()
 
-	address := fmt.Sprintf("127.0.0.1:%d", port)
 	eventually(t, "the program to become ready", func() bool {
 		status, _ := httpGet(t, address, "/ready")
 		return status == 200
