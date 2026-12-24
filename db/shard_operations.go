@@ -113,7 +113,8 @@ func workerIndex(bucketName, fileName string, workerCount int) int {
 }
 
 // handle carries out a validated request and returns the response for it.
-// It is the only function that maps a request to a response.
+// It is where storage outcomes become responses. Invalid requests, requests for a full
+// queue, late requests and panics are answered by its callers.
 // params:
 //   - ctx: Carries the deadline of the request
 //   - req: The request, a point write or a point read

@@ -110,6 +110,45 @@ func TestStart_FailsWhenASubscriptionIsDenied(t *testing.T) {
 	}
 }
 
+// With several NATS URLs, one server may refuse the credentials while another accepts
+// them. nats.go keeps that refusal as the last error of the connection. It says
+// nothing about the subscriptions and must not fail the start.
+func TestStart_IgnoresAnErrorFromBeforeSubscribing(t *testing.T) {
+	refusing := startNATS(t, &natsserver.Options{Username: "other", Password: "other"})
+	accepting := startNATS(t, &natsserver.Options{Username: "nimbus", Password: "secret"})
+	urls := refusing.ClientURL() + "," + accepting.ClientURL()
+	cfg := testConfig()
+	nc := connect(t, urls, nats.UserInfo("nimbus", "secret"), nats.DontRandomize())
+	if !errors.Is(nc.LastError(), nats.ErrAuthorization) {
+		t.Fatalf("last error after connecting = %v, want the refusal of the first server", nc.LastError())
+	}
+	server, err := NewServer(cfg, nc, newFakeStore(), metrics.New(metrics.BuildInfo{}), allShards(cfg))
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+
+	if err = server.Start(); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
+	defer cancel()
+	if err = server.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+}
+
+// A NATS account with a limit on subscriptions below what the instance needs must stop
+// the start, for the same reason as a denied subscription.
+func TestStart_FailsWhenTheServerLimitsSubscriptions(t *testing.T) {
+	natsURL := startNATS(t, &natsserver.Options{MaxSubs: 1}).ClientURL()
+	h := newHarnessOn(t, natsURL, nil)
+
+	err := h.server.Start()
+	if !errors.Is(err, nats.ErrMaxSubscriptionsExceeded) {
+		t.Fatalf("Start error = %v, want exceeded subscriptions", err)
+	}
+}
+
 func TestStart_FailsOnClosedConnection(t *testing.T) {
 	h := newHarness(t, nil)
 	h.server.nc.Close()

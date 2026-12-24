@@ -57,6 +57,7 @@ var (
 	errMissingBucket    = errors.New("missing 'bucketName' header")
 	errInvalidBucket    = errors.New("invalid 'bucketName' header: not a valid S3 bucket name")
 	errMissingFile      = errors.New("missing 'fileName' header")
+	errFileBlank        = errors.New("invalid 'fileName' header: consists of white space only")
 	errFileTooLong      = errors.New("invalid 'fileName' header: longer than 1024 bytes")
 	errFileNotUTF8      = errors.New("invalid 'fileName' header: not valid UTF-8")
 	errFileCharacters   = errors.New("invalid 'fileName' header: contains a control character or a backslash")
@@ -127,10 +128,12 @@ func ExtractShardOperationHeaders(msg *nats.Msg) (ShardOperationHeaders, error) 
 	if opStr == "" {
 		return headers, errMissingType
 	}
-	op, err := strconv.Atoi(opStr)
-	if err != nil || op < PointWrite || op > CollectionRead {
+	// Exactly one digit: other spellings of the same number, such as "+1" or "01",
+	// are refused, so that every implementation of the API accepts the same values
+	if len(opStr) != 1 || opStr[0] < '0'+PointWrite || opStr[0] > '0'+CollectionRead {
 		return headers, errInvalidType
 	}
+	op := int(opStr[0] - '0')
 	headers.OperationType = op
 	if op == CollectionWrite || op == CollectionRead {
 		return headers, nil
@@ -147,18 +150,20 @@ func ExtractShardOperationHeaders(msg *nats.Msg) (ShardOperationHeaders, error) 
 	headers.BucketName = bn
 
 	// --- fileName ---
+	var err error
 	headers.FileName, err = normaliseFileName(h.Get("fileName"))
 	if err != nil {
 		return headers, err
 	}
 
 	// --- overwrite (default true, writes only) ---
+	// Exactly "true" or "false", for the same reason as the exact type values
 	owStr := h.Get("overwrite")
 	if op == PointWrite && owStr != "" {
-		headers.Overwrite, err = strconv.ParseBool(owStr)
-		if err != nil {
+		if owStr != "true" && owStr != "false" {
 			return headers, errInvalidOverwrite
 		}
+		headers.Overwrite = owStr == "true"
 	}
 
 	return headers, nil
@@ -168,8 +173,9 @@ func ExtractShardOperationHeaders(msg *nats.Msg) (ShardOperationHeaders, error) 
 // One leading slash is removed, because the object store treats "/a" and "a" as the
 // same object and NimbusDb must agree with it when it orders requests per object.
 // Names the object store would reject or silently change are refused here:
-// empty names, invalid UTF-8, more than 1024 bytes, control characters, backslashes
-// and empty, "." or ".." path segments (so also "a//b" and a trailing slash).
+// empty names, names of white space only, invalid UTF-8, more than 1024 bytes, control
+// characters, backslashes and empty, "." or ".." path segments (so also "a//b" and a
+// trailing slash).
 //
 // params:
 //   - name: The value of the fileName header
@@ -181,6 +187,10 @@ func normaliseFileName(name string) (string, error) {
 	name = strings.TrimPrefix(name, "/")
 	if name == "" {
 		return "", errMissingFile
+	}
+	// The storage client takes a name of white space only for an empty one
+	if strings.TrimSpace(name) == "" {
+		return "", errFileBlank
 	}
 	if len(name) > maxFileNameLength {
 		return "", errFileTooLong

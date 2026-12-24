@@ -163,16 +163,33 @@ func (s *Server) subscribeAll() error {
 		return err
 	}
 
-	// The NATS server reports a denied subscription asynchronously. Its answer to the
+	// The NATS server reports a refused subscription asynchronously. Its answer to the
 	// flush comes after the answers to all subscriptions, so after the flush the
 	// last error of the connection tells whether one of them was refused.
 	if err = s.nc.Flush(); err == nil {
-		err = s.nc.LastError()
+		err = subscriptionRefusal(s.nc.LastError())
 	}
 	if err != nil {
 		return fmt.Errorf("NATS server did not accept the subscriptions: %w", err)
 	}
 	log.Info().Int("subscriptions", len(s.subs)).Str("subjectPrefix", prefix).Msg("Subscribed to NATS subjects")
+	return nil
+}
+
+// subscriptionRefusal tells whether the last error of the NATS connection means that
+// the NATS server refused a subscription. The last error can also be older than the
+// subscriptions and unrelated to them: with several NATS URLs it may come from a
+// server that refused the credentials before another one accepted them.
+//
+// params:
+//   - lastError: The last error of the NATS connection, may be nil.
+//
+// return:
+//   - error: lastError if the NATS server refused a subscription, nil otherwise.
+func subscriptionRefusal(lastError error) error {
+	if errors.Is(lastError, nats.ErrPermissionViolation) || errors.Is(lastError, nats.ErrMaxSubscriptionsExceeded) {
+		return lastError
+	}
 	return nil
 }
 

@@ -80,13 +80,14 @@ Header names are case-sensitive. If a header occurs more than once, the first va
 
 | Header | Required | Value |
 | --- | --- | --- |
-| `type` | yes | `0`, `1`, `2` or `3` |
+| `type` | yes | exactly `0`, `1`, `2` or `3` |
 | `bucketName` | for types 0 and 1 | see [Bucket names](#bucket-names) |
 | `fileName` | for types 0 and 1 | see [File names](#file-names) |
-| `overwrite` | no, only used by writes | `true` (default) or `false` |
+| `overwrite` | no, only used by writes | exactly `true` (default) or `false` |
 
-An empty value counts as missing. The server also takes other spellings that Go parses to the same value (`+1`, `T`, `0`
-for false). Don't rely on them.
+An empty value counts as missing. Values are compared byte by byte: any other spelling is refused with 400. That holds
+for `01`, `+1` and `1.0` as a type, and for `True`, `TRUE`, `T`, `1`, `0` and `f` as `overwrite`. Every implementation of
+this API must refuse them too. A read does not look at `overwrite` at all.
 
 ### Bucket names
 
@@ -104,16 +105,17 @@ The bucket must exist. NimbusDb has no request to create one.
 One leading slash is removed: `/visits/42` and `visits/42` are the same object, and the object store holds it as
 `visits/42`. What is left must be:
 
-- not empty, and at most 1024 bytes
+- not empty, not made of white space only (Unicode property White_Space), and at most 1024 bytes
 - valid UTF-8, without control characters (Unicode category Cc) and without backslashes
 - free of empty, `.` and `..` path segments. This also forbids `a//b`, a second leading slash and a trailing slash.
 
 Names are compared byte by byte. There is no Unicode normalisation, percent-decoding or case folding.
 
-Two things to avoid, because they pass these rules and still cause trouble:
+A name that breaks one of these rules is refused with 400, and so is a name the object store itself does not accept.
+On MinIO that is a name with a path segment of more than 255 bytes.
 
-- Spaces at the start or end of a name. NATS clients trim header values, so the name would change on the way.
-- Path segments over 255 bytes. MinIO refuses them and the reply is a 400.
+One thing to avoid although it passes these rules: spaces at the start or end of a name. NATS clients trim header
+values, so the name would change on the way.
 
 ### Sizes
 
