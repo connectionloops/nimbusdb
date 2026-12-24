@@ -14,7 +14,8 @@ permissions:
 
 concurrency:
   # One release at a time. GitHub keeps only the newest waiting run, which then covers the commits of the skipped ones.
-  group: release
+  # Per branch, so that a manual run from another branch cannot replace a waiting release of main.
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -64,7 +65,12 @@ jobs:
         run: |
           version=$(.github/scripts/next-version.sh)
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if git rev-parse --verify --quiet "refs/tags/$version" >/dev/null; then
+          if tagged=$(git rev-parse --verify --quiet "refs/tags/$version^{commit}"); then
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              # For example a hotfix that was tagged on a branch and never merged.
+              echo "::error::$version already exists on $tagged, not on $GITHUB_SHA. Tag $GITHUB_SHA by hand with a higher version and re-run."
+              exit 1
+            fi
             echo "$version already points at this commit."
           else
             git config user.name "github-actions[bot]"

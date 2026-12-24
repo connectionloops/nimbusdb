@@ -31,7 +31,7 @@ All instances that serve the same subject prefix must use the same `shardCount` 
 | YAML | Environment variable | Default | Rule | Meaning |
 | --- | --- | --- | --- | --- |
 | `shardCount` | `SHARD_COUNT` | `16` | 1 to 256 | Number of shard subjects. Clients calculate shard ids from it, so changing it later changes the shard of most objects. |
-| `healthPort` | `HEALTH_PORT` | `8080` | 1 to 65535 | Port for `/health`, `/ready` and `/metrics` |
+| `healthPort` | `HEALTH_PORT` | `8080` | 1 to 65535 | Port for `/health`, `/ready` and `/metrics`. In a container set it with `HEALTH_PORT`: the health check of the image reads only that variable, not the YAML file. |
 | `logLevel` | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `panic`, in any case | Logs go to stderr: readable text on a terminal, JSON otherwise |
 
 ### Object store

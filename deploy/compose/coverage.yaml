@@ -8,4 +8,4 @@ services:
     environment:
       GOCOVERDIR: /coverage
     volumes:
-      - ./.coverage:/coverage
+      - ./.coverage:/coverage:z

@@ -49,8 +49,8 @@ The Makefile uses `docker` if it finds it, otherwise `podman`. To choose:
 export ENGINE=podman
 ```
 
-Podman needs a compose provider (`docker-compose` or `podman-compose`), and on macOS a running machine
-(`podman machine start`).
+Podman needs a compose provider, either `docker-compose` or `podman-compose` 1.6 or later (`make up` uses `--wait`, which
+older versions do not have), and on macOS a running machine (`podman machine start`).
 
 ## First run
 

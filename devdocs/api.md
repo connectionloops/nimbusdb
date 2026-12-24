@@ -113,7 +113,7 @@ Names are compared byte by byte. There is no Unicode normalisation, percent-deco
 Two things to avoid, because they pass these rules and still cause trouble:
 
 - Spaces at the start or end of a name. NATS clients trim header values, so the name would change on the way.
-- Path segments over 255 bytes. MinIO refuses them and the reply is a 500.
+- Path segments over 255 bytes. MinIO refuses them and the reply is a 400.
 
 ### Sizes
 

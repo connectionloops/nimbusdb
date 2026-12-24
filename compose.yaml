@@ -9,6 +9,8 @@
 #   NATS_MAX_PAYLOAD       largest NATS message in bytes
 #   DB_WORKER_COUNT, DB_WORKER_QUEUE_SIZE, DB_REQUEST_TIMEOUT, SHARD_COUNT, LOG_LEVEL,
 #   NATS_DRAIN_TIMEOUT     passed to NimbusDb as they are; empty means "use NimbusDb's own default"
+#
+# The "z" on mounted files lets containers read them on hosts with SELinux (Fedora, RHEL). Others ignore it.
 name: nimbusdb
 
 services:
@@ -18,7 +20,7 @@ services:
     environment:
       NATS_MAX_PAYLOAD: ${NATS_MAX_PAYLOAD:-1048576}
     volumes:
-      - ./deploy/compose/nats.conf:/etc/nats/nats.conf:ro
+      - ./deploy/compose/nats.conf:/etc/nats/nats.conf:ro,z
     ports:
       - "127.0.0.1:${NIMBUS_NATS_PORT:-14222}:4222"
     healthcheck:
@@ -51,8 +53,8 @@ services:
       NIMBUS_ACCESS_KEY: &nimbus-access-key nimbusdb
       NIMBUS_SECRET_KEY: &nimbus-secret-key throwaway-nimbusdb-secret
     volumes:
-      - ./deploy/compose/storage-setup.sh:/setup/storage-setup.sh:ro
-      - ./deploy/compose/storage-policy.json:/setup/storage-policy.json:ro
+      - ./deploy/compose/storage-setup.sh:/setup/storage-setup.sh:ro,z
+      - ./deploy/compose/storage-policy.json:/setup/storage-policy.json:ro,z
     depends_on:
       - storage
 
@@ -97,7 +99,7 @@ services:
     image: docker.io/prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9
     profiles: ["metrics"]
     volumes:
-      - ./deploy/compose/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/compose/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z
     ports:
       - "127.0.0.1:${NIMBUS_PROMETHEUS_PORT:-19090}:9090"
     healthcheck:

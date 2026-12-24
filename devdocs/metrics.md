@@ -106,7 +106,7 @@ The thresholds are starting points. Adjust them to your traffic.
 | NATS disconnected | `nimbusdb_nats_connected == 0` | 1m | The instance gets no requests |
 | Unstable NATS connection | `increase(nimbusdb_nats_reconnects_total[15m]) > 3` | - | Network or NATS trouble |
 | Object store unavailable | `sum(rate(nimbusdb_storage_operation_duration_seconds_count{result="unavailable"}[5m])) > 0` | 5m | Reads and writes fail with 503. `/ready` does not show this. |
-| Object store refuses requests | `sum(rate(nimbusdb_storage_operation_duration_seconds_count{result=~"access_denied|error"}[5m])) > 0` | 5m | `access_denied`: the policy of the MinIO key, or clients asking for buckets they should not. `error`: the log has the details. |
+| Object store refuses requests | `sum(rate(nimbusdb_storage_operation_duration_seconds_count{result=~"access_denied\|error"}[5m])) > 0` | 5m | `access_denied`: the policy of the MinIO key, or clients asking for buckets they should not. `error`: the log has the details. |
 | Too many failures | the failure share above `> 0.01` | 5m | Clients see errors |
 | Overload | `sum(nimbusdb_queued_requests) > 100` | 5m | The object store is too slow for the load, or there are too few workers |
 | Dropped messages | `increase(nimbusdb_dropped_messages_total[5m]) > 0` | - | Clients wait for replies that never come |

@@ -4,6 +4,10 @@
 # Hidden files: git data, local settings, secrets
 .*
 **/.env*
+**/*.creds
+**/config.local.*
+**/*.local.yaml
+**/*.local.yml
 
 # Not part of the server
 e2e
