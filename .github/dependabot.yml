@@ -18,8 +18,8 @@ updates:
       actions:
         patterns: ["*"]
 
-  - package-ecosystem: docker # Dockerfile
-    directory: /
+  - package-ecosystem: docker # Dockerfiles
+    directories: ["/", "/deploy/linux-docker"]
     schedule:
       interval: weekly
 
