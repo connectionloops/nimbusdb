@@ -87,8 +87,9 @@ func New(ctx context.Context, cfg *configurations.Config, opts Options) (*App, e
 // connectNATS establishes the connection to the NATS server using the configuration.
 // The connection reconnects forever: NimbusDb is of no use without NATS, and giving up
 // after the default two minutes would turn every longer NATS outage into a dead instance.
-// It also keeps trying after repeated authentication errors, which happen while
-// credentials are being rotated.
+// It also keeps trying after repeated authentication errors, so the instance survives
+// a period in which NATS refuses its credentials. The credentials are read once at
+// startup: new credentials need a restart.
 // params:
 //   - extra: Options added after the standard ones
 //

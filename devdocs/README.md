@@ -89,7 +89,9 @@ During a NATS outage step 2 closes the subscriptions without draining, because t
 
 ## NATS outages
 
-The connection reconnects without limit, also after repeated login errors, so credentials can be rotated without a restart.
+The connection reconnects without limit, also after repeated login errors. An instance therefore survives a period in
+which NATS refuses its credentials, and is back as soon as NATS accepts them again. NimbusDb reads its credentials once at
+startup: new credentials need a restart.
 Subscriptions are restored automatically. Requests sent during the outage never arrive, and replies can be lost, so clients
 need [timeouts and retries](/devdocs/api.md#status-codes).
 
