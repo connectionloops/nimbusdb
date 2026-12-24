@@ -1,0 +1,138 @@
+package db
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/nats-io/nats.go"
+)
+
+func TestExtractShardOperationHeaders_Valid(t *testing.T) {
+	tests := []struct {
+		name    string
+		headers []string
+		want    ShardOperationHeaders
+	}{
+		{"write", []string{"type", "0", "bucketName", "my-bucket", "fileName", "dir/file"},
+			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true}},
+		{"write with leading slash", []string{"type", "0", "bucketName", "my-bucket", "fileName", "/dir/file"},
+			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true}},
+		{"write overwrite true", []string{"type", "0", "bucketName", "my-bucket", "fileName", "f", "overwrite", "true"},
+			ShardOperationHeaders{PointWrite, "f", "my-bucket", true}},
+		{"write overwrite false", []string{"type", "0", "bucketName", "my-bucket", "fileName", "f", "overwrite", "false"},
+			ShardOperationHeaders{PointWrite, "f", "my-bucket", false}},
+		{"read", []string{"type", "1", "bucketName", "my-bucket", "fileName", "f"},
+			ShardOperationHeaders{PointRead, "f", "my-bucket", true}},
+		{"read ignores overwrite", []string{"type", "1", "bucketName", "my-bucket", "fileName", "f", "overwrite", "nonsense"},
+			ShardOperationHeaders{PointRead, "f", "my-bucket", true}},
+		{"collection write needs only the type", []string{"type", "2"},
+			ShardOperationHeaders{CollectionWrite, "", "", true}},
+		{"collection read needs only the type", []string{"type", "3", "fileName", "//"},
+			ShardOperationHeaders{CollectionRead, "", "", true}},
+		{"unicode name", []string{"type", "1", "bucketName", "my-bucket", "fileName", "dir/日本語 file.txt"},
+			ShardOperationHeaders{PointRead, "dir/日本語 file.txt", "my-bucket", true}},
+		{"dots inside segments", []string{"type", "1", "bucketName", "my.bucket", "fileName", "a.b/..c/d../.e"},
+			ShardOperationHeaders{PointRead, "a.b/..c/d../.e", "my.bucket", true}},
+		{"longest name", []string{"type", "1", "bucketName", "my-bucket", "fileName", "/" + strings.Repeat("a", 1024)},
+			ShardOperationHeaders{PointRead, strings.Repeat("a", 1024), "my-bucket", true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ExtractShardOperationHeaders(shardRequest("", tt.headers...))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("headers = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestExtractShardOperationHeaders_Invalid(t *testing.T) {
+	valid := func(name, value string) []string {
+		headers := map[string]string{"type": "0", "bucketName": "my-bucket", "fileName": "file"}
+		headers[name] = value
+		var list []string
+		for key, value := range headers {
+			if value != "" {
+				list = append(list, key, value)
+			}
+		}
+		return list
+	}
+	tests := []struct {
+		name     string
+		headers  []string
+		wantErr  error
+		wantType int
+	}{
+		{"no headers", nil, errMissingType, unknownOperationType},
+		{"no type", valid("type", ""), errMissingType, unknownOperationType},
+		{"type is a word", valid("type", "write"), errInvalidType, unknownOperationType},
+		{"type too high", valid("type", "4"), errInvalidType, unknownOperationType},
+		{"type negative", valid("type", "-1"), errInvalidType, unknownOperationType},
+		{"type header in other case", []string{"Type", "0", "bucketName", "my-bucket", "fileName", "file"}, errMissingType, unknownOperationType},
+		{"no bucket", valid("bucketName", ""), errMissingBucket, PointWrite},
+		{"bucket too short", valid("bucketName", "ab"), errInvalidBucket, PointWrite},
+		{"bucket upper case", valid("bucketName", "My-Bucket"), errInvalidBucket, PointWrite},
+		{"bucket with slash", valid("bucketName", "bucket/other"), errInvalidBucket, PointWrite},
+		{"bucket with underscore", valid("bucketName", "my_bucket"), errInvalidBucket, PointWrite},
+		{"bucket like an IP address", valid("bucketName", "192.168.1.1"), errInvalidBucket, PointWrite},
+		{"no file", valid("fileName", ""), errMissingFile, PointWrite},
+		{"file is only a slash", valid("fileName", "/"), errMissingFile, PointWrite},
+		{"file too long", valid("fileName", strings.Repeat("a", 1025)), errFileTooLong, PointWrite},
+		{"file not UTF-8", valid("fileName", "a\xffb"), errFileNotUTF8, PointWrite},
+		{"file with newline", valid("fileName", "a\nb"), errFileCharacters, PointWrite},
+		{"file with NUL", valid("fileName", "a\x00b"), errFileCharacters, PointWrite},
+		{"file with DEL", valid("fileName", "a\x7fb"), errFileCharacters, PointWrite},
+		{"file with C1 control", valid("fileName", "a\u0085b"), errFileCharacters, PointWrite},
+		{"file with backslash", valid("fileName", `a\b`), errFileCharacters, PointWrite},
+		{"file with two leading slashes", valid("fileName", "//a"), errFileSegments, PointWrite},
+		{"file with empty segment", valid("fileName", "a//b"), errFileSegments, PointWrite},
+		{"file with trailing slash", valid("fileName", "a/"), errFileSegments, PointWrite},
+		{"file is dot", valid("fileName", "."), errFileSegments, PointWrite},
+		{"file with dot segment", valid("fileName", "a/./b"), errFileSegments, PointWrite},
+		{"file with dot-dot segment", valid("fileName", "a/../b"), errFileSegments, PointWrite},
+		{"file ends with dot-dot", valid("fileName", "/a/.."), errFileSegments, PointWrite},
+		{"overwrite is a word", valid("overwrite", "maybe"), errInvalidOverwrite, PointWrite},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ExtractShardOperationHeaders(shardRequest("", tt.headers...))
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("error = %v, want %v", err, tt.wantErr)
+			}
+			if got.OperationType != tt.wantType {
+				t.Errorf("OperationType = %d, want %d", got.OperationType, tt.wantType)
+			}
+		})
+	}
+}
+
+func TestExtractShardOperationHeaders_MessageWithoutHeaders(t *testing.T) {
+	_, err := ExtractShardOperationHeaders(&nats.Msg{Subject: "nimbus.shards.0.op"})
+	if !errors.Is(err, errMissingType) {
+		t.Fatalf("error = %v, want %v", err, errMissingType)
+	}
+}
+
+func TestFailure(t *testing.T) {
+	resp := failure(ErrorCodeNotFound, `it is "gone"`)
+	if resp.status != 404 || string(resp.body) != `{"error":"it is \"gone\"","status":404}` {
+		t.Errorf("failure = %d %s", resp.status, resp.body)
+	}
+}
+
+func TestNewStatusHeaders_CoversEveryStatus(t *testing.T) {
+	headers := newStatusHeaders()
+	for status, want := range map[int]string{
+		SuccessCode: "200", ErrorCodeBadRequest: "400", ErrorCodeNotFound: "404", ErrorCodeConflict: "409",
+		ErrorCodeTooLarge: "413", ErrorCodeInternalServerError: "500", ErrorCodeNotImplemented: "501", ErrorCodeUnavailable: "503",
+	} {
+		if got := headers[status].Get(StatusHeader); got != want {
+			t.Errorf("header for %d = %q, want %q", status, got, want)
+		}
+	}
+}

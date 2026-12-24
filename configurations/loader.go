@@ -1,243 +1,196 @@
 package configurations
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
-	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
-	"github.com/knadh/koanf/parsers/yaml"
-	"github.com/knadh/koanf/providers/env"
-	"github.com/knadh/koanf/providers/file"
-	"github.com/knadh/koanf/v2"
 	"github.com/rs/zerolog/log"
+	"go.yaml.in/yaml/v3"
 )
 
-// buildEnvToKoanfMap builds a map from env var names to koanf keys using struct tags.
-// It recursively processes nested structs to handle embedded configurations.
-func buildEnvToKoanfMap() map[string]string {
-	envMap := make(map[string]string)
-	cfgType := reflect.TypeOf(Config{})
+// yamlValuePattern matches the places where the YAML library quotes a value from the file in an error.
+var yamlValuePattern = regexp.MustCompile("(?s)(anchor )'.*'|`.*`")
 
-	buildEnvToKoanfMapRecursive(cfgType, "", envMap)
-	return envMap
-}
-
-// buildEnvToKoanfMapRecursive recursively processes struct fields to build the env to koanf map.
-func buildEnvToKoanfMapRecursive(typ reflect.Type, prefix string, envMap map[string]string) {
-	for i := 0; i < typ.NumField(); i++ {
-		field := typ.Field(i)
-		envTag := field.Tag.Get("env")
-		koanfTag := field.Tag.Get("koanf")
-
-		// Build the full koanf key path
-		var fullKoanfKey string
-		if prefix != "" {
-			if koanfTag != "" {
-				fullKoanfKey = prefix + "." + koanfTag
-			} else {
-				fullKoanfKey = prefix
-			}
-		} else {
-			fullKoanfKey = koanfTag
-		}
-
-		if envTag != "" && fullKoanfKey != "" {
-			envMap[envTag] = fullKoanfKey
-		}
-
-		// Handle nested structs
-		if field.Type.Kind() == reflect.Struct && koanfTag != "" {
-			// Recursively process nested struct with the parent's koanf tag as prefix
-			buildEnvToKoanfMapRecursive(field.Type, fullKoanfKey, envMap)
-		}
-	}
-}
-
-// Load loads the configuration from the given path.
-// If the path is empty, it will load the configuration from the environment variables.
-// If the path is not empty, it will load the configuration from the YAML file.
-// The configuration is loaded from the YAML file first, and then the environment variables are used to override the configuration.
-// The environment variables are used to override the configuration by prefixing the environment variable name with the prefix "NIMBUS_DB_".
+// Load builds the configuration: defaults first, then the YAML file, then environment variables.
+// It validates the result and logs it without secrets. Invalid environment variables and
+// invalid values are reported together. Errors never contain secrets.
 //
 // params:
-//   - path: The path to the YAML configuration file. If empty, only environment variables will be used.
+//   - path: The path to the YAML configuration file, which must exist. If empty,
+//     DefaultConfigPath is used if that file exists.
 //
 // return:
 //   - *Config: The loaded configuration struct.
-//   - error: An error if the configuration could not be loaded.
+//   - error: An error if the configuration could not be loaded or is invalid.
 func Load(path string) (*Config, error) {
-	cfg := &Config{}
-	k := koanf.New(".")
-
-	// 1. Load base YAML file if it exists (don't error if it doesn't)
-	if path != "" {
-		if _, err := os.Stat(path); err == nil {
-			if err := k.Load(file.Provider(path), yaml.Parser()); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	// 2. Override with env vars using struct tags
-	envMap := buildEnvToKoanfMap()
-	if err := k.Load(env.Provider("", ".", func(s string) string {
-		// Look up the env var name in our map to get the koanf key
-		if koanfKey, ok := envMap[s]; ok {
-			return koanfKey
-		}
-		// If not found, return as-is (fallback)
-		return strings.ToLower(s)
-	}), nil); err != nil {
+	cfg := defaultConfig()
+	if err := applyFile(cfg, path); err != nil {
 		return nil, err
 	}
-
-	// 3. Unmarshal final configurations
-	if err := k.Unmarshal("", cfg); err != nil {
-		return nil, err
+	if err := errors.Join(applyEnv(cfg), validate(cfg)); err != nil {
+		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}
-
-	// 4. Set defaults for fields that weren't set
-	if cfg.HealthPort == 0 {
-		cfg.HealthPort = DefaultHealthPort
-	}
-	if cfg.Blob.DeleteMarkerCleanupDelayDays == 0 {
-		cfg.Blob.DeleteMarkerCleanupDelayDays = DefaultDeleteMarkerCleanupDelayDays
-	}
-	if cfg.Blob.NonCurrentVersionCleanupDelayDays == 0 {
-		cfg.Blob.NonCurrentVersionCleanupDelayDays = DefaultNonCurrentVersionCleanupDelayDays
-	}
-	if cfg.NATS.URL == "" {
-		cfg.NATS.URL = DefaultNATSURL
-	}
-	if cfg.NATS.SubjectPrefix == "" {
-		cfg.NATS.SubjectPrefix = DefaultNATSSubjectPrefix
-	}
-	if cfg.NATS.NatsDrainTimeout == 0 {
-		cfg.NATS.NatsDrainTimeout = DefaultNATSDrainTimeout
-	}
-	if cfg.NATS.ShutdownGracePeriod == 0 {
-		cfg.NATS.ShutdownGracePeriod = DefaultNATSShutdownGracePeriod
-	}
-	if cfg.Blob.BlobOperationTimeout == 0 {
-		cfg.Blob.BlobOperationTimeout = DefaultBlobOperationTimeout
-	}
-	if cfg.Db.ChannelBufferSize == 0 {
-		cfg.Db.ChannelBufferSize = DefaultDbChannelBufferSize
-	}
-	if cfg.LogLevel == "" {
-		cfg.LogLevel = DefaultLogLevel
-	}
-	// 5. Validate configuration
-	if err := validateConfig(cfg); err != nil {
-		return nil, err
-	}
-
-	// 6. Log configuration
-	log.Info().Msg("Configuration loaded:")
-	log.Info().Msgf("shardCount: %d", cfg.ShardCount)
-	log.Info().Msgf("healthPort: %d", cfg.HealthPort)
-	log.Info().Msgf("blobEndpoint: %s", cfg.Blob.Endpoint)
-	log.Info().Msgf("blobUseSSL: %t", cfg.Blob.UseSSL)
-	log.Info().Msgf("blobDeleteMarkerCleanupDelayDays: %d", cfg.Blob.DeleteMarkerCleanupDelayDays)
-	log.Info().Msgf("blobNonCurrentVersionCleanupDelayDays: %d", cfg.Blob.NonCurrentVersionCleanupDelayDays)
-	log.Info().Msgf("natsURL: %s", cfg.NATS.URL)
-	log.Info().Msgf("natsSubjectPrefix: %s", cfg.NATS.SubjectPrefix)
-	log.Info().Msgf("dbChannelBufferSize: %d", cfg.Db.ChannelBufferSize)
-	log.Info().Msgf("logLevel: %s", cfg.LogLevel)
-
+	logConfig(cfg)
 	return cfg, nil
 }
 
-// validateConfig validates the configuration values.
-func validateConfig(cfg *Config) error {
-	// Validate health port range (1-65535)
-	if cfg.HealthPort < 1 || cfg.HealthPort > 65535 {
-		return fmt.Errorf("health port must be between 1 and 65535, got %d", cfg.HealthPort)
+// defaultConfig returns a configuration with every default filled in.
+func defaultConfig() *Config {
+	return &Config{
+		ShardCount: DefaultShardCount,
+		HealthPort: DefaultHealthPort,
+		LogLevel:   DefaultLogLevel,
+		Blob: BlobConfig{
+			DeleteMarkerCleanupDelayDays:      DefaultDeleteMarkerCleanupDelayDays,
+			NonCurrentVersionCleanupDelayDays: DefaultNonCurrentVersionCleanupDelayDays,
+		},
+		NATS: NATSConfig{
+			URL:              DefaultNATSURL,
+			SubjectPrefix:    DefaultNATSSubjectPrefix,
+			NatsDrainTimeout: DefaultNATSDrainTimeout,
+		},
+		Db: DbConfig{
+			WorkerCount:     DefaultDbWorkerCount,
+			WorkerQueueSize: DefaultDbWorkerQueueSize,
+			RequestTimeout:  DefaultDbRequestTimeout,
+		},
 	}
-
-	// Validate lifecycle cleanup delay days (1-365 days, 1 year max)
-	const maxLifecycleDays = 365
-	if cfg.Blob.DeleteMarkerCleanupDelayDays < 1 || cfg.Blob.DeleteMarkerCleanupDelayDays > maxLifecycleDays {
-		return fmt.Errorf("delete marker cleanup delay days must be between 1 and %d, got %d", maxLifecycleDays, cfg.Blob.DeleteMarkerCleanupDelayDays)
-	}
-	if cfg.Blob.NonCurrentVersionCleanupDelayDays < 1 || cfg.Blob.NonCurrentVersionCleanupDelayDays > maxLifecycleDays {
-		return fmt.Errorf("non-current version cleanup delay days must be between 1 and %d, got %d", maxLifecycleDays, cfg.Blob.NonCurrentVersionCleanupDelayDays)
-	}
-
-	// Validate log level
-	if err := validateLogLevel(cfg.LogLevel); err != nil {
-		return err
-	}
-
-	// Validate NATS configuration
-	if err := validateNATSConfig(&cfg.NATS); err != nil {
-		return err
-	}
-
-	return nil
 }
 
-// MustLoad loads the configuration from the given path and calls log.Fatal() if an error occurs.
-// This is a convenience function for use in main() to keep error handling out of the main flow.
-//
-// params:
-//   - path: The path to the YAML configuration file. If empty, only environment variables will be used.
-//
-// return:
-//   - *Config: The loaded configuration struct. The function will never return nil as it calls log.Fatal() on error.
-func MustLoad(path string) *Config {
-	cfg, err := Load(path)
+// applyFile overrides cfg with the values in the YAML file. An empty path means the
+// default file, which is allowed to be missing. Keys that Config does not know are errors.
+func applyFile(cfg *Config, path string) error {
+	optional := path == ""
+	if optional {
+		path = DefaultConfigPath
+	}
+
+	content, err := os.ReadFile(path)
+	if optional && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
-		log.Fatal().Err(err).Msg("Failed to load configuration")
-	}
-	return cfg
-}
-
-// validateLogLevel validates that the log level is one of the valid values.
-func validateLogLevel(level string) error {
-	validLevels := []string{
-		LogLevelTrace,
-		LogLevelDebug,
-		LogLevelInfo,
-		LogLevelWarn,
-		LogLevelError,
-		LogLevelFatal,
-		LogLevelPanic,
+		return fmt.Errorf("failed to read configuration file: %w", err)
 	}
 
-	levelLower := strings.ToLower(strings.TrimSpace(level))
-	for _, valid := range validLevels {
-		if levelLower == valid {
-			return nil
-		}
+	var document yaml.Node
+	err = yaml.Unmarshal(content, &document)
+	if err == nil {
+		err = rejectDecimals(&document)
 	}
-
-	return fmt.Errorf("invalid log level '%s': must be one of %s", level, strings.Join(validLevels, ", "))
-}
-
-// validateNATSConfig validates the NATS configuration values.
-func validateNATSConfig(cfg *NATSConfig) error {
-	// SubjectPrefix must be a valid NATS subject prefix
-	// NATS subject tokens can contain alphanumeric characters, dots, underscores, dashes, and colons
-	// They cannot contain spaces or be empty
-	if cfg.SubjectPrefix == "" {
-		return fmt.Errorf("NATS subject prefix cannot be empty")
+	if err == nil {
+		decoder := yaml.NewDecoder(bytes.NewReader(content))
+		decoder.KnownFields(true)
+		err = decoder.Decode(cfg)
 	}
-
-	// Check for invalid characters in subject prefix
-	// Valid characters: alphanumeric, dots, underscores, dashes, colons
-	for _, char := range cfg.SubjectPrefix {
-		if !((char >= 'a' && char <= 'z') ||
-			(char >= 'A' && char <= 'Z') ||
-			(char >= '0' && char <= '9') ||
-			char == '.' ||
-			char == '_' ||
-			char == '-' ||
-			char == ':') {
-			return fmt.Errorf("NATS subject prefix contains invalid character '%c': only alphanumeric characters, dots, underscores, dashes, and colons are allowed", char)
-		}
+	if err != nil && !errors.Is(err, io.EOF) { // io.EOF means the file has no content
+		return fmt.Errorf("invalid configuration file %s: %s", path, describeYAMLError(err))
 	}
-
 	return nil
+}
+
+// rejectDecimals reports the first decimal number in a YAML document. No setting is one,
+// and the YAML library would silently cut 16.7 down to 16 for a whole number.
+func rejectDecimals(node *yaml.Node) error {
+	if node.ShortTag() == "!!float" {
+		return fmt.Errorf("line %d: decimal numbers are not supported: use a whole number, "+
+			"a duration such as 1500ms, or quotes for text", node.Line)
+	}
+	for _, child := range node.Content {
+		if err := rejectDecimals(child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// describeYAMLError returns the text of a YAML error without the values it quotes,
+// because a misplaced value can be a secret.
+func describeYAMLError(err error) string {
+	problems := []string{err.Error()}
+	var typeError *yaml.TypeError
+	if errors.As(err, &typeError) {
+		problems = typeError.Errors
+	}
+	for i, problem := range problems {
+		problems[i] = yamlValuePattern.ReplaceAllString(problem, "${1}[hidden]")
+	}
+	return strings.Join(problems, "; ")
+}
+
+// applyEnv overrides cfg with the environment variables that are set. Variables that
+// are not listed here are ignored.
+func applyEnv(cfg *Config) error {
+	return errors.Join(
+		override(&cfg.ShardCount, "SHARD_COUNT", strconv.Atoi),
+		override(&cfg.HealthPort, "HEALTH_PORT", strconv.Atoi),
+		override(&cfg.LogLevel, "LOG_LEVEL", asString),
+
+		override(&cfg.Blob.Endpoint, "BLOB_ENDPOINT", asString),
+		override(&cfg.Blob.AccessKeyID, "BLOB_ACCESS_KEY_ID", asString),
+		override(&cfg.Blob.SecretAccessKey, "BLOB_SECRET_ACCESS_KEY", asString),
+		override(&cfg.Blob.UseSSL, "BLOB_USE_SSL", strconv.ParseBool),
+		override(&cfg.Blob.DeleteMarkerCleanupDelayDays, "BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS", strconv.Atoi),
+		override(&cfg.Blob.NonCurrentVersionCleanupDelayDays, "BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS", strconv.Atoi),
+
+		override(&cfg.NATS.URL, "NATS_URL", asString),
+		override(&cfg.NATS.Creds, "NATS_CREDS", asString),
+		override(&cfg.NATS.SubjectPrefix, "NATS_SUBJECT_PREFIX", asString),
+		override(&cfg.NATS.NatsDrainTimeout, "NATS_DRAIN_TIMEOUT", time.ParseDuration),
+
+		override(&cfg.Db.WorkerCount, "DB_WORKER_COUNT", strconv.Atoi),
+		override(&cfg.Db.WorkerQueueSize, "DB_WORKER_QUEUE_SIZE", strconv.Atoi),
+		override(&cfg.Db.RequestTimeout, "DB_REQUEST_TIMEOUT", time.ParseDuration),
+	)
+}
+
+// override sets target to the parsed value of the environment variable called name.
+// An empty variable counts as unset. On a parse error target keeps its value.
+func override[T any](target *T, name string, parse func(string) (T, error)) error {
+	text := os.Getenv(name)
+	if text == "" {
+		return nil
+	}
+	value, err := parse(text)
+	if err != nil {
+		return fmt.Errorf("environment variable %s: %w", name, err)
+	}
+	*target = value
+	return nil
+}
+
+// asString is the parse function for environment variables that are used as they are.
+func asString(text string) (string, error) {
+	return text, nil
+}
+
+// logConfig logs the configuration. Credentials are left out on purpose.
+func logConfig(cfg *Config) {
+	log.Info().
+		Int("shardCount", cfg.ShardCount).
+		Int("healthPort", cfg.HealthPort).
+		Str("logLevel", cfg.LogLevel).
+		Str("blob.endpoint", cfg.Blob.Endpoint).
+		Bool("blob.useSSL", cfg.Blob.UseSSL).
+		Int("blob.deleteMarkerCleanupDelayDays", cfg.Blob.DeleteMarkerCleanupDelayDays).
+		Int("blob.nonCurrentVersionCleanupDelayDays", cfg.Blob.NonCurrentVersionCleanupDelayDays).
+		Str("nats.url", RedactNATSURL(cfg.NATS.URL)).
+		Bool("nats.credsProvided", cfg.NATS.Creds != "").
+		Str("nats.subjectPrefix", cfg.NATS.SubjectPrefix).
+		Str("nats.natsDrainTimeout", cfg.NATS.NatsDrainTimeout.String()).
+		Int("db.workerCount", cfg.Db.WorkerCount).
+		Int("db.workerQueueSize", cfg.Db.WorkerQueueSize).
+		Str("db.requestTimeout", cfg.Db.RequestTimeout.String()).
+		Msg("Configuration loaded")
+
+	if !cfg.Blob.UseSSL {
+		log.Warn().Msg("blob.useSSL is false: data and requests travel to the object store unencrypted")
+	}
 }

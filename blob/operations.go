@@ -5,128 +5,104 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"regexp"
-	"strings"
-	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/lifecycle"
+	"github.com/minio/minio-go/v7/pkg/s3utils"
 )
 
-var (
-	// bucketNameRegex validates bucket names according to S3/MinIO naming rules:
-	// - 3-63 characters
-	// - Lowercase letters, numbers, dots, and hyphens only
-	// - Must start and end with a letter or number
-	// - No consecutive dots
-	bucketNameRegex = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
-)
-
-// validateBucketName validates a bucket name according to S3/MinIO naming rules.
-// only used during create bucket operation
-func validateBucketName(bucketName string) error {
-	if len(bucketName) < 3 || len(bucketName) > 63 {
-		return fmt.Errorf("bucket name must be between 3 and 63 characters, got length %d", len(bucketName))
-	}
-
-	if !bucketNameRegex.MatchString(bucketName) {
-		return fmt.Errorf("bucket name contains invalid characters or format: %s", bucketName)
-	}
-
-	// Check for consecutive dots
-	if strings.Contains(bucketName, "..") {
-		return fmt.Errorf("bucket name cannot contain consecutive dots: %s", bucketName)
-	}
-
-	return nil
-}
-
-// ReadFile reads a file from MinIO and returns its contents as a byte array.
-// If versionID is provided, it reads the specific version of the file.
-// If versionID is empty, it reads the latest version.
+// Read reads the latest version of a file from MinIO in one round trip.
+// The size is known from the response headers, so an object above maxSize is
+// refused before any of its content is read.
 //
 // params:
 //   - ctx: Context for the operation
 //   - bucketName: The name of the bucket to read from
 //   - fileName: The name of the file to read
-//   - versionID: Optional version ID to read a specific version. If empty, reads the latest version.
+//   - maxSize: The largest object size in bytes the caller can accept
 //
 // return:
 //   - []byte: The file contents
-//   - error: An error if the file could not be read
-func (c *Client) ReadFile(ctx context.Context, bucketName, fileName, versionID string) ([]byte, error) {
-	if bucketName == "" {
-		return nil, fmt.Errorf("bucket name cannot be empty")
-	}
-	if fileName == "" {
-		return nil, fmt.Errorf("file name cannot be empty")
-	}
-
-	opts := minio.GetObjectOptions{}
-	if versionID != "" {
-		opts.VersionID = versionID
-	}
-
-	object, err := c.minioClient.GetObject(ctx, bucketName, fileName, opts)
+//   - error: ErrNotFound, ErrTooLarge, ErrUnavailable or another error if the file could not be read
+func (c *Client) Read(ctx context.Context, bucketName, fileName string, maxSize int64) ([]byte, error) {
+	object, info, _, err := c.minioClient.GetObject(ctx, bucketName, fileName, minio.GetObjectOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("failed to get object %s: %w", fileName, err)
+		return nil, fmt.Errorf("failed to get object %s: %w", fileName, mapError(err))
 	}
-	defer object.Close()
+	defer func() { _ = object.Close() }()
 
-	data, err := io.ReadAll(object)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read object %s: %w", fileName, err)
+	if info.Size < 0 {
+		return nil, fmt.Errorf("failed to get object %s: storage did not report its size", fileName)
+	}
+	if info.Size > maxSize {
+		return nil, fmt.Errorf("%w: object %s has %d bytes, limit is %d", ErrTooLarge, fileName, info.Size, maxSize)
 	}
 
+	data := make([]byte, info.Size)
+	if _, err := io.ReadFull(object, data); err != nil {
+		return nil, fmt.Errorf("failed to read object %s: %w", fileName, mapError(err))
+	}
 	return data, nil
 }
 
-// WriteFile writes a byte array to a file in MinIO.
+// Write writes a byte array to a file in MinIO, replacing the file if it exists.
 //
 // params:
 //   - ctx: Context for the operation
 //   - bucketName: The name of the bucket to write to
 //   - fileName: The name of the file to write
-//   - data: The data to write
+//   - data: The data to write. Empty data creates an empty file.
 //
 // return:
-//   - string: The version ID of the written file
-//   - error: An error if the file could not be written
-func (c *Client) WriteFile(ctx context.Context, bucketName, fileName string, data []byte) (string, error) {
-	if bucketName == "" {
-		return "", fmt.Errorf("bucket name cannot be empty")
-	}
-	if fileName == "" {
-		return "", fmt.Errorf("file name cannot be empty")
-	}
-	if data == nil {
-		return "", fmt.Errorf("data cannot be nil")
-	}
-
-	uploadInfo, err := c.minioClient.PutObject(ctx, bucketName, fileName, bytes.NewReader(data), int64(len(data)), minio.PutObjectOptions{
-		ContentType: "application/octet-stream",
-	})
-	if err != nil {
-		return "", fmt.Errorf("failed to put object %s: %w", fileName, err)
-	}
-
-	return uploadInfo.VersionID, nil
+//   - error: ErrNotFound (no such bucket), ErrUnavailable or another error if the file could not be written
+func (c *Client) Write(ctx context.Context, bucketName, fileName string, data []byte) error {
+	return c.putObject(ctx, bucketName, fileName, data, minio.PutObjectOptions{})
 }
 
-// CreateBucket creates a new bucket in MinIO with versioning enabled.
+// WriteIfAbsent writes a byte array to a file in MinIO unless the file exists.
+// The check is done by the object store (conditional PUT), so of several
+// concurrent writers, in this process or elsewhere, exactly one succeeds.
+//
+// params:
+//   - ctx: Context for the operation
+//   - bucketName: The name of the bucket to write to
+//   - fileName: The name of the file to write
+//   - data: The data to write. Empty data creates an empty file.
+//
+// return:
+//   - error: ErrAlreadyExists, ErrNotFound (no such bucket), ErrUnavailable or another error
+func (c *Client) WriteIfAbsent(ctx context.Context, bucketName, fileName string, data []byte) error {
+	opts := minio.PutObjectOptions{}
+	opts.SetMatchETagExcept("*") // sends "If-None-Match: *"
+	return c.putObject(ctx, bucketName, fileName, data, opts)
+}
+
+// putObject uploads data with a single PUT request.
+// Multipart upload is switched off because a conditional write is only atomic as one request.
+func (c *Client) putObject(ctx context.Context, bucketName, fileName string, data []byte, opts minio.PutObjectOptions) error {
+	opts.ContentType = "application/octet-stream"
+	opts.DisableMultipart = true
+
+	_, err := c.minioClient.Client.PutObject(ctx, bucketName, fileName, bytes.NewReader(data), int64(len(data)), opts)
+	if err != nil {
+		return fmt.Errorf("failed to put object %s: %w", fileName, mapError(err))
+	}
+	return nil
+}
+
+// CreateBucket creates a new bucket in MinIO with versioning enabled and the
+// lifecycle rules from the configuration. Calling it for an existing bucket
+// applies versioning and the rules to that bucket.
 //
 // params:
 //   - ctx: Context for the operation
 //   - bucketName: The name of the bucket to create
 //
 // return:
-//   - error: An error if the bucket could not be created or versioning could not be enabled
+//   - error: An error if the name is invalid, or the bucket could not be created or configured
 func (c *Client) CreateBucket(ctx context.Context, bucketName string) error {
-	if bucketName == "" {
-		return fmt.Errorf("bucket name cannot be empty")
-	}
-	if err := validateBucketName(bucketName); err != nil {
-		return err
+	if err := s3utils.CheckValidBucketNameStrict(bucketName); err != nil {
+		return fmt.Errorf("invalid bucket name: %w", err)
 	}
 
 	// Check if bucket already exists
@@ -149,13 +125,8 @@ func (c *Client) CreateBucket(ctx context.Context, bucketName string) error {
 		return fmt.Errorf("failed to enable versioning on bucket %s: %w", bucketName, err)
 	}
 
-	// Apply lifecycle management rules
-	if c.config == nil {
-		return fmt.Errorf("config is required to apply lifecycle rules to bucket %s", bucketName)
-	}
-
 	// Use context with timeout for lifecycle operations to prevent hanging
-	lifecycleCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	lifecycleCtx, cancel := context.WithTimeout(ctx, lifecycleTimeout)
 	defer cancel()
 	err = c.applyLifecycleRules(lifecycleCtx, bucketName)
 	if err != nil {
@@ -193,28 +164,4 @@ func (c *Client) applyLifecycleRules(ctx context.Context, bucketName string) err
 	}
 
 	return c.minioClient.SetBucketLifecycle(ctx, bucketName, lifecycleConfig)
-}
-
-// FileExists checks if a file exists in the specified bucket.
-// Returns true if the file exists, false if it doesn't exist, and an error if the check fails.
-//
-// params:
-//   - ctx: Context for the operation
-//   - bucketName: The name of the bucket to check
-//   - fileName: The name of the file to check
-//
-// return:
-//   - bool: True if the file exists, false otherwise
-//   - error: An error if the check fails (e.g., bucket doesn't exist, connection error)
-func (c *Client) FileExists(ctx context.Context, bucketName, fileName string) (bool, error) {
-	_, err := c.minioClient.StatObject(ctx, bucketName, fileName, minio.StatObjectOptions{})
-	if err != nil {
-		// Check if error is because object doesn't exist
-		if minio.ToErrorResponse(err).Code == "NoSuchKey" {
-			return false, nil
-		}
-		return false, fmt.Errorf("failed to stat object %s: %w", fileName, err)
-	}
-
-	return true, nil
 }

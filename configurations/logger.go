@@ -1,66 +1,60 @@
 package configurations
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/mattn/go-isatty"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
 
-// SetupLogger configures the global logger with console output and colors.
-// Uses the default log level (info).
-func SetupLogger() {
-	SetupLoggerWithLevel("info")
-}
-
-// SetupLoggerWithLevel configures the global logger with console output and colors.
-// The log level is set based on the provided level string.
+// SetupLoggerWithLevel configures the global logger, which writes to stderr: readable
+// text when stderr is a terminal, JSON otherwise so that log collectors can parse it.
 //
 // params:
 //   - level: The log level string (trace, debug, info, warn, error, fatal, panic).
 //     If an invalid level is provided, defaults to info.
 func SetupLoggerWithLevel(level string) {
-	zerolog.TimeFieldFormat = time.RFC3339
-
-	// Parse log level
-	logLevel := parseLogLevel(level)
-	zerolog.SetGlobalLevel(logLevel)
-
-	log.Logger = log.Output(zerolog.ConsoleWriter{
-		Out:        os.Stderr,
-		TimeFormat: time.RFC3339,
-		NoColor:    false, // Enable colors
-	})
+	parsedLevel, err := parseLogLevel(level)
+	if err != nil {
+		parsedLevel = zerolog.InfoLevel
+	}
+	zerolog.SetGlobalLevel(parsedLevel)
+	log.Logger = newLogger(os.Stderr, isatty.IsTerminal(os.Stderr.Fd()))
 }
 
-// parseLogLevel converts a log level string to a zerolog.Level.
-// If the level is invalid, returns zerolog.InfoLevel as default.
-//
-// params:
-//   - level: The log level string (case-insensitive).
-//
-// return:
-//   - zerolog.Level: The corresponding zerolog level.
-func parseLogLevel(level string) zerolog.Level {
-	levelLower := strings.ToLower(strings.TrimSpace(level))
-	switch levelLower {
-	case "trace":
-		return zerolog.TraceLevel
-	case "debug":
-		return zerolog.DebugLevel
-	case "info":
-		return zerolog.InfoLevel
-	case "warn", "warning":
-		return zerolog.WarnLevel
-	case "error":
-		return zerolog.ErrorLevel
-	case "fatal":
-		return zerolog.FatalLevel
-	case "panic":
-		return zerolog.PanicLevel
+// newLogger creates a logger that writes readable text for a terminal and JSON otherwise.
+func newLogger(output io.Writer, terminal bool) zerolog.Logger {
+	if terminal {
+		output = zerolog.ConsoleWriter{Out: output, TimeFormat: time.RFC3339}
+	}
+	return zerolog.New(output).With().Timestamp().Logger()
+}
+
+// parseLogLevel converts a log level name to a zerolog.Level, ignoring case and
+// surrounding spaces. zerolog.ParseLevel is not used because it also accepts numbers.
+func parseLogLevel(level string) (zerolog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case LogLevelTrace:
+		return zerolog.TraceLevel, nil
+	case LogLevelDebug:
+		return zerolog.DebugLevel, nil
+	case LogLevelInfo:
+		return zerolog.InfoLevel, nil
+	case LogLevelWarn:
+		return zerolog.WarnLevel, nil
+	case LogLevelError:
+		return zerolog.ErrorLevel, nil
+	case LogLevelFatal:
+		return zerolog.FatalLevel, nil
+	case LogLevelPanic:
+		return zerolog.PanicLevel, nil
 	default:
-		return zerolog.InfoLevel
+		return zerolog.NoLevel, fmt.Errorf(
+			"logLevel must be one of trace, debug, info, warn, error, fatal, panic, got %q", level)
 	}
 }

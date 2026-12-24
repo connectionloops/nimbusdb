@@ -1,30 +1,48 @@
+// Package blob stores and reads objects in an S3 compatible object store through the MinIO client.
 package blob
 
 import (
 	"NimbusDb/configurations"
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
+const (
+	// maxRetries is how often the MinIO client tries a request that failed in a retryable way.
+	// The library default of 10 keeps a worker busy long after its request has timed out.
+	maxRetries = 3
+	// startupCheckTimeout limits the connection test in NewClient.
+	startupCheckTimeout = 10 * time.Second
+	// lifecycleTimeout limits setting the lifecycle rules in CreateBucket.
+	lifecycleTimeout = 30 * time.Second
+)
+
 // Client wraps the MinIO client and provides blob storage operations.
+// It is safe for concurrent use.
 type Client struct {
-	minioClient minioClientInterface
-	config      *configurations.Config
+	// minioClient is the low-level MinIO client. Core is used instead of minio.Client
+	// because its GetObject needs one round trip where minio.Client needs two.
+	minioClient *minio.Core
+	// config is the application configuration, read for the lifecycle settings.
+	config *configurations.Config
 }
 
-// NewClient creates a new MinIO client with the provided configuration.
+// NewClient creates a new MinIO client with the provided configuration and checks
+// that the object store is reachable and accepts the credentials.
 //
 // params:
-//   - ctx: Context for the operation
-//   - cfg: Configuration containing MinIO endpoint, credentials, and bucket name
+//   - ctx: Context for the connection check
+//   - cfg: Configuration containing MinIO endpoint, credentials and worker count
 //
 // return:
 //   - *Client: A new blob client instance
-//   - error: An error if the client could not be initialized
+//   - error: An error if the client could not be initialized or the check failed
 func NewClient(ctx context.Context, cfg *configurations.Config) (*Client, error) {
 	if cfg.Blob.Endpoint == "" {
 		return nil, fmt.Errorf("endpoint is required")
@@ -36,40 +54,54 @@ func NewClient(ctx context.Context, cfg *configurations.Config) (*Client, error)
 		return nil, fmt.Errorf("secret access key is required")
 	}
 
-	minioClient, err := minio.New(cfg.Blob.Endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(cfg.Blob.AccessKeyID, cfg.Blob.SecretAccessKey, ""),
-		Secure: cfg.Blob.UseSSL,
-	})
+	minioClient, err := newMinioCore(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create MinIO client: %w", err)
 	}
 
-	// Test connection with timeout
-	testCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	_, err = minioClient.ListBuckets(testCtx)
-	if err != nil {
+	client := &Client{minioClient: minioClient, config: cfg}
+	if err := client.checkConnection(ctx); err != nil {
 		return nil, fmt.Errorf("failed to connect to MinIO: %w", err)
 	}
-
-	return &Client{
-		minioClient: newMinioClientAdapter(minioClient),
-		config:      cfg,
-	}, nil
+	return client, nil
 }
 
-// NewClientWithInterface creates a new Client with a custom MinIO client interface.
-// This is primarily used for testing with mock implementations.
-//
-// params:
-//   - minioClient: An implementation of minioClientInterface (can be a mock)
-//   - cfg: Optional configuration. If nil, operations requiring config (like CreateBucket) will fail
-//
-// return:
-//   - *Client: A new blob client instance
-func NewClientWithInterface(minioClient minioClientInterface, cfg *configurations.Config) *Client {
-	return &Client{
-		minioClient: minioClient,
-		config:      cfg,
+// newMinioCore creates the MinIO client. It does not contact the object store.
+func newMinioCore(cfg *configurations.Config) (*minio.Core, error) {
+	transport, transportErr := newTransport(cfg)
+	core, err := minio.NewCore(cfg.Blob.Endpoint, &minio.Options{
+		Creds:      credentials.NewStaticV4(cfg.Blob.AccessKeyID, cfg.Blob.SecretAccessKey, ""),
+		Secure:     cfg.Blob.UseSSL,
+		Transport:  transport,
+		MaxRetries: maxRetries,
+	})
+	return core, errors.Join(transportErr, err)
+}
+
+// newTransport returns the HTTP transport of the MinIO library with a connection pool
+// that fits the workers. Every worker can have one storage request in flight; with the
+// default of the library most requests would pay for a new connection once there are
+// more workers than idle connections.
+func newTransport(cfg *configurations.Config) (*http.Transport, error) {
+	transport, err := minio.DefaultTransport(cfg.Blob.UseSSL)
+	if transport != nil {
+		transport.MaxIdleConnsPerHost = cfg.Db.WorkerCount
 	}
+	return transport, err
+}
+
+// checkConnection verifies that the object store answers and knows the credentials.
+// AccessDenied counts as success: a least-privilege key may read and write objects
+// without being allowed to list buckets, and the answer still proves that the
+// endpoint is reachable and the key is valid.
+func (c *Client) checkConnection(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, startupCheckTimeout)
+	defer cancel()
+
+	_, err := c.minioClient.ListBuckets(ctx)
+	var response minio.ErrorResponse
+	if errors.As(err, &response) && response.Code == minio.AccessDenied {
+		return nil
+	}
+	return mapError(err)
 }

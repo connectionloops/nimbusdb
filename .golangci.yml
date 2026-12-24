@@ -1,0 +1,51 @@
+# Lint rules for both Go modules (the server and e2e/). Run with `make lint`.
+version: "2"
+
+linters:
+  # The standard set (errcheck, govet, ineffassign, staticcheck, unused) plus:
+  enable:
+    - errorlint # wrapped errors are matched with errors.Is and errors.As
+    - gochecknoglobals # no package-level mutable state
+    - gosec
+    - misspell
+    - nolintlint # every exception names its linter and gives a reason
+    - revive
+    - unconvert
+  settings:
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      rules:
+        - name: exported # exported names have a doc comment
+          arguments: [checkPrivateReceivers]
+        - name: package-comments
+        - name: deep-exit # os.Exit and log.Fatal only in main
+        - name: context-as-argument
+        - name: error-naming
+        - name: unused-parameter
+  exclusions:
+    rules:
+      # Tests use fixed inputs, weak randomness and local files on purpose.
+      - path: _test\.go
+        linters: [gosec, gochecknoglobals]
+      # The end-to-end suite is test code too, although most of its files are shared helpers.
+      - path: ^e2e/
+        linters: [gosec, gochecknoglobals]
+      - path: ^e2e/
+        text: deep-exit
+      # The operator chooses which configuration file is read; that is the point of the -config flag.
+      - path: ^configurations/
+        linters: [gosec]
+        text: G304
+      # Set by the linker at build time.
+      - path: ^version/
+        linters: [gochecknoglobals]
+
+formatters:
+  enable: [gofmt, goimports]
+
+issues:
+  # Show everything at once instead of the first few of each kind.
+  max-issues-per-linter: 0
+  max-same-issues: 0
