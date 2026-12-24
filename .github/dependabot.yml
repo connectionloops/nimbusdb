@@ -18,8 +18,8 @@ updates:
       actions:
         patterns: ["*"]
 
-  - package-ecosystem: docker # Dockerfiles
-    directories: ["/", "/deploy/linux-docker"]
+  - package-ecosystem: docker # Dockerfile. Not deploy/linux-docker, which follows the versions of GitHub's machines.
+    directory: /
     schedule:
       interval: weekly
 
