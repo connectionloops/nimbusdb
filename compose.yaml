@@ -1,10 +1,11 @@
 # A complete NimbusDb stack for local work and for the end-to-end suite in e2e/.
-# Works the same with `podman compose` and `docker compose`; `make up` and `make down` wrap it.
+# Works the same with `docker compose` and with `podman compose` when docker-compose is its provider (podman-compose is
+# not supported, see devdocs/local_setup.md); `make up` and `make down` wrap it.
 #
 # Every credential below is a throwaway for a stack that only listens on 127.0.0.1. Never reuse them.
 #
 # Settings you can override from the environment:
-#   NIMBUS_IMAGE           server image to run (default: built from this checkout)
+#   NIMBUS_IMAGE           server image to run (default: localhost/<project name>:dev, built by `make up`)
 #   NIMBUS_NATS_PORT, NIMBUS_STORAGE_PORT, NIMBUS_HEALTH_PORT, NIMBUS_PROMETHEUS_PORT    host ports
 #   NATS_MAX_PAYLOAD       largest NATS message in bytes
 #   DB_WORKER_COUNT, DB_WORKER_QUEUE_SIZE, DB_REQUEST_TIMEOUT, SHARD_COUNT, LOG_LEVEL,
@@ -59,7 +60,7 @@ services:
       - storage
 
   nimbusdb:
-    image: ${NIMBUS_IMAGE:-localhost/nimbusdb:dev}
+    image: ${NIMBUS_IMAGE:-localhost/${COMPOSE_PROJECT_NAME:-nimbusdb}:dev}
     build:
       context: .
     environment:

@@ -5,7 +5,8 @@ ENGINE ?= $(shell command -v docker >/dev/null 2>&1 && echo docker || echo podma
 COMPOSE = $(ENGINE) compose -f compose.yaml $(if $(COVER),-f deploy/compose/coverage.yaml)
 
 # Server image under test. Set NIMBUS_IMAGE to test a ready-made image; otherwise `make up` builds this checkout.
-DEV_IMAGE = localhost/nimbusdb:dev
+# The image is named after the compose project, as in compose.yaml, so two checkouts do not use each other's image.
+DEV_IMAGE = localhost/$(or $(COMPOSE_PROJECT_NAME),nimbusdb):dev
 BUILD = $(if $(NIMBUS_IMAGE),,image)
 
 # Pinned tools, run through Go so that nobody has to install them.
@@ -45,6 +46,7 @@ lint: ## Check Go code, workflows and scripts (needs shellcheck)
 	go run $(ACTIONLINT)
 	shellcheck .github/scripts/*.sh deploy/*/*.sh
 	.github/scripts/next-version_test.sh
+	.github/scripts/check-images.sh
 
 vuln: ## Look for known vulnerabilities in code that is really called
 	go run $(GOVULNCHECK) ./...

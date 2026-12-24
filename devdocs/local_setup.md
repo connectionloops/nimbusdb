@@ -6,7 +6,7 @@ This guide will help you set up the NimbusDb project on your local machine.
 
 - **Go**, in the version that [`.tool-versions`](/.tool-versions) names
 - **Podman** or **Docker** with a compose command, for the local stack and the end-to-end tests
-- `make`
+- `make` and `curl`
 - [shellcheck](https://www.shellcheck.net/), only for `make lint`
 - [NATS CLI](https://github.com/nats-io/natscli), only to send requests by hand
 
@@ -36,7 +36,7 @@ go version
 ```
 
 Repeat `asdf install` whenever `.tool-versions` changes. `asdf set golang <version>` changes the file. Keep the version in
-`go.mod`, `e2e/go.mod` and the `Dockerfile` the same.
+`go.mod`, `e2e/go.mod`, `Dockerfile` and `deploy/linux-docker/Dockerfile` the same.
 
 You can also [install Go directly](https://go.dev/doc/install). A different Go version then downloads the right one by
 itself, unless `GOTOOLCHAIN` is set to `local`.
@@ -49,7 +49,9 @@ The Makefile uses `docker` if it finds it, otherwise `podman`. To choose:
 export ENGINE=podman
 ```
 
-Podman needs a compose provider, either `docker-compose` or `podman-compose`, and on macOS a running machine (`podman machine start`).
+Podman needs [`docker-compose`](https://github.com/docker/compose/releases) as its compose provider, and on macOS a running
+machine (`podman machine start`). The similarly named `podman-compose` is not supported: it can keep the old server running
+after a rebuild. `podman compose version` shows which one you have. Podman prefers `docker-compose` when both are installed.
 
 ## First run
 
@@ -120,6 +122,23 @@ make ci         # everything a pull request has to pass
 
 More about tests in [Testing](/devdocs/testing.md).
 
+## Run on a real Docker engine
+
+CI uses Docker on Linux. If you only have Podman, for example on a Mac, `deploy/linux-docker/run.sh` gives you the same Docker
+and Compose versions inside one Podman container. Use it when a test passes for you and fails in CI, or after changing how
+containers are started:
+
+```bash
+deploy/linux-docker/run.sh make e2e              # copies this checkout in, with uncommitted changes, and runs there
+deploy/linux-docker/run.sh make down
+podman stop nimbusdb-linux-docker                # keep it for next time
+deploy/linux-docker/run.sh down                  # or delete it with everything inside
+```
+
+The container is **privileged**, because Docker cannot run inside a container otherwise. A privileged container has full
+control over the machine it runs on: with Podman on a Mac that is the virtual machine, on Linux it is your own computer. Run
+only code you trust in it. It may use 5 GB of memory (`LINUX_DOCKER_MEMORY`), so do not run other tests beside it.
+
 ## Troubleshooting
 
 **`go version` shows the wrong version, or `go: go.mod requires go >= ...`**<br />
@@ -151,8 +170,17 @@ Use the helper from the [API doc](/devdocs/api.md#trying-it-out), which ignores 
 for the CLI: it expects a path there, NimbusDb expects the content.
 
 **A second checkout on the same machine**<br />
-Give it its own project name and ports: `COMPOSE_PROJECT_NAME=nimbus2` and the variables from the table above, for `make up`
-and for `make down`. Set `NIMBUS_IMAGE` too, because both build the same image name otherwise.
+Give it a project name and ports of its own, in every shell where you use it. The project name also names the containers, the
+data and the image, so the two do not touch each other:
+
+```bash
+export COMPOSE_PROJECT_NAME=nimbus2
+export NIMBUS_NATS_PORT=24222 NIMBUS_STORAGE_PORT=29000 NIMBUS_HEALTH_PORT=28080
+make up
+make down
+```
+
+The end-to-end tests then need the matching `E2E_*` settings from [e2e/README.md](/e2e/README.md#settings).
 
 ## Additional Resources
 

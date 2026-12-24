@@ -1,4 +1,10 @@
-# Weekly updates for everything that is pinned: Go modules, workflow actions and container images.
+# Weekly updates for Go modules, workflow actions, and the images in Dockerfile and compose.yaml.
+#
+# Not covered, so update these by hand:
+#   .tool-versions                   the Go version, together with the places devdocs/local_setup.md lists
+#   Makefile                         golangci-lint, govulncheck and actionlint
+#   e2e/harness/lab.go               the same images as compose.yaml; `make lint` fails while they differ
+#   deploy/linux-docker/Dockerfile   follows the versions of GitHub's machines
 # https://docs.github.com/code-security/dependabot/working-with-dependabot/dependabot-options-reference
 version: 2
 updates:
@@ -18,7 +24,7 @@ updates:
       actions:
         patterns: ["*"]
 
-  - package-ecosystem: docker # Dockerfile. Not deploy/linux-docker, which follows the versions of GitHub's machines.
+  - package-ecosystem: docker # Dockerfile
     directory: /
     schedule:
       interval: weekly
