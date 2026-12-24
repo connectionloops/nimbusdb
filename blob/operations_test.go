@@ -86,24 +86,33 @@ func TestWrite_ReplacesExistingObject(t *testing.T) {
 }
 
 // One PUT per write: a multipart upload would not be atomic for create-only writes
-// and would cost several round trips.
+// and would cost several round trips. The MinIO library switches to multipart above
+// 16 MiB unless told otherwise, so the object must be larger than that.
 func TestWrite_UsesOneRequest(t *testing.T) {
 	client, fake := newTestClient(t)
-	var puts atomic.Int32
+	var puts, multipart atomic.Int32
 	var contentType atomic.Value
 	fake.Intercept(func(_ http.ResponseWriter, r *http.Request) bool {
+		query := r.URL.Query()
+		if r.Method == http.MethodPost || query.Has("uploads") || query.Has("uploadId") || query.Has("partNumber") {
+			multipart.Add(1)
+		}
 		if r.Method == http.MethodPut {
 			puts.Add(1)
 			contentType.Store(r.Header.Get("Content-Type"))
 		}
 		return false
 	})
+	data := bytes.Repeat([]byte("0123456789abcdef"), 17<<16) // 17 MiB
 
-	if err := client.Write(context.Background(), "bucket", "key", []byte("data")); err != nil {
+	if err := client.Write(context.Background(), "bucket", "key", data); err != nil {
 		t.Fatalf("Write failed: %v", err)
 	}
-	if puts.Load() != 1 {
-		t.Errorf("Write sent %d PUT requests, want 1", puts.Load())
+	if puts.Load() != 1 || multipart.Load() != 0 {
+		t.Errorf("Write sent %d PUT requests and %d requests of a multipart upload, want 1 and 0", puts.Load(), multipart.Load())
+	}
+	if stored := object(t, fake, "key"); !bytes.Equal(stored, data) {
+		t.Errorf("the stored object has %d bytes and differs from the %d bytes written", len(stored), len(data))
 	}
 	if contentType.Load() != "application/octet-stream" {
 		t.Errorf("Content-Type = %v, want application/octet-stream", contentType.Load())

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/rs/zerolog"
 )
 
 // goVersion returns the Go version the test binary was built with.
@@ -107,6 +108,20 @@ func TestRun_FailsWhenItCannotStart(t *testing.T) {
 	code, _ := run(context.Background(), t)
 	if code != exitFailure {
 		t.Errorf("exit code = %d, want %d", code, exitFailure)
+	}
+}
+
+// The log level of the configuration must take effect. Before the configuration is
+// read Run logs at the default level, info.
+func TestRun_UsesTheConfiguredLogLevel(t *testing.T) {
+	fake := startS3(t)
+	setEnvironment(t, "nats://127.0.0.1:1", fake.Endpoint()) // nothing listens on port 1
+	t.Setenv("LOG_LEVEL", "error")
+
+	run(context.Background(), t) // its cleanup restores the logger and the level of the tests
+
+	if level := zerolog.GlobalLevel(); level != zerolog.ErrorLevel {
+		t.Errorf("log level after Run with LOG_LEVEL=error = %v, want error", level)
 	}
 }
 
