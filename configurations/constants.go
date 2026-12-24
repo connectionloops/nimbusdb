@@ -10,15 +10,14 @@ const (
 	SystemHandlersQueueGroup = "common_config_qg"
 )
 
-// Log levels accepted in Config.LogLevel.
+// Log levels accepted in Config.LogLevel. Higher ones are left out because NimbusDb logs
+// failures as errors: with "fatal" or "panic" a failed start would be silent.
 const (
 	LogLevelTrace = "trace"
 	LogLevelDebug = "debug"
 	LogLevelInfo  = "info"
 	LogLevelWarn  = "warn"
 	LogLevelError = "error"
-	LogLevelFatal = "fatal"
-	LogLevelPanic = "panic"
 )
 
 // Defaults for settings that neither the YAML file nor the environment sets.

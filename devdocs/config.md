@@ -13,7 +13,8 @@ Later sources win:
 The rules:
 
 - A path given with `-config` must exist. Only the default file is optional.
-- Unknown keys in the YAML file are errors, so a typo cannot go unnoticed. Decimal numbers are errors too.
+- Unknown keys in the YAML file are errors, so a typo cannot go unnoticed. Decimal numbers and a second
+  document after `---` are errors too.
 - An empty environment variable counts as unset. Variables that are not listed below are ignored.
 - Durations need a unit: `500ms`, `10s`, `1m30s`.
 - Every value is validated at startup. A problem in the file is reported first. After that, all invalid variables and
@@ -32,7 +33,7 @@ All instances that serve the same subject prefix must use the same `shardCount` 
 | --- | --- | --- | --- | --- |
 | `shardCount` | `SHARD_COUNT` | `16` | 1 to 256 | Number of shard subjects. Clients calculate shard ids from it, so changing it later changes the shard of most objects. |
 | `healthPort` | `HEALTH_PORT` | `8080` | 1 to 65535 | Port for `/health`, `/ready` and `/metrics` |
-| `logLevel` | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `panic`, in any case | Logs go to stderr: readable text on a terminal, JSON otherwise |
+| `logLevel` | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn` or `error`, in any case | Logs go to stderr: readable text on a terminal, JSON otherwise |
 
 ### Object store
 
@@ -52,7 +53,7 @@ All instances that serve the same subject prefix must use the same `shardCount` 
 
 | YAML | Environment variable | Default | Rule | Meaning |
 | --- | --- | --- | --- | --- |
-| `nats.url` | `NATS_URL` | `nats://localhost:4222` | valid URLs | One URL, or several separated by commas |
+| `nats.url` | `NATS_URL` | `nats://localhost:4222` | valid URLs | One URL, or several separated by commas. From the second on, a URL with credentials needs its scheme (`nats://`). |
 | `nats.creds` | `NATS_CREDS` | - | content of a creds file | See [Secrets](#secrets) |
 | `nats.subjectPrefix` | `NATS_SUBJECT_PREFIX` | `nimbus` | tokens of letters, digits, `_`, `-` and `:`, separated by single dots | Start of all [subjects](/devdocs/api.md) |
 | `nats.natsDrainTimeout` | `NATS_DRAIN_TIMEOUT` | `25s` | at least `1ms` | Limit for the whole [shutdown](/devdocs/README.md#shutdown), not only for NATS |
@@ -103,7 +104,7 @@ export NATS_CREDS="$(cat nimbusdb.creds)"
 A path is refused at startup. Watch out: the `nats` command line tool uses the same variable name for a path.
 
 NimbusDb never logs `blob.accessKeyID`, `blob.secretAccessKey` or `nats.creds`. Credentials in `nats.url` are replaced by
-`xxxxx`. Special characters in a user name or password inside the URL must be percent-encoded.
+`xxxxx`. Special characters in a user name or password inside the URL must be percent-encoded, a comma as `%2C`.
 
 ## Permissions
 

@@ -16,7 +16,7 @@ import (
 // text when stderr is a terminal, JSON otherwise so that log collectors can parse it.
 //
 // params:
-//   - level: The log level string (trace, debug, info, warn, error, fatal, panic).
+//   - level: The log level string (trace, debug, info, warn, error).
 //     If an invalid level is provided, defaults to info.
 func SetupLoggerWithLevel(level string) {
 	parsedLevel, err := parseLogLevel(level)
@@ -49,12 +49,7 @@ func parseLogLevel(level string) (zerolog.Level, error) {
 		return zerolog.WarnLevel, nil
 	case LogLevelError:
 		return zerolog.ErrorLevel, nil
-	case LogLevelFatal:
-		return zerolog.FatalLevel, nil
-	case LogLevelPanic:
-		return zerolog.PanicLevel, nil
 	default:
-		return zerolog.NoLevel, fmt.Errorf(
-			"logLevel must be one of trace, debug, info, warn, error, fatal, panic, got %q", level)
+		return zerolog.NoLevel, fmt.Errorf("logLevel must be one of trace, debug, info, warn, error, got %q", level)
 	}
 }
