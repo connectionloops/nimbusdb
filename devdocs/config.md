@@ -19,6 +19,8 @@ The rules:
 - Durations need a unit: `500ms`, `10s`, `1m30s`.
 - Every value is validated at startup. A problem in the file is reported first. After that, all invalid variables and
   values are reported together. NimbusDb then exits with code 1.
+- An error about a value of the wrong type names the key or variable and what it needs, but does not repeat the value: a
+  secret in the wrong place must not reach the log.
 - The final configuration is logged at startup, without credentials.
 
 Settings are read once. Changing one needs a restart.

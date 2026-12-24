@@ -145,40 +145,60 @@ func describeYAMLError(err error) string {
 // are not listed here are ignored.
 func applyEnv(cfg *Config) error {
 	return errors.Join(
-		override(&cfg.ShardCount, "SHARD_COUNT", strconv.Atoi),
-		override(&cfg.HealthPort, "HEALTH_PORT", strconv.Atoi),
-		override(&cfg.LogLevel, "LOG_LEVEL", asString),
-		override(&cfg.ShutdownTimeout, "SHUTDOWN_TIMEOUT", time.ParseDuration),
+		override(&cfg.ShardCount, "SHARD_COUNT", wholeNumber, strconv.Atoi),
+		override(&cfg.HealthPort, "HEALTH_PORT", wholeNumber, strconv.Atoi),
+		override(&cfg.LogLevel, "LOG_LEVEL", text, asString),
+		override(&cfg.ShutdownTimeout, "SHUTDOWN_TIMEOUT", duration, time.ParseDuration),
 
-		override(&cfg.Blob.Endpoint, "BLOB_ENDPOINT", asString),
-		override(&cfg.Blob.AccessKeyID, "BLOB_ACCESS_KEY_ID", asString),
-		override(&cfg.Blob.SecretAccessKey, "BLOB_SECRET_ACCESS_KEY", asString),
-		override(&cfg.Blob.UseSSL, "BLOB_USE_SSL", strconv.ParseBool),
-		override(&cfg.Blob.DeleteMarkerCleanupDelayDays, "BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS", strconv.Atoi),
-		override(&cfg.Blob.NonCurrentVersionCleanupDelayDays, "BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS", strconv.Atoi),
+		override(&cfg.Blob.Endpoint, "BLOB_ENDPOINT", text, asString),
+		override(&cfg.Blob.AccessKeyID, "BLOB_ACCESS_KEY_ID", text, asString),
+		override(&cfg.Blob.SecretAccessKey, "BLOB_SECRET_ACCESS_KEY", text, asString),
+		override(&cfg.Blob.UseSSL, "BLOB_USE_SSL", boolean, strconv.ParseBool),
+		override(&cfg.Blob.DeleteMarkerCleanupDelayDays, "BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS", wholeNumber, strconv.Atoi),
+		override(&cfg.Blob.NonCurrentVersionCleanupDelayDays, "BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS", wholeNumber, strconv.Atoi),
 
-		override(&cfg.NATS.URL, "NATS_URL", asString),
-		override(&cfg.NATS.Creds, "NATS_CREDS", asString),
-		override(&cfg.NATS.SubjectPrefix, "NATS_SUBJECT_PREFIX", asString),
+		override(&cfg.NATS.URL, "NATS_URL", text, asString),
+		override(&cfg.NATS.Creds, "NATS_CREDS", text, asString),
+		override(&cfg.NATS.SubjectPrefix, "NATS_SUBJECT_PREFIX", text, asString),
 
-		override(&cfg.Db.WorkerCount, "DB_WORKER_COUNT", strconv.Atoi),
-		override(&cfg.Db.WorkerQueueSize, "DB_WORKER_QUEUE_SIZE", strconv.Atoi),
-		override(&cfg.Db.RequestTimeout, "DB_REQUEST_TIMEOUT", time.ParseDuration),
+		override(&cfg.Db.WorkerCount, "DB_WORKER_COUNT", wholeNumber, strconv.Atoi),
+		override(&cfg.Db.WorkerQueueSize, "DB_WORKER_QUEUE_SIZE", wholeNumber, strconv.Atoi),
+		override(&cfg.Db.RequestTimeout, "DB_REQUEST_TIMEOUT", duration, time.ParseDuration),
 	)
 }
 
+// The kinds of values of environment variables, as override names them in its errors.
+const (
+	wholeNumber = "a whole number"
+	boolean     = "true or false"
+	duration    = "a duration such as 1500ms"
+	text        = "text"
+)
+
 // override sets target to the parsed value of the environment variable called name.
 // An empty variable counts as unset. On a parse error target keeps its value.
-func override[T any](target *T, name string, parse func(string) (T, error)) error {
-	text := os.Getenv(name)
-	if text == "" {
+// The error names the variable and the kind of value it needs, but not the value and
+// not the error of the parser, which repeats the value: a value in the wrong variable
+// can be a secret.
+//
+// params:
+//   - target: Where the parsed value goes
+//   - name: The name of the environment variable
+//   - kind: What the value must be, for the error text
+//   - parse: Turns the text of the variable into a value
+//
+// return:
+//   - error: An error if the variable is set and cannot be parsed
+func override[T any](target *T, name, kind string, parse func(string) (T, error)) error {
+	value := os.Getenv(name)
+	if value == "" {
 		return nil
 	}
-	value, err := parse(text)
+	parsed, err := parse(value)
 	if err != nil {
-		return fmt.Errorf("environment variable %s: %w", name, err)
+		return fmt.Errorf("environment variable %s must be %s", name, kind)
 	}
-	*target = value
+	*target = parsed
 	return nil
 }
 

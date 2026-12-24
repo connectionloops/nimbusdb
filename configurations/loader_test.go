@@ -219,27 +219,37 @@ func TestLoad_Limits(t *testing.T) {
 	}
 }
 
-// TestLoad_UnparsableEnv checks that values of the wrong type name the variable in the error.
+// TestLoad_UnparsableEnv checks that a value of the wrong type is reported with the
+// variable and the kind of value it needs, and that the value itself is not repeated:
+// a secret that ended up in the wrong variable must not reach the log.
 func TestLoad_UnparsableEnv(t *testing.T) {
-	tests := map[string][]string{
-		"SHARD_COUNT":                           {"abc", "1.5", "99999999999999999999"},
-		"HEALTH_PORT":                           {"http"},
-		"BLOB_USE_SSL":                          {"maybe"},
-		"BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS": {"1d"},
-		"BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS": {"1d"},
-		"SHUTDOWN_TIMEOUT":     {"25", "soon"},
-		"DB_WORKER_COUNT":      {"many"},
-		"DB_WORKER_QUEUE_SIZE": {"many"},
-		"DB_REQUEST_TIMEOUT":   {"10", "soon"},
+	const secret = "hunter2-S3cr3t"
+	tests := []struct {
+		name   string
+		kind   string
+		values []string
+	}{
+		{"SHARD_COUNT", "a whole number", []string{"abc", "1.5", "99999999999999999999"}},
+		{"HEALTH_PORT", "a whole number", []string{"http"}},
+		{"BLOB_USE_SSL", "true or false", []string{"maybe"}},
+		{"BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS", "a whole number", []string{"1d"}},
+		{"BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS", "a whole number", []string{"1d"}},
+		{"SHUTDOWN_TIMEOUT", "a duration such as 1500ms", []string{"25", "soon"}},
+		{"DB_WORKER_COUNT", "a whole number", []string{"many"}},
+		{"DB_WORKER_QUEUE_SIZE", "a whole number", []string{"many"}},
+		{"DB_REQUEST_TIMEOUT", "a duration such as 1500ms", []string{"10", "soon"}},
 	}
-	for name, values := range tests {
-		for _, value := range values {
-			t.Run(name+"="+value, func(t *testing.T) {
+	for _, tt := range tests {
+		for _, value := range append(tt.values, secret) {
+			t.Run(tt.name+"="+value, func(t *testing.T) {
 				isolate(t)
 				setRequiredEnv(t)
-				t.Setenv(name, value)
+				t.Setenv(tt.name, value)
 				_, err := Load("")
-				requireError(t, err, name)
+				requireError(t, err, "environment variable "+tt.name+" must be "+tt.kind)
+				if strings.Contains(err.Error(), value) {
+					t.Errorf("the error repeats the value %q: %v", value, err)
+				}
 			})
 		}
 	}
