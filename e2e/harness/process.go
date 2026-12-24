@@ -1,0 +1,136 @@
+package harness
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// firstExtraPort is where the HTTP ports of extra processes begin. All processes of a container share its ports.
+const firstExtraPort = 20000
+
+// extraPorts counts the ports that were handed out.
+var extraPorts atomic.Int32
+
+// serverCommand returns the program that the server image starts.
+var serverCommand = sync.OnceValues(func() ([]string, error) {
+	output, err := runEngine("image", "inspect", "--format", "{{json .Config.Entrypoint}}", ServerImage())
+	if err != nil {
+		return nil, err
+	}
+	var command []string
+	if err := json.Unmarshal([]byte(output), &command); err != nil || len(command) == 0 {
+		return nil, errors.New("the server image needs an entrypoint, it has " + output)
+	}
+	return command, nil
+})
+
+// process builds the command that runs the server a second time inside the container of this one. That takes a fraction
+// of the time of a new container, so tests can afford to try every setting. Name and address of everything are those of
+// the lab; only the subject prefix and the HTTP port differ, so that the two servers don't meet.
+func (s *Server) process(ctx context.Context, launch Launch) (command *exec.Cmd, prefix string) {
+	s.t.Helper()
+	program, err := serverCommand()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	env := Env{
+		"NATS_SUBJECT_PREFIX": uniquePrefix(),
+		"HEALTH_PORT":         strconv.Itoa(firstExtraPort + int(extraPorts.Add(1))),
+	}
+	// An empty value stays in the environment here, which counts as unset too.
+	maps.Copy(env, launch.Env)
+	args := []string{"exec"}
+	for name, value := range env {
+		args = append(args, "--env", name+"="+value)
+	}
+	if launch.WorkDir != "" {
+		args = append(args, "--workdir", launch.WorkDir)
+	}
+	args = append(append(append(args, s.Name), program...), launch.Args...)
+	return exec.CommandContext(ctx, engine(), args...), env["NATS_SUBJECT_PREFIX"]
+}
+
+// RunToEnd runs the server a second time and waits until it ends by itself.
+//
+// params:
+//   - t: The running test.
+//   - launch: Its settings. Files and HTTPPort have no effect; HEALTH_PORT must be free if it is set.
+//
+// return:
+//   - code: The exit code.
+//   - output: What it printed.
+func (s *Server) RunToEnd(t testing.TB, launch Launch) (code int, output string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), startLimit)
+	defer cancel()
+	command, _ := s.process(ctx, launch)
+	content, err := command.CombinedOutput()
+	output = string(content)
+	var ended *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		t.Fatalf("the server is still running after %v", startLimit)
+	case strings.Contains(output, "Error response from daemon"), strings.Contains(output, "OCI runtime"):
+		t.Fatalf("the container engine could not run the server: %s", output)
+	case err != nil && !errors.As(err, &ended):
+		t.Fatalf("run the server: %v", err)
+	}
+	return command.ProcessState.ExitCode(), output
+}
+
+// Refuses asserts that the server does not start with the given settings and ends with exit code 1.
+//
+// params:
+//   - t: The running test.
+//   - launch: The settings, as for RunToEnd.
+func (s *Server) Refuses(t testing.TB, launch Launch) {
+	t.Helper()
+	if code, _ := s.RunToEnd(t, launch); code != 1 {
+		t.Errorf("the server ended with exit code %d, want 1", code)
+	}
+}
+
+// Accepts asserts that the server starts with the given settings and answers requests.
+//
+// params:
+//   - t: The running test.
+//   - launch: The settings, as for RunToEnd.
+//
+// return:
+//   - *DB: A client for the new server. Its HTTP field must not be used, because the port is not published.
+func (s *Server) Accepts(t testing.TB, launch Launch) *DB {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	command, prefix := s.process(ctx, launch)
+	if err := command.Start(); err != nil {
+		cancel()
+		t.Fatalf("run the server: %v", err)
+	}
+	ended := make(chan struct{})
+	go func() { _ = command.Wait(); close(ended) }()
+	// The process itself ends with its container. This only ends the command that watches it.
+	t.Cleanup(func() { cancel(); <-ended })
+
+	endpoints := s.endpoints
+	endpoints.SubjectPrefix = prefix
+	conn := Dial(t, endpoints)
+	Eventually(t, startLimit, "the server answers", func() error {
+		select {
+		case <-ended:
+			t.Fatalf("the server ended with exit code %d", command.ProcessState.ExitCode())
+		default:
+		}
+		_, err := conn.Request(prefix+".config.getShardCount", nil, time.Second)
+		return err
+	})
+	return Connect(t, endpoints)
+}

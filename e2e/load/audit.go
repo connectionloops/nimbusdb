@@ -50,6 +50,8 @@ type pendingRequest struct {
 	sentAt time.Time
 	// check verifies the content of the reply.
 	check Check
+	// msg is the request itself.
+	msg *nats.Msg
 }
 
 // Result is the account of all requests of an audit.
@@ -102,6 +104,9 @@ func NewAudit(t testing.TB, conn *nats.Conn, unanswered int) *Audit {
 	return audit
 }
 
+// submitLimit is how long Submit waits for room. A server that never answers must not hang the test.
+const submitLimit = time.Minute
+
 // Submit sends one request and returns without waiting for the reply.
 //
 // params:
@@ -111,12 +116,14 @@ func NewAudit(t testing.TB, conn *nats.Conn, unanswered int) *Audit {
 // return:
 //   - error: Why the request could not be sent.
 func (a *Audit) Submit(msg *nats.Msg, check Check) error {
-	a.room <- struct{}{}
+	if err := a.waitForRoom(); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	id := a.nextID
 	a.nextID++
 	a.result.Sent++
-	a.pending[id] = pendingRequest{sentAt: time.Now(), check: check}
+	a.pending[id] = pendingRequest{sentAt: time.Now(), check: check, msg: msg}
 	a.mu.Unlock()
 
 	msg.Reply = a.inbox + "." + strconv.Itoa(id)
@@ -126,6 +133,23 @@ func (a *Audit) Submit(msg *nats.Msg, check Check) error {
 		return err
 	}
 	return nil
+}
+
+// waitForRoom blocks while the allowed number of requests is unanswered.
+func (a *Audit) waitForRoom() error {
+	select {
+	case a.room <- struct{}{}:
+		return nil
+	default: // No room yet, so a timer is worth its price.
+	}
+	timer := time.NewTimer(submitLimit)
+	defer timer.Stop()
+	select {
+	case a.room <- struct{}{}:
+		return nil
+	case <-timer.C:
+		return fmt.Errorf("%d requests are open and none was answered for %v", cap(a.room), submitLimit)
+	}
 }
 
 // receive books one reply. NATS calls it for one message at a time.
@@ -147,7 +171,7 @@ func (a *Audit) receive(msg *nats.Msg) {
 		a.book(func(r *Result) { r.NoResponder++; delete(a.pending, id) })
 		return
 	}
-	status, problem := harness.ParseReply(msg)
+	status, problem := harness.ParseReply(request.msg, msg)
 	if problem == nil && request.check != nil {
 		problem = request.check(status, msg.Data)
 	}

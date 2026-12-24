@@ -48,6 +48,33 @@ func With(name, value string) Option {
 	return func(_ *DB, msg *nats.Msg) { msg.Header[name] = []string{value} }
 }
 
+// Repeated sends a header several times, in this order.
+//
+// params:
+//   - name: The header name.
+//   - values: The values.
+//
+// return:
+//   - Option: The change to apply to the request.
+func Repeated(name string, values ...string) Option {
+	return func(_ *DB, msg *nats.Msg) { msg.Header[name] = values }
+}
+
+// Renamed sends a header with its value under another name.
+//
+// params:
+//   - name: The name it normally has.
+//   - other: The name to send.
+//
+// return:
+//   - Option: The change to apply to the request.
+func Renamed(name, other string) Option {
+	return func(_ *DB, msg *nats.Msg) {
+		msg.Header[other] = msg.Header[name]
+		delete(msg.Header, name)
+	}
+}
+
 // Without removes a request header.
 //
 // params:

@@ -9,27 +9,28 @@ import (
 	"nimbusdb-e2e/load"
 )
 
-// TestBusyServerAnswersAtOnce fills the only worker and its queue while the storage is frozen, so every step is exact:
+// TestBusyServerAnswersAtOnce fills the only worker and its queue while the storage hangs, so every step is exact:
 // one request is in flight, twenty wait, and all others must be refused immediately. When the storage never answers, the
 // accepted requests must fail at their deadline, and those still waiting then must not touch the storage.
 func TestBusyServerAnswersAtOnce(t *testing.T) {
 	t.Parallel()
 	const queueSize = 20
 	const requestTimeout = 5 * time.Second
-	lab := harness.NewLab(t)
+	lab := harness.CalmLab(t)
+	gate := lab.GateStorage()
 	server := lab.StartServer(harness.Env{
 		"DB_WORKER_COUNT": "1", "DB_WORKER_QUEUE_SIZE": fmt.Sprint(queueSize), "DB_REQUEST_TIMEOUT": requestTimeout.String(),
 	})
 	db := server.Connect()
 	bucket := db.NewBucket()
-	db.Write(bucket, "file", []byte("before")).Succeeds()
+	db.Write(bucket, "file", []byte("before")).IsAcknowledged()
 	storageCalls := func() float64 {
 		return db.HTTP.Metrics().Value("nimbusdb_storage_operation_duration_seconds", nil)
 	}
 	waitForGauge := func(name string, want float64) {
 		t.Helper()
-		harness.Eventually(t, 3*time.Second, name+" is right", func() error {
-			if got := db.HTTP.Metrics().Value(name, nil); got != want {
+		db.HTTP.WaitForMetrics(name+" is right", func(metrics harness.Metrics) error {
+			if got := metrics.Value(name, nil); got != want {
 				return fmt.Errorf("it is %v, want %v", got, want)
 			}
 			return nil
@@ -38,7 +39,7 @@ func TestBusyServerAnswersAtOnce(t *testing.T) {
 	waitForGauge("nimbusdb_in_flight_requests", 0)
 	callsBefore := storageCalls()
 
-	lab.Storage.Pause()
+	gate.Close()
 	accepted := load.NewAudit(t, db.Conn, 1+queueSize)
 	submit := func() {
 		if err := accepted.Submit(db.ReadRequest(bucket, "file"), nil); err != nil {
@@ -76,9 +77,8 @@ func TestBusyServerAnswersAtOnce(t *testing.T) {
 		t.Errorf("%v storage operations for 1 started and %d expired requests, want 1 to 3", calls, queueSize)
 	}
 
-	lab.Storage.Unpause()
-	lab.WaitForStorage()
+	gate.Open()
 	db.Read(bucket, "file").Returns([]byte("before"))
-	db.Write(bucket, "file", []byte("after")).Succeeds()
+	db.Write(bucket, "file", []byte("after")).IsAcknowledged()
 	db.Read(bucket, "file").Returns([]byte("after"))
 }

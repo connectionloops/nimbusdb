@@ -85,7 +85,7 @@ func (v viaNimbus) send(msg *nats.Msg) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	status, err := harness.ParseReply(reply)
+	status, err := harness.ParseReply(msg, reply)
 	if err != nil {
 		return nil, err
 	}
@@ -246,29 +246,30 @@ func prepare(t *testing.T, storage direct, s settings, body []byte) {
 	}
 }
 
-// checkThresholds compares the NimbusDb results with the limits from the environment. Throughput and latency limits are
-// off by default, because they say more about the machine than about the code.
+// checkThresholds compares the results with the limits from the environment. Throughput and latency limits concern
+// NimbusDb only and are off by default, because they say more about the machine than about the code. Failures count for
+// the storage too: a baseline that failed is no baseline.
 func checkThresholds(t *testing.T, results []result) {
 	t.Helper()
 	minThroughput := harness.Number(t, "E2E_PERF_MIN_THROUGHPUT", 0)
 	maxP99 := harness.Duration(t, "E2E_PERF_MAX_P99", 0)
 	maxErrors := harness.Number(t, "E2E_PERF_MAX_ERROR_PERCENT", 1)
 	for _, r := range results {
-		if r.Target != "nimbusdb" {
-			continue
-		}
 		if r.Succeeded == 0 {
-			t.Errorf("%s: no request succeeded", r.Scenario)
+			t.Errorf("%s on %s: no request succeeded", r.Scenario, r.Target)
 			continue
 		}
 		if failed := 100 * float64(r.Failed) / float64(r.Failed+r.Succeeded); failed > maxErrors {
-			t.Errorf("%s: %.2f%% of the requests failed, want at most %.2f%%", r.Scenario, failed, maxErrors)
+			t.Errorf("%s on %s: %.2f%% of the requests failed, want at most %.2f%%", r.Scenario, r.Target, failed, maxErrors)
+		}
+		if r.Target != "nimbusdb" {
+			continue
 		}
 		if r.Scenario != "mixed, open loop" && r.Throughput < minThroughput {
 			t.Errorf("%s: %.0f requests/s, want at least %.0f", r.Scenario, r.Throughput, minThroughput)
 		}
 		if limit := float64(maxP99.Microseconds()) / 1000; maxP99 > 0 && r.P99 > limit {
-			t.Errorf("%s: p99 is %.2f ms, want at most %.2f ms", r.Scenario, r.P99, limit)
+			t.Errorf("%s: p99 is %.2f ms (%d failed requests not included), want at most %.2f ms", r.Scenario, r.P99, r.Failed, limit)
 		}
 	}
 }

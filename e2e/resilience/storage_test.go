@@ -1,6 +1,7 @@
 package resilience
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -34,7 +35,7 @@ func surviveStorageOutage(t *testing.T, breakIt, repairIt func(*harness.Containe
 	server := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": requestTimeout.String()})
 	db := server.Connect()
 	bucket := db.NewBucket()
-	db.Write(bucket, "before", []byte("before")).Succeeds()
+	db.Write(bucket, "before", []byte("before")).IsAcknowledged()
 
 	breakIt(lab.Storage)
 	const limit = requestTimeout + 1500*time.Millisecond
@@ -45,9 +46,12 @@ func surviveStorageOutage(t *testing.T, breakIt, repairIt func(*harness.Containe
 		t.Error("a storage outage must not change /ready or /health")
 	}
 	unavailable := harness.Labels{"result": "unavailable"}
-	if count := db.HTTP.Metrics().Value("nimbusdb_storage_operation_duration_seconds", unavailable); count != 3 {
-		t.Errorf("the metrics count %v unavailable storage operations, want 3", count)
-	}
+	db.HTTP.WaitForMetrics("all failed storage operations are counted", func(metrics harness.Metrics) error {
+		if count := metrics.Value("nimbusdb_storage_operation_duration_seconds", unavailable); count != 3 {
+			return fmt.Errorf("the metrics count %v unavailable storage operations, want 3", count)
+		}
+		return nil
+	})
 
 	repairIt(lab.Storage)
 	lab.WaitForStorage()
@@ -121,7 +125,7 @@ func TestLostAnswerToCreateIsNotAConflict(t *testing.T) {
 			// The client may retry. Now 409 is the truth, and its own first write is what it finds.
 			db.Write(bucket, "lost", []byte("mine"), harness.CreateOnly()).FailsWith(harness.Conflict)
 			db.Read(bucket, "lost").Returns([]byte("mine"))
-			db.Write(bucket, "unharmed", []byte("x"), harness.CreateOnly()).Succeeds()
+			db.Write(bucket, "unharmed", []byte("x"), harness.CreateOnly()).IsAcknowledged()
 		})
 	}
 }

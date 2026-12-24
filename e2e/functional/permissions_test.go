@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"nimbusdb-e2e/harness"
 
@@ -13,51 +12,38 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// natsWithServerPermissions returns a NATS configuration in which the user "server" has only the given subscribe
-// permissions and may publish nothing but replies. The user "tester" may do everything.
-func natsWithServerPermissions(subscribe string) harness.NATSAccess {
-	return harness.NATSAccess{
-		Login: "tester:tester",
-		Config: fmt.Sprintf(`port: 4222
-authorization { users = [
-  { user: tester, password: tester }
-  { user: server, password: server, permissions: {
-      subscribe: { allow: [%s] }, publish: { deny: ">" }, allow_responses: { max: 1, ttl: "1m" } } }
-] }`, subscribe),
-	}
-}
-
-// asServerUser makes NimbusDb log in as the restricted user.
-var asServerUser = harness.Env{"NATS_URL": "nats://server:server@nats:4222"}
-
 // TestLeastNATSPermissions proves that NimbusDb needs exactly its documented subjects and queue groups, and publishes
-// one reply per request and nothing else. NATS itself enforces this.
+// one reply per request and nothing else. NATS itself enforces this. A server that could not hear all of its requests
+// must not pretend to work, so with fewer permissions it does not start.
 func TestLeastNATSPermissions(t *testing.T) {
 	t.Parallel()
-	lab := harness.NewSecuredLab(t, natsWithServerPermissions(
-		`"nimbus.config.getShardCount common_config_qg", "nimbus.shards.*.op shard-owners"`))
-	db := lab.StartServer(asServerUser).Connect()
+	// The passwords are the user names.
+	allowed := map[string]string{
+		"complete":  `"nimbus.config.getShardCount common_config_qg", "nimbus.shards.*.op shard-owners"`,
+		"no-shards": `"nimbus.config.getShardCount"`,
+		"no-config": `"nimbus.shards.*.op"`,
+		"two-only":  `"nimbus.config.getShardCount", "nimbus.shards.0.op", "nimbus.shards.1.op"`,
+	}
+	users := "{ user: tester, password: tester }\n"
+	for user, subscribe := range allowed {
+		users += fmt.Sprintf(`{ user: %s, password: %s, permissions: {
+			subscribe: { allow: [%s] }, publish: { deny: ">" }, allow_responses: { max: 1, ttl: "1m" } } }`+"\n", user, user, subscribe)
+	}
+	lab := harness.NewSecuredLab(t, harness.NATSAccess{
+		Login: "tester:tester", Config: "port: 4222\nauthorization { users = [\n" + users + "] }\n",
+	})
+	login := func(user string) string { return fmt.Sprintf("nats://%s:%s@nats:4222", user, user) }
+
+	server := lab.StartServer(harness.Env{"NATS_URL": login("complete")})
+	db := server.Connect()
 	bucket := db.NewBucket()
 	for shard := range db.Shards {
-		db.Write(bucket, "f", []byte("allowed"), harness.OnShard(shard)).Succeeds()
+		db.Write(bucket, "f", []byte("allowed"), harness.OnShard(shard)).IsAcknowledged()
 		db.Read(bucket, "f", harness.OnShard(shard)).Returns([]byte("allowed"))
 	}
-}
-
-// TestDeniedSubscriptionFailsStartup proves that a server that could not hear its requests does not pretend to work.
-func TestDeniedSubscriptionFailsStartup(t *testing.T) {
-	t.Parallel()
-	for title, allowed := range map[string]string{
-		"no shard subjects":   `"nimbus.config.getShardCount"`,
-		"no config subject":   `"nimbus.shards.*.op"`,
-		"one shard is denied": `"nimbus.config.getShardCount", "nimbus.shards.0.op", "nimbus.shards.1.op"`,
-	} {
-		t.Run(title, func(t *testing.T) {
-			t.Parallel()
-			lab := harness.NewSecuredLab(t, natsWithServerPermissions(allowed))
-			if code := lab.LaunchServer(asServerUser).ExitCode(30 * time.Second); code == 0 {
-				t.Error("the server ended with exit code 0, want a failure")
-			}
+	for _, user := range []string{"no-shards", "no-config", "two-only"} {
+		t.Run(user, func(t *testing.T) {
+			server.Refuses(t, harness.Launch{Env: harness.Env{"NATS_URL": login(user), "NATS_SUBJECT_PREFIX": "nimbus"}})
 		})
 	}
 }
@@ -68,16 +54,17 @@ func TestNATSCredentials(t *testing.T) {
 	access, serverCreds := natsWithJWT(t)
 	lab := harness.NewSecuredLab(t, access)
 
-	db := lab.StartServer(harness.Env{"NATS_CREDS": serverCreds}).Connect()
+	server := lab.StartServer(harness.Env{"NATS_CREDS": serverCreds})
+	db := server.Connect()
 	bucket := db.NewBucket()
-	db.Write(bucket, "f", []byte("signed in")).Succeeds()
+	db.Write(bucket, "f", []byte("signed in")).IsAcknowledged()
 	db.Read(bucket, "f").Returns([]byte("signed in"))
 
 	_, strangerCreds := natsWithJWT(t)
 	for title, creds := range map[string]string{"no": "", "foreign": strangerCreds} {
-		if code := lab.LaunchServer(harness.Env{"NATS_CREDS": creds}).ExitCode(30 * time.Second); code == 0 {
-			t.Errorf("with %s credentials the server ended with exit code 0, want a failure", title)
-		}
+		t.Run(title+" credentials", func(t *testing.T) {
+			server.Refuses(t, harness.Launch{Env: harness.Env{"NATS_CREDS": creds}})
+		})
 	}
 }
 
@@ -127,7 +114,7 @@ func natsWithJWT(t *testing.T) (access harness.NATSAccess, serverCreds string) {
 // writes, reads and whole buckets.
 func TestLeastStoragePermissions(t *testing.T) {
 	t.Parallel()
-	lab := harness.NewLab(t)
+	lab := harness.CalmLab(t)
 	lab.AddStorageUser("reader", "reader-secret", `{"Version":"2012-10-17","Statement":[
 		{"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::nimbus-*/*"]}]}`)
 	db := lab.StartServer(harness.Env{"BLOB_ACCESS_KEY_ID": "reader", "BLOB_SECRET_ACCESS_KEY": "reader-secret"}).Connect()
@@ -140,8 +127,7 @@ func TestLeastStoragePermissions(t *testing.T) {
 	db.Write(bucket, "g", []byte("x"), harness.CreateOnly()).FailsWith(harness.Forbidden)
 	db.Read("other-bucket", "f").FailsWith(harness.Forbidden)
 	db.Storage.Holds(bucket, "f", []byte("readable"))
-	harness.Eventually(t, 2*time.Second, "all refusals are counted", func() error {
-		metrics := db.HTTP.Metrics()
+	db.HTTP.WaitForMetrics("all refusals are counted", func(metrics harness.Metrics) error {
 		answered := metrics.Value(requests, harness.Labels{"status": "403"})
 		if denied := metrics.Value(storageDuration, harness.Labels{"result": "access_denied"}); answered != 3 || denied != 3 {
 			return fmt.Errorf("counted %v replies with 403 and %v storage results access_denied, want 3 each", answered, denied)
@@ -153,7 +139,7 @@ func TestLeastStoragePermissions(t *testing.T) {
 // TestUnexpectedStorageAnswer covers 500: the storage refuses with a code that NimbusDb cannot know.
 func TestUnexpectedStorageAnswer(t *testing.T) {
 	t.Parallel()
-	lab := harness.NewLab(t)
+	lab := harness.CalmLab(t)
 	lab.ProxyStorage(func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
 		if !strings.HasSuffix(request.URL.Path, "/strange") {
 			forward(answer, request)
@@ -165,11 +151,11 @@ func TestUnexpectedStorageAnswer(t *testing.T) {
 	})
 	db := lab.StartServer(nil).Connect()
 	bucket := db.NewBucket()
-	db.Write(bucket, "normal", []byte("x")).Succeeds()
+	db.Write(bucket, "normal", []byte("x")).IsAcknowledged()
 	db.Read(bucket, "strange").FailsWith(harness.InternalError)
 	db.Write(bucket, "strange", []byte("x")).FailsWith(harness.InternalError)
-	harness.Eventually(t, 2*time.Second, "both errors are counted", func() error {
-		if count := db.HTTP.Metrics().Value(storageDuration, harness.Labels{"result": "error"}); count != 2 {
+	db.HTTP.WaitForMetrics("both errors are counted", func(metrics harness.Metrics) error {
+		if count := metrics.Value(storageDuration, harness.Labels{"result": "error"}); count != 2 {
 			return fmt.Errorf("counted %v storage results error, want 2", count)
 		}
 		return nil

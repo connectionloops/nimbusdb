@@ -112,9 +112,8 @@ func (l *traffic) finish(t *testing.T) {
 		}
 	}
 	for _, file := range l.acknowledged {
-		l.db.Storage.Holds(l.bucket, file, []byte(file))
-		if t.Failed() {
-			t.Fatalf("an acknowledged write is lost: %s", file)
+		if content, err := l.db.Storage.Get(l.bucket, file); err != nil || string(content) != file {
+			t.Fatalf("the acknowledged write of %s is lost: the storage has %s, error %v", file, harness.Preview(content), err)
 		}
 	}
 	for _, file := range l.acknowledged[max(0, len(l.acknowledged)-100):] {

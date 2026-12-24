@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 )
@@ -53,19 +54,19 @@ type statusBody struct {
 }
 
 // ParseReply reads the status of a reply and checks the rules that hold for every reply whatever was asked: exactly one
-// nimbusStatus header with a known code and, for failures, the documented JSON body without internals in its text.
+// header, nimbusStatus with a known code, and, for failures, the documented JSON body without internals in its text.
 //
 // params:
+//   - request: What was asked. An error text may repeat it.
 //   - msg: The reply as it came from NATS.
 //
 // return:
 //   - int: The status code, or 0 when there is none.
 //   - error: The first rule the reply breaks, or nil.
-func ParseReply(msg *nats.Msg) (int, error) {
+func ParseReply(request, msg *nats.Msg) (int, error) {
 	values := msg.Header[StatusHeader]
-	if len(values) != 1 {
-		return 0, fmt.Errorf("reply has %d %s headers, want exactly 1 (headers %v, body %s)",
-			len(values), StatusHeader, msg.Header, Preview(msg.Data))
+	if len(values) != 1 || len(msg.Header) != 1 {
+		return 0, fmt.Errorf("the reply must have one header, %s, but has %v (body %s)", StatusHeader, msg.Header, Preview(msg.Data))
 	}
 	status, err := strconv.Atoi(values[0])
 	if err != nil || !knownStatus[status] {
@@ -74,11 +75,11 @@ func ParseReply(msg *nats.Msg) (int, error) {
 	if status == OK {
 		return status, nil
 	}
-	return status, checkFailureBody(status, msg.Data)
+	return status, checkFailureBody(request, status, msg.Data)
 }
 
 // checkFailureBody verifies the body of a reply that reports a failure.
-func checkFailureBody(status int, body []byte) error {
+func checkFailureBody(request *nats.Msg, status int, body []byte) error {
 	text, err := parseStatusBody(status, body)
 	if err != nil {
 		return err
@@ -86,10 +87,24 @@ func checkFailureBody(status int, body []byte) error {
 	if text == "" {
 		return fmt.Errorf("the %d reply has an empty error text", status)
 	}
-	if leak := leakedInternals.FindString(text); leak != "" {
+	if leak := leakedInternals.FindString(withoutEcho(request, text)); leak != "" {
 		return fmt.Errorf("the %d reply leaks %q to the client: %q", status, leak, text)
 	}
 	return nil
+}
+
+// withoutEcho removes header values of the request from an error text. A server may repeat what the client sent, even if
+// that happens to look like an address or a library message.
+func withoutEcho(request *nats.Msg, text string) string {
+	for _, values := range request.Header {
+		for _, value := range values {
+			// Harmless values stay: removing a short one such as "." could hide a real leak.
+			if leakedInternals.MatchString(value) {
+				text = strings.ReplaceAll(text, value, "")
+			}
+		}
+	}
+	return text
 }
 
 // parseStatusBody checks that a body is exactly {"error":...,"status":code} and returns the error text.

@@ -32,12 +32,15 @@ func surviveNATSOutage(t *testing.T, length time.Duration) {
 
 	lab.NATS.Stop()
 	server.WaitUntilNotReady(5 * time.Second)
-	if connected := db.HTTP.Metrics().Value("nimbusdb_nats_connected", nil); connected != 0 {
-		t.Errorf("nimbusdb_nats_connected is %v while NATS is down", connected)
-	}
+	db.HTTP.WaitForMetrics("nimbusdb_nats_connected is 0", func(metrics harness.Metrics) error {
+		if connected := metrics.Value("nimbusdb_nats_connected", nil); connected != 0 {
+			return fmt.Errorf("it is %v while NATS is down", connected)
+		}
+		return nil
+	})
 	time.Sleep(length)
-	if !db.HTTP.IsAlive() || db.HTTP.IsReady() {
-		t.Error("during the outage /health must answer 200 and /ready must not")
+	if !db.HTTP.IsAlive() || !db.HTTP.IsNotReady() {
+		t.Error("during the outage /health must answer 200 and /ready 503")
 	}
 
 	lab.NATS.Start()
@@ -47,11 +50,13 @@ func surviveNATSOutage(t *testing.T, length time.Duration) {
 		t.Errorf("ready %v after NATS came back, want at most %v", took, recovery)
 	}
 	worksOnEveryShard(t, db, bucket)
-	metrics := db.HTTP.Metrics()
-	if metrics.Value("nimbusdb_nats_connected", nil) != 1 || metrics.Value("nimbusdb_nats_reconnects_total", nil) < 1 {
-		t.Errorf("connected is %v and reconnects is %v, want 1 and at least 1",
-			metrics.Value("nimbusdb_nats_connected", nil), metrics.Value("nimbusdb_nats_reconnects_total", nil))
-	}
+	db.HTTP.WaitForMetrics("the reconnect is counted", func(metrics harness.Metrics) error {
+		connected, reconnects := metrics.Value("nimbusdb_nats_connected", nil), metrics.Value("nimbusdb_nats_reconnects_total", nil)
+		if connected != 1 || reconnects != 1 {
+			return fmt.Errorf("connected is %v and reconnects is %v, want 1 and 1", connected, reconnects)
+		}
+		return nil
+	})
 }
 
 // TestNATSRejectsTheLoginForAWhile covers a mistake in the NATS configuration that somebody corrects later. Clients
@@ -108,5 +113,10 @@ func TestShutdownDuringNATSOutage(t *testing.T) {
 	server.Terminate()
 	terminated := time.Now()
 	code := server.ExitCode(drainTimeout + 5*time.Second)
-	t.Logf("exit code %d after %v", code, time.Since(terminated).Round(time.Millisecond))
+	took := time.Since(terminated)
+	t.Logf("exit code %d after %v", code, took.Round(time.Millisecond))
+	// No request is open, so a quick end is a clean one. A server that insists on draining runs into the limit.
+	if timedOut := took > drainTimeout-time.Second; code != 0 && (code != 1 || !timedOut) {
+		t.Errorf("exit code %d after %v, want 0, or 1 when the limit of %v is reached", code, took, drainTimeout)
+	}
 }

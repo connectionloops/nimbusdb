@@ -1,11 +1,14 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,7 +38,7 @@ const startLimit = 60 * time.Second
 const openNATS = "port: 4222\n"
 
 // labSlots limits how many labs exist at the same time, so that parallel tests don't exhaust the container machine.
-var labSlots = make(chan struct{}, 5)
+var labSlots = make(chan struct{}, 3)
 
 // Env holds environment variables of a container.
 type Env map[string]string
@@ -54,6 +57,8 @@ type Lab struct {
 	network string
 	// endpoints is where the test process reaches NATS and the storage.
 	endpoints Endpoints
+	// calm marks the lab that all tests share.
+	calm bool
 	// proxy stands between new servers and the storage, or is nil when they talk to it directly.
 	proxy *StorageProxy
 }
@@ -93,7 +98,39 @@ func NewSecuredLab(t testing.TB, access NATSAccess) *Lab {
 	requireContainers(t)
 	labSlots <- struct{}{}
 	t.Cleanup(func() { <-labSlots })
+	return startLab(t, access)
+}
 
+// calmLab is the lab that CalmLab hands out, or nil before the first call.
+var (
+	calmLab   *Lab
+	calmMutex sync.Mutex
+)
+
+// CalmLab returns a lab that all tests of a suite share, because starting one is slow. In return no test may stop,
+// freeze or reconfigure its NATS or storage. Each server gets a subject prefix of its own unless a test chooses one, so
+// tests don't meet. To make the storage hang for one server, use GateStorage.
+//
+// params:
+//   - t: The running test. Servers that it starts are removed when it ends, the lab at the end of the suite.
+//
+// return:
+//   - *Lab: The lab, bound to t.
+func CalmLab(t testing.TB) *Lab {
+	t.Helper()
+	requireContainers(t)
+	calmMutex.Lock()
+	defer calmMutex.Unlock()
+	if calmLab == nil {
+		calmLab = startLab(&suite, NATSAccess{Config: openNATS})
+		calmLab.calm = true
+	}
+	return calmLab.For(t)
+}
+
+// startLab starts the network, NATS and the storage of a lab.
+func startLab(t testing.TB, access NATSAccess) *Lab {
+	t.Helper()
 	lab := &Lab{t: t, network: fmt.Sprintf("%s-%08x", containerLabel, rand.Uint32())}
 	if _, err := runEngine("network", "create", "--label", containerLabel, lab.network); err != nil {
 		t.Fatalf("create network: %v", err)
@@ -103,24 +140,23 @@ func NewSecuredLab(t testing.TB, access NATSAccess) *Lab {
 			t.Logf("network %s was left behind: %v", lab.network, err)
 		}
 	})
-	natsPort, storagePort := freePort(t), freePort(t)
 	login := access.Login
 	if login != "" {
 		login += "@"
 	}
+	lab.NATS = startContainer(t, lab.network, natsSpec(access.Config))
+	lab.Storage = startContainer(t, lab.network, containerSpec{
+		role: "storage", image: Setting("E2E_STORAGE_IMAGE", defaultStorageImage), args: []string{"server", storageDirectory},
+		env: Env{"MINIO_ROOT_USER": labAccessKey, "MINIO_ROOT_PASSWORD": labSecretKey}, port: 9000,
+	})
 	lab.endpoints = Endpoints{
-		NATSURL:       fmt.Sprintf("nats://%s127.0.0.1:%d", login, natsPort),
+		NATSURL:       fmt.Sprintf("nats://%s127.0.0.1:%d", login, lab.NATS.HostPort),
 		NATSCreds:     access.Creds,
 		SubjectPrefix: "nimbus",
-		S3Endpoint:    fmt.Sprintf("127.0.0.1:%d", storagePort),
+		S3Endpoint:    fmt.Sprintf("127.0.0.1:%d", lab.Storage.HostPort),
 		S3AccessKey:   labAccessKey,
 		S3SecretKey:   labSecretKey,
 	}
-	lab.NATS = startContainer(t, lab.network, natsSpec(access.Config, natsPort))
-	lab.Storage = startContainer(t, lab.network, containerSpec{
-		role: "storage", image: Setting("E2E_STORAGE_IMAGE", defaultStorageImage), args: []string{"server", storageDirectory},
-		env: Env{"MINIO_ROOT_USER": labAccessKey, "MINIO_ROOT_PASSWORD": labSecretKey}, port: 9000, hostPort: storagePort,
-	})
 	lab.WaitForNATS()
 	lab.WaitForStorage()
 	return lab
@@ -128,11 +164,11 @@ func NewSecuredLab(t testing.TB, access NATSAccess) *Lab {
 
 // natsSpec describes a NATS container. The configuration travels in a variable and is written by the container itself,
 // so that no host directory has to be shared.
-func natsSpec(config string, hostPort int) containerSpec {
+func natsSpec(config string) containerSpec {
 	return containerSpec{
 		role: "nats", image: Setting("E2E_NATS_IMAGE", defaultNATSImage), entrypoint: "sh",
 		args: []string{"-c", `[ -f /tmp/nats.conf ] || printf '%s' "$NATS_CONFIG" > /tmp/nats.conf; exec nats-server -c /tmp/nats.conf`},
-		env:  Env{"NATS_CONFIG": config}, port: 4222, hostPort: hostPort,
+		env:  Env{"NATS_CONFIG": config}, port: 4222,
 	}
 }
 
@@ -206,83 +242,83 @@ type Server struct {
 	endpoints Endpoints
 }
 
+// Launch describes how to start a server.
+type Launch struct {
+	// Env holds environment variables on top of the addresses and credentials of the lab. An empty value removes a
+	// variable that the lab would set.
+	Env Env
+	// Args are the command line arguments.
+	Args []string
+	// Files are placed in FileDirectory, by name. They do not add an argument.
+	Files map[string]string
+	// WorkDir is the working directory of the server, by default that of the image.
+	WorkDir string
+	// HTTPPort is where the settings above make the server listen for HTTP, by default 8080.
+	HTTPPort int
+}
+
+// FileDirectory is where a server finds the files of its Launch.
+const FileDirectory = "/nimbusdb-e2e"
+
 // StartServer starts a NimbusDb and waits until it is ready.
 //
 // params:
-//   - settings: Environment variables on top of the addresses and credentials of the lab. An empty value removes a
-//     variable that the lab would set.
+//   - settings: Environment variables on top of those of the lab, see Launch.
 //
 // return:
 //   - *Server: The running server.
 func (l *Lab) StartServer(settings Env) *Server {
 	l.t.Helper()
-	server := l.LaunchServer(settings)
+	server := l.Launch(Launch{Env: settings})
 	server.WaitUntilReady()
 	return server
 }
 
-// LaunchServer starts a NimbusDb without waiting, for tests about startup itself.
+// Launch starts a NimbusDb and does not wait, for tests about startup itself.
 //
 // params:
-//   - settings: Environment variables on top of the addresses and credentials of the lab.
-//   - args: Command line arguments of the server.
+//   - launch: The settings of the server.
 //
 // return:
 //   - *Server: The server, which may not be ready or may have exited already.
-func (l *Lab) LaunchServer(settings Env, args ...string) *Server {
+func (l *Lab) Launch(launch Launch) *Server {
 	l.t.Helper()
-	return l.launch(settings, "", args)
-}
-
-// configFile is where LaunchServerWithFile puts the YAML file inside the container.
-const configFile = "/nimbusdb-e2e.yml"
-
-// LaunchServerWithFile starts a NimbusDb with a YAML configuration file and does not wait.
-//
-// params:
-//   - yaml: The content of the file.
-//   - settings: Environment variables on top of the addresses and credentials of the lab.
-//
-// return:
-//   - *Server: The server, which may not be ready or may have exited already.
-func (l *Lab) LaunchServerWithFile(yaml string, settings Env) *Server {
-	l.t.Helper()
-	return l.launch(settings, yaml, []string{"-config", configFile})
-}
-
-// launch runs one server container.
-func (l *Lab) launch(settings Env, yaml string, args []string) *Server {
-	l.t.Helper()
+	port := cmp.Or(launch.HTTPPort, 8080)
 	env := Env{
 		"NATS_URL":               "nats://nats:4222",
-		"BLOB_ENDPOINT":          "storage:9000",
+		"BLOB_ENDPOINT":          l.StorageAddress(),
 		"BLOB_ACCESS_KEY_ID":     labAccessKey,
 		"BLOB_SECRET_ACCESS_KEY": labSecretKey,
-		"HEALTH_PORT":            "8080",
 	}
 	// The same restrictions as in compose.yaml, plus a memory limit that turns unbounded growth into a crash.
 	options := []string{"--read-only", "--cap-drop", "ALL", "--memory", Setting("E2E_SERVER_MEMORY", "1g")}
 	if l.proxy != nil {
-		env["BLOB_ENDPOINT"] = fmt.Sprintf("%s:%d", testHost, l.proxy.port)
 		options = append(options, "--add-host", testHost+":host-gateway")
 	}
-	maps.Copy(env, settings)
+	if launch.WorkDir != "" {
+		options = append(options, "--workdir", launch.WorkDir)
+	}
+	if l.calm {
+		env["NATS_SUBJECT_PREFIX"] = uniquePrefix()
+	}
+	maps.Copy(env, launch.Env)
 	maps.DeleteFunc(env, func(_, value string) bool { return value == "" })
-	port := freePort(l.t)
 	server := &Server{
 		Container: startContainer(l.t, l.network, containerSpec{
-			role: "server", image: ServerImage(), args: args, env: env, port: 8080, hostPort: port, file: yaml,
-			options: options,
+			role: "server", image: ServerImage(), args: launch.Args, env: env, port: port, files: launch.Files, options: options,
 		}),
 		endpoints: l.endpoints,
 	}
-	server.endpoints.HTTPURL = fmt.Sprintf("http://127.0.0.1:%d", port)
-	if prefix := settings["NATS_SUBJECT_PREFIX"]; prefix != "" {
+	server.endpoints.HTTPURL = fmt.Sprintf("http://127.0.0.1:%d", server.HostPort)
+	if prefix := env["NATS_SUBJECT_PREFIX"]; prefix != "" {
 		server.endpoints.SubjectPrefix = prefix
 	}
 	server.HTTP = &HTTP{BaseURL: server.endpoints.HTTPURL, t: l.t}
 	return server
 }
+
+// uniquePrefix returns a subject prefix that no other server uses.
+func uniquePrefix() string { return fmt.Sprintf("server-%08x", rand.Uint32()) }
 
 // WaitUntilReady waits until /ready answers 200 and fails early when the process has exited.
 func (s *Server) WaitUntilReady() {
@@ -298,15 +334,15 @@ func (s *Server) WaitUntilReady() {
 	})
 }
 
-// WaitUntilNotReady waits until /ready stops answering 200.
+// WaitUntilNotReady waits until /ready answers 503.
 //
 // params:
 //   - limit: How long that may take.
 func (s *Server) WaitUntilNotReady(limit time.Duration) {
 	s.t.Helper()
-	Eventually(s.t, limit, "the server is not ready", func() error {
-		if s.HTTP.IsReady() {
-			return errors.New("/ready still answers 200")
+	Eventually(s.t, limit, "/ready answers 503", func() error {
+		if status := s.HTTP.Status("/ready"); status != http.StatusServiceUnavailable {
+			return fmt.Errorf("it answers %d", status)
 		}
 		return nil
 	})
@@ -321,16 +357,34 @@ func (s *Server) Connect() *DB {
 	return Connect(s.t, s.endpoints)
 }
 
-// ConnectFor opens a client for this server that reports to another test, usually a subtest.
-//
-// params:
-//   - t: The test that owns the client.
+// StorageLogin returns the storage key that servers in labs use.
 //
 // return:
-//   - *DB: A client for the subject prefix and HTTP address of the server.
-func (s *Server) ConnectFor(t testing.TB) *DB {
-	t.Helper()
-	return Connect(t, s.endpoints)
+//   - accessKey: The access key.
+//   - secretKey: The secret key.
+func StorageLogin() (accessKey, secretKey string) { return labAccessKey, labSecretKey }
+
+// StorageAddress returns where a server that starts now finds the storage, for tests that write it into a file.
+//
+// return:
+//   - string: Host and port, those of the proxy if there is one.
+func (l *Lab) StorageAddress() string {
+	if l.proxy != nil {
+		return fmt.Sprintf("%s:%d", testHost, l.proxy.port)
+	}
+	return "storage:9000"
+}
+
+// WithPrefix tells the harness the subject prefix of a server that has it from a file.
+//
+// params:
+//   - prefix: The subject prefix.
+//
+// return:
+//   - *Server: The same server.
+func (s *Server) WithPrefix(prefix string) *Server {
+	s.endpoints.SubjectPrefix = prefix
+	return s
 }
 
 // For returns a lab that reports to a subtest and removes the subtest's servers when that ends.

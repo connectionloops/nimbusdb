@@ -12,6 +12,13 @@ func longName(size int) string {
 	return strings.Repeat("segment/", size/8+1)[:size-1] + "x"
 }
 
+// longMultiByteName does the same with characters of three bytes, so that it has far fewer characters than bytes.
+func longMultiByteName(size int) string {
+	const segment = "数据数据/"
+	name := strings.Repeat(segment, size/len(segment)-1)
+	return name + strings.Repeat("x", size-len(name))
+}
+
 // TestValidFileNames proves that unusual but valid names are stored under exactly that key.
 func TestValidFileNames(t *testing.T) {
 	t.Parallel()
@@ -35,12 +42,15 @@ func TestValidFileNames(t *testing.T) {
 		"emoji sequence":         "👩‍👩‍👧‍👦/🏳️‍🌈",
 		"255 byte segment":       strings.Repeat("s", 255),
 		"1024 bytes":             longName(1024),
+		"1024 bytes, multi-byte": longMultiByteName(1024),
+		"zero width space":       "\u200b",
+		"white space segment":    "a/\u2003/b",
 		"1024 bytes and a slash": "/" + longName(1024),
 	} {
 		t.Run(title, func(t *testing.T) {
 			db := db.For(t)
 			body := []byte(title)
-			db.Write(bucket, name, body).Succeeds()
+			db.Write(bucket, name, body).IsAcknowledged()
 			db.Read(bucket, name).Returns(body)
 			db.Storage.Holds(bucket, strings.TrimPrefix(name, "/"), body)
 		})
@@ -52,9 +62,9 @@ func TestUnicodeFormsStayDistinct(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
 	bucket := db.NewBucket()
-	db.Write(bucket, "\u00e9", []byte("composed")).Succeeds()
+	db.Write(bucket, "\u00e9", []byte("composed")).IsAcknowledged()
 	db.Read(bucket, "e\u0301").FailsWith(harness.NotFound)
-	db.Write(bucket, "e\u0301", []byte("decomposed")).Succeeds()
+	db.Write(bucket, "e\u0301", []byte("decomposed")).IsAcknowledged()
 	db.Read(bucket, "\u00e9").Returns([]byte("composed"))
 }
 
@@ -64,9 +74,9 @@ func TestOneLeadingSlashIsIgnored(t *testing.T) {
 	db := harness.OpenShared(t)
 	bucket := db.NewBucket()
 
-	db.Write(bucket, "/a/b", []byte("with slash")).Succeeds()
+	db.Write(bucket, "/a/b", []byte("with slash")).IsAcknowledged()
 	db.Read(bucket, "a/b").Returns([]byte("with slash"))
-	db.Write(bucket, "a/b", []byte("without slash")).Succeeds()
+	db.Write(bucket, "a/b", []byte("without slash")).IsAcknowledged()
 	db.Read(bucket, "/a/b").Returns([]byte("without slash"))
 	db.Write(bucket, "/a/b", []byte("again"), harness.CreateOnly()).FailsWith(harness.Conflict)
 	db.Storage.Holds(bucket, "a/b", []byte("without slash"))
@@ -104,7 +114,13 @@ func TestInvalidFileNames(t *testing.T) {
 		"UTF-8 surrogate":            "a\xed\xa0\x80b",
 		"1025 bytes":                 longName(1025),
 		"1025 bytes and a slash":     "/" + longName(1025),
-		"few characters, many bytes": strings.Repeat("数据据/", 103),
+		"1025 bytes, multi-byte":     longMultiByteName(1025),
+		"few characters, many bytes": longMultiByteName(2400),
+		"space":                      " ",
+		"em space":                   "\u2003",
+		"no-break spaces":            "\u00a0\u202f",
+		"many kinds of space":        "\u1680\u2028\u2029\u205f\u3000",
+		"slash and em space":         "/\u2003",
 	} {
 		t.Run(title, func(t *testing.T) {
 			db := db.For(t)

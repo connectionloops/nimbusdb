@@ -5,7 +5,11 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,6 +54,42 @@ func (h *HTTP) Do(method, path string) (int, []byte, error) {
 	return response.StatusCode, body, err
 }
 
+// RawHead sends a HEAD request over a plain connection and returns what came after the headers, which must be nothing.
+//
+// params:
+//   - path: The path, starting with a slash.
+//
+// return:
+//   - int: The status code.
+//   - string: Everything after the empty line that ends the headers.
+func (h *HTTP) RawHead(path string) (int, string) {
+	h.t.Helper()
+	address, err := url.Parse(h.BaseURL)
+	if err != nil {
+		h.t.Fatalf("parse %s: %v", h.BaseURL, err)
+	}
+	conn, err := net.DialTimeout("tcp", address.Host, 5*time.Second)
+	if err != nil {
+		h.t.Fatalf("connect to %s: %v", address.Host, err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := fmt.Fprintf(conn, "HEAD %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", path, address.Host); err != nil {
+		h.t.Fatalf("send HEAD %s: %v", path, err)
+	}
+	answer, err := io.ReadAll(conn)
+	if err != nil {
+		h.t.Fatalf("read the answer to HEAD %s: %v", path, err)
+	}
+	head, rest, complete := strings.Cut(string(answer), "\r\n\r\n")
+	fields := strings.Fields(head)
+	if !complete || len(fields) < 2 {
+		h.t.Fatalf("HEAD %s answered %q, which is not HTTP", path, answer)
+	}
+	status, _ := strconv.Atoi(fields[1])
+	return status, rest
+}
+
 // Status returns the status code of a GET.
 //
 // params:
@@ -71,13 +111,20 @@ func (h *HTTP) Status(path string) int {
 //   - bool: True when /ready answers 200.
 func (h *HTTP) IsReady() bool { return h.Status("/ready") == http.StatusOK }
 
+// IsNotReady reports whether the server says that it cannot take requests.
+//
+// return:
+//   - bool: True when /ready answers 503.
+func (h *HTTP) IsNotReady() bool { return h.Status("/ready") == http.StatusServiceUnavailable }
+
 // IsAlive reports whether the server process answers.
 //
 // return:
 //   - bool: True when /health answers 200.
 func (h *HTTP) IsAlive() bool { return h.Status("/health") == http.StatusOK }
 
-// Metrics scrapes and parses /metrics. It ends the test when that fails, so call it from the test's own goroutine.
+// Metrics scrapes and parses /metrics and ends the test when that fails. Inside a check that is repeated, use
+// WaitForMetrics instead, which tolerates a failed scrape.
 //
 // return:
 //   - Metrics: All metric families at this moment.
@@ -90,7 +137,29 @@ func (h *HTTP) Metrics() Metrics {
 	return metrics
 }
 
-// Scrape does the same as Metrics but leaves the reaction to the caller, who may be any goroutine.
+// WaitForMetrics scrapes until a check passes. A server may update its metrics just after a reply left, so whatever
+// follows a request has to be checked this way.
+//
+// params:
+//   - what: What is awaited, for the failure message.
+//   - check: Returns nil once the metrics are right.
+//
+// return:
+//   - Metrics: The scrape that passed.
+func (h *HTTP) WaitForMetrics(what string, check func(Metrics) error) Metrics {
+	h.t.Helper()
+	var metrics Metrics
+	Eventually(h.t, 5*time.Second, what, func() error {
+		var err error
+		if metrics, err = h.Scrape(); err != nil {
+			return err
+		}
+		return check(metrics)
+	})
+	return metrics
+}
+
+// Scrape scrapes and parses /metrics and leaves the reaction to the caller, who may be any goroutine.
 //
 // return:
 //   - Metrics: All metric families at this moment.
@@ -129,6 +198,21 @@ type Labels map[string]string
 // return:
 //   - bool: True when at least one series matches.
 func (m Metrics) Has(name string, labels Labels) bool { return len(m.find(name, labels)) > 0 }
+
+// Type returns the type of a metric as declared to Prometheus.
+//
+// params:
+//   - name: The metric name.
+//
+// return:
+//   - string: counter, gauge, histogram, summary or untyped, or empty when there is no such metric.
+func (m Metrics) Type(name string) string {
+	family := m.families[name]
+	if family == nil {
+		return ""
+	}
+	return strings.ToLower(family.GetType().String())
+}
 
 // Value returns a counter or gauge, or how many observations a histogram has. Several matching series are added up and
 // a missing series counts as zero, just like in a Prometheus query.

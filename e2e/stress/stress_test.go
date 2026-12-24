@@ -153,7 +153,10 @@ func watchMemory(db *harness.DB) (peak func() float64) {
 func recovers(t *testing.T, db *harness.DB, keys *keySpace) {
 	t.Helper()
 	harness.Eventually(t, 15*time.Second, "all queues are empty", func() error {
-		metrics := db.HTTP.Metrics()
+		metrics, err := db.HTTP.Scrape()
+		if err != nil {
+			return err
+		}
 		queued := metrics.Value("nimbusdb_queued_requests", nil)
 		running := metrics.Value("nimbusdb_in_flight_requests", nil)
 		if queued != 0 || running != 0 {
@@ -164,7 +167,7 @@ func recovers(t *testing.T, db *harness.DB, keys *keySpace) {
 	var latencies load.Latencies
 	for key := range 200 {
 		latencies = append(latencies,
-			db.Write(keys.bucket, keys.name(key), keys.body(key)).Succeeds().Elapsed,
+			db.Write(keys.bucket, keys.name(key), keys.body(key)).IsAcknowledged().Elapsed,
 			db.Read(keys.bucket, keys.name(key)).Returns(keys.body(key)).Elapsed)
 	}
 	t.Logf("after the load: %s", latencies.Summary())
@@ -274,11 +277,16 @@ func TestLargeObjects(t *testing.T) {
 
 	result := keys.flood(t, db, 4, 100, share(t, 0.2))
 
-	t.Logf("%v, objects of %d bytes, peak memory %.0f MiB", result, keys.size, peak())
+	memory := peak()
+	t.Logf("%v, objects of %d bytes, peak memory %.0f MiB", result, keys.size, memory)
 	result.EveryRequestAnsweredOnce(t)
 	result.OnlyStatuses(t, harness.OK, harness.NotFound, harness.Busy)
 	if result.ByStatus[harness.OK] == 0 {
 		t.Error("no large object was served")
+	}
+	// At most 100 requests of 1 MiB are open. Each may exist more than once on its way through the server.
+	if limit := harness.Number(t, "E2E_STRESS_MAX_LARGE_MEMORY_MIB", 256); memory == 0 || memory > limit {
+		t.Errorf("peak memory %.0f MiB, want more than 0 and at most %.0f MiB", memory, limit)
 	}
 	recovers(t, db, keys)
 }

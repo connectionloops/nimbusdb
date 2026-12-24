@@ -157,8 +157,26 @@ func (db *DB) Send(msg *nats.Msg) *Reply {
 		return reply
 	}
 	reply.Body = answer.Data
-	reply.Status, reply.Err = ParseReply(answer)
+	reply.Status, reply.Err = ParseReply(msg, answer)
 	return reply
+}
+
+// RawRequest sends a request over a plain connection without a login and returns the reply as it came, headers
+// included. Client libraries hide the exact bytes.
+//
+// params:
+//   - msg: The request.
+//
+// return:
+//   - headerSize: The length of the header block as announced by NATS.
+//   - reply: Header block and body.
+func (db *DB) RawRequest(msg *nats.Msg) (headerSize int, reply string) {
+	db.t.Helper()
+	headerSize, reply, err := rawRequest(db.NATSURL, msg)
+	if err != nil {
+		db.t.Fatalf("raw request to %s: %v", msg.Subject, err)
+	}
+	return headerSize, reply
 }
 
 // ShardCount asks the server how many shards it has and fails the test when the answer breaks the contract.

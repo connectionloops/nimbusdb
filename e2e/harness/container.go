@@ -18,15 +18,16 @@ import (
 // containerLabel marks everything the suite creates, so leftovers of a killed run are easy to find and remove.
 const containerLabel = "nimbusdb-e2e"
 
-// engine is the container command line: podman or docker. Both understand every command used here.
+// engine is the container command line: docker or podman, chosen like in the Makefile. Both understand every command and
+// flag used here; keep it that way.
 var engine = sync.OnceValue(func() string {
 	if configured := Setting("E2E_CONTAINER_CLI", ""); configured != "" {
 		return configured
 	}
-	if _, err := exec.LookPath("podman"); err == nil {
-		return "podman"
+	if _, err := exec.LookPath("docker"); err == nil {
+		return "docker"
 	}
-	return "docker"
+	return "podman"
 })
 
 // runEngine runs one container command and returns its trimmed output.
@@ -43,6 +44,8 @@ func runEngine(args ...string) (string, error) {
 type Container struct {
 	// Name is the unique name of the container.
 	Name string
+	// HostPort is where the published port is reachable on 127.0.0.1. It stays the same across restarts.
+	HostPort int
 
 	// t is the test that owns the container.
 	t testing.TB
@@ -62,24 +65,44 @@ type containerSpec struct {
 	env Env
 	// port is the container port to publish.
 	port int
-	// hostPort is where the port is published on 127.0.0.1. It is fixed because docker would otherwise pick a new one
-	// each time the container restarts.
-	hostPort int
 	// options are extra flags for the run command.
 	options []string
-	// file is copied to configFile before the container starts, unless it is empty.
-	file string
+	// files are placed in FileDirectory before the container starts, by name.
+	files map[string]string
 }
+
+// startAttempts is how often a container is tried when somebody else takes the chosen port first.
+const startAttempts = 5
 
 // startContainer runs a container in a network and removes it when the test ends. When the test failed, the end of the
 // container's log is printed first, for people to read; no assertion depends on it.
 func startContainer(t testing.TB, network string, spec containerSpec) *Container {
 	t.Helper()
-	container := &Container{Name: fmt.Sprintf("%s-%s-%04x", network, spec.role, rand.Uint32N(1<<16)), t: t}
+	for attempt := 1; ; attempt++ {
+		container := &Container{
+			Name:     fmt.Sprintf("%s-%s-%04x", network, spec.role, rand.Uint32N(1<<16)),
+			HostPort: freePort(t),
+			t:        t,
+		}
+		err := container.run(network, spec)
+		if err == nil {
+			t.Cleanup(container.remove)
+			return container
+		}
+		container.remove()
+		if attempt == startAttempts || !portWasTaken(err) {
+			t.Fatalf("start %s: %v", spec.role, err)
+		}
+	}
+}
+
+// run creates and starts the container. The host port is fixed because docker would otherwise pick a new one each time
+// the container restarts.
+func (c *Container) run(network string, spec containerSpec) error {
 	args := []string{
-		"create", "--name", container.Name, "--label", containerLabel,
+		"create", "--name", c.Name, "--label", containerLabel,
 		"--network", network, "--network-alias", spec.role,
-		"--publish", fmt.Sprintf("127.0.0.1:%d:%d", spec.hostPort, spec.port),
+		"--publish", fmt.Sprintf("127.0.0.1:%d:%d", c.HostPort, spec.port),
 	}
 	args = append(args, spec.options...)
 	for name, value := range spec.env {
@@ -88,29 +111,47 @@ func startContainer(t testing.TB, network string, spec containerSpec) *Container
 	if spec.entrypoint != "" {
 		args = append(args, "--entrypoint", spec.entrypoint)
 	}
+	if len(spec.files) > 0 {
+		// Docker copies nothing into a read-only container, except into a volume.
+		args = append(args, "--volume", FileDirectory)
+	}
 	args = append(append(args, spec.image), spec.args...)
-	t.Cleanup(container.remove)
 	if _, err := runEngine(args...); err != nil {
-		t.Fatalf("create %s: %v", spec.role, err)
+		return err
 	}
-	if spec.file != "" {
-		container.copyIn(spec.file)
+	if len(spec.files) > 0 {
+		if err := c.copyIn(spec.files); err != nil {
+			return err
+		}
 	}
-	container.Start()
-	return container
+	_, err := runEngine("start", c.Name)
+	return err
 }
 
-// copyIn places the configuration file in a container that has not started yet.
-func (c *Container) copyIn(content string) {
-	c.t.Helper()
-	source := filepath.Join(c.t.TempDir(), "config.yml")
-	// The server runs as another user, so everybody may read it.
-	if err := os.WriteFile(source, []byte(content), 0o644); err != nil {
-		c.t.Fatal(err)
+// copyIn places files in a container that has not started yet.
+func (c *Container) copyIn(files map[string]string) error {
+	source, err := os.MkdirTemp("", containerLabel)
+	if err != nil {
+		return err
 	}
-	if _, err := runEngine("cp", source, c.Name+":"+configFile); err != nil {
-		c.t.Fatal(err)
+	defer func() { _ = os.RemoveAll(source) }()
+	for name, content := range files {
+		// The server runs as another user, so everybody may read them.
+		if err := os.WriteFile(filepath.Join(source, name), []byte(content), 0o644); err != nil {
+			return err
+		}
 	}
+	// The dot means the content of the directory, not the directory itself.
+	_, err = runEngine("cp", source+"/.", c.Name+":"+FileDirectory)
+	return err
+}
+
+// portWasTaken reports whether a container could not start because its host port is in use. Docker and podman word it
+// differently.
+func portWasTaken(err error) bool {
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "already in use") || strings.Contains(text, "already allocated") ||
+		strings.Contains(text, "proxy already running")
 }
 
 // Output returns what the program printed. Use it only for commands whose output is their result, such as --version.
@@ -119,14 +160,18 @@ func (c *Container) copyIn(content string) {
 //   - string: Standard output and standard error.
 func (c *Container) Output() string { c.t.Helper(); return c.must("logs") }
 
-// remove deletes the container and its anonymous volumes.
+// remove deletes the container and its anonymous volumes. It is killed first, because podman would otherwise wait for a
+// clean shutdown and docker has no flag to say how long. A paused container has to continue before it can die.
 func (c *Container) remove() {
 	if c.t.Failed() {
 		if logs, err := runEngine("logs", "--tail", "40", c.Name); err == nil {
 			c.t.Logf("last log lines of %s, to help you debug:\n%s", c.Name, logs)
 		}
 	}
-	if _, err := runEngine("rm", "--force", "--volumes", "--time", "0", c.Name); err != nil {
+	// Both fail when there is nothing to do, which is fine.
+	_, _ = runEngine("unpause", c.Name)
+	_, _ = runEngine("kill", c.Name)
+	if _, err := runEngine("rm", "--force", "--volumes", c.Name); err != nil {
 		c.t.Logf("container %s was left behind: %v", c.Name, err)
 	}
 }
@@ -142,10 +187,19 @@ func (c *Container) must(args ...string) string {
 }
 
 // Stop shuts the container down, giving it two seconds before it is killed.
-func (c *Container) Stop() { c.t.Helper(); c.must("stop", "--time", "2") }
+func (c *Container) Stop() { c.t.Helper(); c.must("stop", "-t", "2") }
 
-// Start starts a stopped container again, with the same address and data.
-func (c *Container) Start() { c.t.Helper(); c.must("start") }
+// Start starts a stopped container again, with the same address and data. The old port may need a moment to be free.
+func (c *Container) Start() {
+	c.t.Helper()
+	Eventually(c.t, 10*time.Second, c.Name+" starts", func() error {
+		_, err := runEngine("start", c.Name)
+		if err != nil && !portWasTaken(err) {
+			c.t.Fatal(err)
+		}
+		return err
+	})
+}
 
 // Pause freezes all processes. Connections stay open but nothing answers, like a hung machine.
 func (c *Container) Pause() { c.t.Helper(); c.must("pause") }
@@ -206,7 +260,7 @@ func (c *Container) ExitCode(limit time.Duration) int {
 	return code
 }
 
-// ports remembers which host ports were handed out, so parallel tests never get the same one.
+// ports remembers which host ports were handed out, so parallel tests of this process never get the same one.
 var ports sync.Map
 
 // freePort picks an unused TCP port on the loopback interface.

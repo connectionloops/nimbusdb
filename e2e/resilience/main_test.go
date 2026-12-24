@@ -27,7 +27,7 @@ func worksOnEveryShard(t *testing.T, db *harness.DB, bucket string) {
 	for shard := range db.Shards {
 		file := fmt.Sprintf("check-%d", shard)
 		body := harness.RandomBytes(100)
-		db.Write(bucket, file, body, harness.OnShard(shard)).Succeeds()
+		db.Write(bucket, file, body, harness.OnShard(shard)).IsAcknowledged()
 		db.Read(bucket, file, harness.OnShard(shard)).Returns(body)
 	}
 	if count := db.ShardCount(); count != db.Shards {

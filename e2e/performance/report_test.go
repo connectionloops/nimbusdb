@@ -57,7 +57,8 @@ type result struct {
 	Errors map[string]int `json:"errors,omitempty"`
 	// Throughput is successful requests per second.
 	Throughput float64 `json:"throughputPerSecond"`
-	// P50, P95, P99 and Max are latencies in milliseconds.
+	// P50, P95, P99 and Max are latencies of the successful requests in milliseconds. Read them together with Failed:
+	// failures are not in them.
 	P50 float64 `json:"p50Ms"`
 	P95 float64 `json:"p95Ms"`
 	P99 float64 `json:"p99Ms"`
@@ -127,9 +128,9 @@ func publish(t *testing.T, started time.Time, s settings, results []result) {
 	var table strings.Builder
 	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', tabwriter.AlignRight)
 	line := func(format string, values ...any) { _, _ = fmt.Fprintf(writer, format+"\t\n", values...) }
-	line("scenario\ttarget\treq/s\tp50 ms\tp95 ms\tp99 ms\tmax ms\tfailed")
+	line("scenario\ttarget\treq/s\tp50 ms\tp95 ms\tp99 ms\tfailed\tmax ms")
 	for _, r := range results {
-		line("%s\t%s\t%.0f\t%.2f\t%.2f\t%.2f\t%.2f\t%d", r.Scenario, r.Target, r.Throughput, r.P50, r.P95, r.P99, r.Max, r.Failed)
+		line("%s\t%s\t%.0f\t%.2f\t%.2f\t%.2f\t%d\t%.2f", r.Scenario, r.Target, r.Throughput, r.P50, r.P95, r.P99, r.Failed, r.Max)
 	}
 	for _, o := range full.Overhead {
 		line("%s\toverhead\t×%.2f\t%+.2f\t\t%+.2f\t\t", o.Scenario, o.ThroughputRatio, o.AddedP50, o.AddedP99)

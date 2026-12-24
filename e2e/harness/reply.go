@@ -27,11 +27,11 @@ type Reply struct {
 	about string
 }
 
-// Succeeds asserts that a write was acknowledged with status 200 and the documented body.
+// IsAcknowledged asserts that a write succeeded: status 200 and the documented body.
 //
 // return:
 //   - *Reply: The same reply, for chaining.
-func (r *Reply) Succeeds() *Reply {
+func (r *Reply) IsAcknowledged() *Reply {
 	r.t.Helper()
 	if r.hasStatus(OK) {
 		if err := CheckWriteBody(r.Body); err != nil {

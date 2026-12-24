@@ -13,14 +13,12 @@ func TestHTTPEndpoints(t *testing.T) {
 	server := harness.OpenShared(t).HTTP
 
 	for _, path := range []string{"/health", "/ready", "/metrics"} {
-		for _, method := range []string{http.MethodGet, http.MethodHead} {
-			status, body, err := server.Do(method, path)
-			if err != nil || status != http.StatusOK {
-				t.Errorf("%s %s: status %d, error %v; want 200", method, path, status, err)
-			}
-			if method == http.MethodHead && len(body) > 0 {
-				t.Errorf("HEAD %s has a body", path)
-			}
+		if status := server.Status(path); status != http.StatusOK {
+			t.Errorf("GET %s answers %d, want 200", path, status)
+		}
+		// HTTP libraries drop a body that must not be there, so this looks at the connection itself.
+		if status, rest := server.RawHead(path); status != http.StatusOK || rest != "" {
+			t.Errorf("HEAD %s answers %d followed by %q, want 200 and nothing", path, status, rest)
 		}
 		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
 			status, _, err := server.Do(method, path)
