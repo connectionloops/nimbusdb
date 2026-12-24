@@ -16,8 +16,7 @@ type Config struct {
 	// Must be between 1 and 65535. Env: HEALTH_PORT.
 	HealthPort int `yaml:"healthPort"`
 
-	// LogLevel is one of trace, debug, info, warn, error, fatal or panic
-	// (case-insensitive). Env: LOG_LEVEL.
+	// LogLevel is one of trace, debug, info, warn or error (case-insensitive). Env: LOG_LEVEL.
 	LogLevel string `yaml:"logLevel"`
 
 	// Blob configures the object store.

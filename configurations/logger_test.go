@@ -20,8 +20,7 @@ func TestSetupLoggerWithLevel(t *testing.T) {
 		"info":    zerolog.InfoLevel,
 		"warn":    zerolog.WarnLevel,
 		"error":   zerolog.ErrorLevel,
-		"fatal":   zerolog.FatalLevel,
-		"panic":   zerolog.PanicLevel,
+		"fatal":   zerolog.InfoLevel, // not accepted, it would hide errors
 		" DEBUG ": zerolog.DebugLevel,
 		"unknown": zerolog.InfoLevel,
 	}

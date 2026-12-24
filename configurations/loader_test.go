@@ -174,8 +174,8 @@ func TestLoad_Limits(t *testing.T) {
 		{"SHARD_COUNT", "shardCount", []string{"1", "256"}, []string{"0", "257", "-1", "65552", "4294967312"}},
 		{"HEALTH_PORT", "healthPort", []string{"1", "65535"}, []string{"0", "65536", "-1"}},
 		{"LOG_LEVEL", "logLevel",
-			[]string{"trace", "debug", "info", "warn", "error", "fatal", "panic", " INFO "},
-			[]string{"verbose", "1", "disabled", " "}},
+			[]string{"trace", "debug", "info", "warn", "error", " INFO "},
+			[]string{"fatal", "panic", "verbose", "1", "disabled", " "}},
 		{"BLOB_ENDPOINT", "blob.endpoint", []string{"store", "store:9000", "[::1]:9000"},
 			[]string{"http://store:9000", "store:9000/bucket", "user@store"}},
 		{"BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS", "blob.deleteMarkerCleanupDelayDays",
@@ -183,8 +183,10 @@ func TestLoad_Limits(t *testing.T) {
 		{"BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS", "blob.nonCurrentVersionCleanupDelayDays",
 			[]string{"1", "365"}, []string{"0", "366", "-1"}},
 		{"NATS_URL", "nats.url",
-			[]string{"nats://a:1,nats://b:2", "a:1, b", "tls://user:p%40ss@a", "ws://a:80"},
-			[]string{"nats://a,", "nats://", "nats://a:port", "nats://user:12/3@a"}},
+			[]string{"nats://a:1,nats://b:2", "a:1, b", "tls://user:p%40ss@a", "ws://a:80",
+				"nats://user:1%2C2@a", "user:1@a,nats://user:2@b", "nats://user:1@a,b"},
+			[]string{"nats://a,", "nats://", "nats://a:port", "nats://user:12/3@a",
+				"nats://user:1,2@a", "nats://1,2@a", "nats://user:1,2,3@a", "nats://user:1@a,user:2@b"}},
 		{"NATS_CREDS", "nats.creds", []string{testCreds}, []string{"/etc/nats/user.creds"}},
 		{"NATS_SUBJECT_PREFIX", "nats.subjectPrefix",
 			[]string{"nimbus", "a.b.c", "A-1_b:c"},
@@ -291,6 +293,9 @@ func TestLoad_InvalidYAML(t *testing.T) {
 		{"wrong type", "shardCount: many", []string{"line 1", "int"}},
 		{"drain timeout without unit", "nats:\n  natsDrainTimeout: 25", []string{"line 2", "time.Duration"}},
 		{"request timeout without unit", "db:\n  requestTimeout: 10", []string{"line 2", "time.Duration"}},
+		{"second document", "shardCount: 1\n---\nshardCount: 2", []string{"only one YAML document"}},
+		{"second document that is broken", "shardCount: 1\n---\n{", []string{"only one YAML document"}},
+		{"second document after an empty one", "---\n---\nshardCount: 2", []string{"only one YAML document"}},
 		{"several problems", "a: 1\nshardCount: x\nb: 2", []string{"line 1", "line 2", "line 3"}},
 	}
 	for _, tt := range tests {
@@ -445,6 +450,9 @@ func TestLoad_ErrorsHideSecrets(t *testing.T) {
 		"value with newline":   "blob: \"\\ns3cret\"",
 		"looks like an anchor": "blob:\n  secretAccessKey: *s3cret",
 		"tagged value":         "blob:\n  secretAccessKey: !!int s3cret",
+		"no space after colon": "blob: {accessKeyID: a, secretAccessKey:s3cret}",
+		"no space, with colon": "blob: {secretAccessKey:a:s3cret not found in type s3cret}",
+		"no space, twice":      "blob: {secretAccessKey:s3cret, secretAccessKey:s3cret}",
 		"syntax error":         "blob:\n  secretAccessKey: s3cret: s3cret",
 	}
 	for name, content := range files {
@@ -468,6 +476,26 @@ func TestLoad_ErrorsHideSecrets(t *testing.T) {
 			_, err := Load("")
 			requireHidden(t, err)
 		})
+	}
+}
+
+// TestLoad_ErrorNamesKeyWithoutSpace checks that hiding the value keeps the key readable.
+func TestLoad_ErrorNamesKeyWithoutSpace(t *testing.T) {
+	isolate(t)
+	_, err := Load(writeFile(t, "blob: {secretAccessKey:s3cret}"))
+	requireError(t, err, "line 1: field secretAccessKey:[hidden] not found in type")
+}
+
+// TestLoad_OneDocumentWithMarkers checks that a single document may start and end with markers.
+func TestLoad_OneDocumentWithMarkers(t *testing.T) {
+	isolate(t)
+	setRequiredEnv(t)
+	cfg, err := Load(writeFile(t, "# comment\n---\nshardCount: 3\n...\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ShardCount != 3 {
+		t.Errorf("ShardCount = %d, want 3", cfg.ShardCount)
 	}
 }
 

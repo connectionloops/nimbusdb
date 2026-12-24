@@ -2,37 +2,55 @@ package configurations
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 )
 
 // RedactNATSURL returns a NATS URL that is safe to log. In every entry of the
 // comma-separated list the whole user part is replaced, because a user without a
-// password is a secret token in NATS. Entries that are not usable are replaced entirely.
+// password is a secret token in NATS.
 //
 // params:
 //   - urlList: One NATS URL, or several separated by commas.
 //
 // return:
 //   - string: The list with scheme and host of each entry, and "xxxxx" in place of credentials.
+//     "[invalid URL]" if any entry is not usable, because then the others can be parts of a password.
 func RedactNATSURL(urlList string) string {
-	entries := strings.Split(urlList, ",")
-	for i, entry := range entries {
-		entries[i] = redactEntry(entry)
-	}
-	return strings.Join(entries, ",")
-}
-
-// redactEntry returns scheme and host of one URL, with "xxxxx" in place of credentials.
-func redactEntry(entry string) string {
-	parsed, err := parseNATSURL(entry)
+	parsed, err := parseNATSURLs(urlList)
 	if err != nil {
 		return "[invalid URL]"
 	}
-	if parsed.User != nil {
-		return parsed.Scheme + "://xxxxx@" + parsed.Host
+	safe := make([]string, len(parsed))
+	for i, entry := range parsed {
+		safe[i] = entry.Scheme + "://" + entry.Host
+		if entry.User != nil {
+			safe[i] = entry.Scheme + "://xxxxx@" + entry.Host
+		}
 	}
-	return parsed.Scheme + "://" + parsed.Host
+	return strings.Join(safe, ",")
+}
+
+// parseNATSURLs parses a comma-separated list of NATS URLs. The error names the position
+// of every unusable entry and never contains an entry.
+func parseNATSURLs(urlList string) ([]*url.URL, error) {
+	var parsed []*url.URL
+	var problems []error
+	for i, entry := range strings.Split(urlList, ",") {
+		entryURL, err := parseNATSURL(entry)
+		// An unescaped comma in a password looks like the start of a new entry:
+		// nats://user:12,34@host. Asking for the scheme tells the two apart.
+		if err == nil && i > 0 && entryURL.User != nil && !strings.Contains(entry, "://") {
+			err = errors.New("has credentials but no scheme: start it with nats://, " +
+				"or write %2C if the comma before it belongs to a password")
+		}
+		if err != nil {
+			problems = append(problems, fmt.Errorf("nats.url: entry %d %w", i+1, err))
+		}
+		parsed = append(parsed, entryURL)
+	}
+	return parsed, errors.Join(problems...)
 }
 
 // parseNATSURL parses one entry of a NATS URL list the way the NATS library does,

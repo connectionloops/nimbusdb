@@ -16,6 +16,8 @@ var subjectPrefixPattern = regexp.MustCompile(`^[A-Za-z0-9_:-]+(\.[A-Za-z0-9_:-]
 // YAML key and never contain secrets.
 func validate(cfg *Config) error {
 	_, logLevelError := parseLogLevel(cfg.LogLevel)
+	// Checked here because errors from the NATS library repeat the URL with its password.
+	_, natsURLError := parseNATSURLs(cfg.NATS.URL)
 
 	return errors.Join(
 		checkRange("shardCount", cfg.ShardCount, MinShardCount, MaxShardCount),
@@ -28,7 +30,7 @@ func validate(cfg *Config) error {
 		checkRange("blob.deleteMarkerCleanupDelayDays", cfg.Blob.DeleteMarkerCleanupDelayDays, 1, MaxCleanupDelayDays),
 		checkRange("blob.nonCurrentVersionCleanupDelayDays", cfg.Blob.NonCurrentVersionCleanupDelayDays, 1, MaxCleanupDelayDays),
 
-		checkNATSURL(cfg.NATS.URL),
+		natsURLError,
 		checkNATSCreds(cfg.NATS.Creds),
 		checkSubjectPrefix(cfg.NATS.SubjectPrefix),
 		checkTimeout("nats.natsDrainTimeout", cfg.NATS.NatsDrainTimeout),
@@ -70,18 +72,6 @@ func checkBlobEndpoint(endpoint string) error {
 		return errors.New("blob.endpoint must be host or host:port, without scheme, user or path")
 	}
 	return checkRequired("blob.endpoint", endpoint)
-}
-
-// checkNATSURL reports a missing URL, or the positions of unusable URLs in the list.
-// Checking here matters because errors from the NATS library repeat the URL with its password.
-func checkNATSURL(urlList string) error {
-	var problems []error
-	for i, entry := range strings.Split(urlList, ",") {
-		if _, err := parseNATSURL(entry); err != nil {
-			problems = append(problems, fmt.Errorf("nats.url: entry %d %w", i+1, err))
-		}
-	}
-	return errors.Join(problems...)
 }
 
 // checkNATSCreds reports credentials that are not the content of a creds file.

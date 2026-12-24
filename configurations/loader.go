@@ -15,8 +15,11 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// yamlValuePattern matches the places where the YAML library quotes a value from the file in an error.
-var yamlValuePattern = regexp.MustCompile("(?s)(anchor )'.*'|`.*`")
+// yamlValuePattern matches the places where an error of the YAML library can repeat a value
+// from the file: an anchor name, a quoted value, or a key. A key contains a value when the
+// space after the colon is missing, as in {secretAccessKey:hunter2}.
+var yamlValuePattern = regexp.MustCompile("(?s)(anchor )'.*'|`.*`|" +
+	`((?:field |mapping key ")[^:]*:).*( not found in type|" already defined)`)
 
 // Load builds the configuration: defaults first, then the YAML file, then environment variables.
 // It validates the result and logs it without secrets. Invalid environment variables and
@@ -80,18 +83,31 @@ func applyFile(cfg *Config, path string) error {
 		return fmt.Errorf("failed to read configuration file: %w", err)
 	}
 
-	var document yaml.Node
-	err = yaml.Unmarshal(content, &document)
-	if err == nil {
-		err = rejectDecimals(&document)
-	}
-	if err == nil {
-		decoder := yaml.NewDecoder(bytes.NewReader(content))
-		decoder.KnownFields(true)
-		err = decoder.Decode(cfg)
-	}
-	if err != nil && !errors.Is(err, io.EOF) { // io.EOF means the file has no content
+	if err := decodeYAML(content, cfg); err != nil {
 		return fmt.Errorf("invalid configuration file %s: %s", path, describeYAMLError(err))
+	}
+	return nil
+}
+
+// decodeYAML overrides cfg with the values in content, which can be empty. Its errors can
+// contain values from the file, see describeYAMLError.
+func decodeYAML(content []byte, cfg *Config) error {
+	var document yaml.Node
+	if err := yaml.Unmarshal(content, &document); err != nil {
+		return err
+	}
+	if err := rejectDecimals(&document); err != nil {
+		return err
+	}
+
+	decoder := yaml.NewDecoder(bytes.NewReader(content))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(cfg); err != nil && !errors.Is(err, io.EOF) { // io.EOF means no content
+		return err
+	}
+	// The decoder reads one document per call and would silently ignore the rest of the file.
+	if err := decoder.Decode(&yaml.Node{}); !errors.Is(err, io.EOF) {
+		return errors.New("only one YAML document is allowed, but there is more after a second \"---\"")
 	}
 	return nil
 }
@@ -120,7 +136,7 @@ func describeYAMLError(err error) string {
 		problems = typeError.Errors
 	}
 	for i, problem := range problems {
-		problems[i] = yamlValuePattern.ReplaceAllString(problem, "${1}[hidden]")
+		problems[i] = yamlValuePattern.ReplaceAllString(problem, "${1}${2}[hidden]${3}")
 	}
 	return strings.Join(problems, "; ")
 }
