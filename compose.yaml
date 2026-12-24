@@ -82,12 +82,8 @@ services:
     security_opt: ["no-new-privileges:true"]
     # Longer than NimbusDb's own shutdown limit (25s), so a drain is never cut short by a kill.
     stop_grace_period: 30s
-    # Checks /ready, not /health like the image does, so `up --wait` returns once requests are served.
-    healthcheck:
-      test: ["CMD", "/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/ready"]
-      interval: 2s
-      timeout: 2s
-      retries: 15
+    # No health check here: it would have to run a tool inside the image, and any server image must work.
+    # deploy/compose/wait-ready.sh waits for /ready from outside instead.
     depends_on:
       nats:
         condition: service_healthy

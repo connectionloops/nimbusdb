@@ -14,6 +14,8 @@ GOVULNCHECK = golang.org/x/vuln/cmd/govulncheck@v1.11.0
 ACTIONLINT = github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
 E2E = cd e2e && E2E_CONTAINER_CLI=$(ENGINE) NIMBUS_IMAGE=$(or $(NIMBUS_IMAGE),$(DEV_IMAGE)) go test -count=1 -p 1 -timeout 30m
+# Without containers: the harness skips what needs them here, and `make e2e` runs that part.
+E2E_UNIT = cd e2e && E2E_CONTAINER_CLI=none go test ./harness/ ./load/
 
 .DEFAULT_GOAL := help
 .PHONY: help build test cover bench lint vuln image up down e2e e2e-stress e2e-perf e2e-resilience ci
@@ -24,13 +26,15 @@ help: ## List the targets
 build: ## Build the server into bin/nimbusdb
 	go build -trimpath -o bin/nimbusdb .
 
-test: ## Run the unit tests
+test: ## Run the unit tests, including those of the end-to-end tools
 	go test ./...
+	$(E2E_UNIT)
 
 cover: ## Run the unit tests with the race detector; fail below 100% statement coverage
 	go test -race -coverprofile=coverage.out ./...
 	@go tool cover -func=coverage.out | awk '$$3 != "100.0%" { print } END { exit $$3 != "100.0%" }' \
 		|| { echo 'Coverage is below 100%. See: go tool cover -html=coverage.out'; exit 1; }
+	$(E2E_UNIT) -race
 
 bench: ## Run the Go benchmarks
 	go test -run='^$$' -bench=. -benchmem ./...
@@ -39,7 +43,7 @@ lint: ## Check Go code, workflows and scripts (needs shellcheck)
 	go run $(GOLANGCI_LINT) run ./...
 	cd e2e && go run $(GOLANGCI_LINT) run ./...
 	go run $(ACTIONLINT)
-	shellcheck .github/scripts/*.sh deploy/compose/*.sh
+	shellcheck .github/scripts/*.sh deploy/*/*.sh
 	.github/scripts/next-version_test.sh
 
 vuln: ## Look for known vulnerabilities in code that is really called
@@ -49,15 +53,16 @@ vuln: ## Look for known vulnerabilities in code that is really called
 image: ## Build the server image from this checkout (COVER=1 records coverage)
 	$(ENGINE) build $(if $(findstring podman,$(ENGINE)),--format docker) $(if $(COVER),--build-arg COVER=1) -t $(DEV_IMAGE) .
 
-up: $(BUILD) ## Start the local stack and wait until it is healthy (COMPOSE_PROFILES=metrics adds Prometheus)
+up: $(BUILD) ## Start the local stack and wait until it is ready (COMPOSE_PROFILES=metrics adds Prometheus)
 	$(if $(COVER),mkdir -p .coverage && chmod 777 .coverage) # the container runs as another user
-	$(COMPOSE) up --detach --wait --no-build
+	$(COMPOSE) up --detach --no-build
+	@deploy/compose/wait-ready.sh || { $(COMPOSE) ps --all; $(COMPOSE) logs --tail 20 nimbusdb; exit 1; }
 
 down: ## Stop the local stack and delete its data
 	$(COMPOSE) --profile metrics down --volumes --remove-orphans
 
 e2e: up ## Run the functional and consistency end-to-end tests against the local stack
-	$(E2E) ./functional/ ./consistency/
+	$(E2E) ./harness/ ./functional/ ./consistency/
 
 e2e-stress: up ## Run the stress tests (E2E_STRESS_DURATION=1m)
 	$(E2E) -v ./stress/
