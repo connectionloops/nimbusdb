@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prints the version to release from the current commit.
 #
-# The commits since the latest vX.Y.Z tag decide (https://www.conventionalcommits.org):
+# The commits since the highest vX.Y.Z tag in the history of this commit decide (https://www.conventionalcommits.org):
 #   major   a "!" before the colon ("fix!:", "feat(api)!:") or a "BREAKING CHANGE:" footer
 #   minor   "feat:" or "feat(scope):"
 #   patch   everything else
@@ -10,19 +10,24 @@
 # a release that failed after its tag was pushed.
 set -euo pipefail
 
-tags=(--match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*')
+# highest_tag prints the highest tag that is exactly vX.Y.Z, or nothing. Tags such as v1.2, v1.2.3-rc1 and v1.2.3.4
+# do not count.
+#   $@ - options for git tag that limit which tags are considered
+highest_tag() {
+  local number='(0|[1-9][0-9]*)' tags
+  tags=$(git tag --sort=-version:refname "$@" | sed -nE "/^v$number\.$number\.$number\$/p")
+  echo "${tags%%$'\n'*}"
+}
 
-if current=$(git describe --tags --exact-match "${tags[@]}" 2>/dev/null); then
+current=$(highest_tag --points-at HEAD)
+if [[ -n $current ]]; then
   echo "$current"
   exit
 fi
 
-if latest=$(git describe --tags --abbrev=0 "${tags[@]}" 2>/dev/null); then
-  range="$latest..HEAD"
-else
-  latest=v0.0.0
-  range=HEAD
-fi
+latest=$(highest_tag --merged HEAD)
+range=${latest:+$latest..}HEAD
+latest=${latest:-v0.0.0}
 
 subjects=$(git log --format=%s "$range")
 bodies=$(git log --format=%b "$range")

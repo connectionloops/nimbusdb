@@ -1,7 +1,9 @@
 # Publishes connectionloops/nimbusdb from main: tests, then a git tag, then the image under that version and `latest`.
 #
 # The tag comes first because it reserves the version. If publishing the image fails, re-run the workflow: the commit
-# keeps its version. A version that is already on Docker Hub is never overwritten.
+# keeps its version. Once something else is merged, a re-run does nothing. The failed version then stays a tag without
+# an image, and the new commit is released under the next version, which includes the change.
+# A version that is already on Docker Hub is never overwritten.
 name: Release
 
 on:

@@ -90,6 +90,33 @@ expect v1.2.4 'other tags are ignored'
 
 new_repo
 commit 'feat: a'
+git tag v1.10.0
+commit 'fix: b'
+git tag v1.9.1
+commit 'fix: c'
+expect v1.10.1 'the highest tag counts, not the nearest'
+
+new_repo
+commit 'feat: a'
+git tag v1.2.3
+commit 'fix: b'
+for tag in v1 v1.3 v1.3.0.1 v1.3.0-rc1 v1.3.0+build v1.3.x v01.3.0 1.3.0 xv1.3.0; do git tag "$tag"; done
+expect v1.2.4 'tags that are not exactly vX.Y.Z are ignored, on this commit'
+commit 'fix: c'
+expect v1.2.4 'tags that are not exactly vX.Y.Z are ignored, on an older commit'
+
+new_repo
+commit 'feat: a'
+git tag v1.2.3
+git checkout -q -b hotfix
+commit 'fix: b'
+git tag v1.2.4
+git checkout -q -
+commit 'fix: c'
+expect v1.2.4 'tags of unmerged branches are ignored (release.yml refuses the clash)'
+
+new_repo
+commit 'feat: a'
 git tag v0.1.1
 git checkout -q -b topic
 commit 'feat: on a branch'
