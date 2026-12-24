@@ -1,246 +1,157 @@
-# Configuration and State
+# Configuration
 
-NimbusDB uses a multi-layered configuration and state management system. This document describes all levels of configuration, their purpose, and every parameter available at each level.
+How to configure a NimbusDb instance: settings, command-line arguments, secrets and permissions.
 
-## Overview
+## Sources
 
-NimbusDB has three distinct levels of configuration and state:
+Later sources win:
 
-1. **Cluster Configuration** - Shared across all nodes in the cluster
-2. **Program Arguments** - Node-specific startup parameters
-3. **Runtime State** - Dynamic node state that changes during execution
+1. Defaults
+2. YAML file: the path given with `-config`, otherwise `.config.yml` in the working directory if it exists
+3. Environment variables
 
-The configuration hierarchy works as follows:
+The rules:
 
-- Cluster Configuration is loaded first (from YAML file or environment variables)
-- Program Arguments are parsed from command-line flags
-- Runtime State is managed dynamically during node execution
+- A path given with `-config` must exist. Only the default file is optional.
+- Unknown keys in the YAML file are errors, so a typo cannot go unnoticed. Decimal numbers are errors too.
+- An empty environment variable counts as unset. Variables that are not listed below are ignored.
+- Durations need a unit: `500ms`, `10s`, `1m30s`.
+- Every value is validated at startup. A problem in the file is reported first. After that, all invalid variables and
+  values are reported together. NimbusDb then exits with code 1.
+- The final configuration is logged at startup, without credentials.
 
----
+Settings are read once. Changing one needs a restart.
 
-## 1. Cluster Configuration
+## Settings
 
-Cluster Configuration (`Config`) is shared across all nodes in a NimbusDB cluster. It defines cluster-wide settings such as shard counts, NATS messaging configuration, and blob storage settings.
+All instances that serve the same subject prefix must use the same `shardCount` and should use the same object store.
 
-### Configuration Sources
+### General
 
-Cluster Configuration can be loaded from:
+| YAML | Environment variable | Default | Rule | Meaning |
+| --- | --- | --- | --- | --- |
+| `shardCount` | `SHARD_COUNT` | `16` | 1 to 256 | Number of shard subjects. Clients calculate shard ids from it, so changing it later changes the shard of most objects. |
+| `healthPort` | `HEALTH_PORT` | `8080` | 1 to 65535 | Port for `/health`, `/ready` and `/metrics` |
+| `logLevel` | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `panic`, in any case | Logs go to stderr: readable text on a terminal, JSON otherwise |
 
-1. **YAML Configuration File** (default: `.config.yml`)
-2. **Environment Variables** (overrides YAML values)
+### Object store
 
-Environment variables take precedence over YAML file values, allowing for flexible deployment configurations.
+| YAML | Environment variable | Default | Rule | Meaning |
+| --- | --- | --- | --- | --- |
+| `blob.endpoint` | `BLOB_ENDPOINT` | - | required | `host` or `host:port`, without scheme or path |
+| `blob.accessKeyID` | `BLOB_ACCESS_KEY_ID` | - | required | Access key |
+| `blob.secretAccessKey` | `BLOB_SECRET_ACCESS_KEY` | - | required | Secret key |
+| `blob.useSSL` | `BLOB_USE_SSL` | `false` | boolean | Use HTTPS. While it is `false`, a warning is logged at startup. |
+| `blob.deleteMarkerCleanupDelayDays` | `BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS` | `1` | 1 to 365 | Days until delete markers are removed |
+| `blob.nonCurrentVersionCleanupDelayDays` | `BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS` | `1` | 1 to 365 | Days until overwritten versions are removed |
 
-### Configuration Structure
+> The two cleanup settings have no effect yet. They are applied when NimbusDb creates a bucket, and no request does that so
+> far. See [Buckets](#buckets) for what to do until then.
 
-The `Config` struct contains the following sections:
+### NATS
 
-- Root-level cluster settings
-- Blob storage configuration (`BlobConfig`)
-- NATS messaging configuration (`NATSConfig`)
-- Database configuration (`DbConfig`)
+| YAML | Environment variable | Default | Rule | Meaning |
+| --- | --- | --- | --- | --- |
+| `nats.url` | `NATS_URL` | `nats://localhost:4222` | valid URLs | One URL, or several separated by commas |
+| `nats.creds` | `NATS_CREDS` | - | content of a creds file | See [Secrets](#secrets) |
+| `nats.subjectPrefix` | `NATS_SUBJECT_PREFIX` | `nimbus` | tokens of letters, digits, `_`, `-` and `:`, separated by single dots | Start of all [subjects](/devdocs/api.md) |
+| `nats.natsDrainTimeout` | `NATS_DRAIN_TIMEOUT` | `25s` | at least `1ms` | Limit for the whole [shutdown](/devdocs/README.md#shutdown), not only for NATS |
 
-### Root-Level Configuration Parameters
+### Request processing
 
-| Parameter    | Type     | Environment Variable | YAML Key     | Default | Description                                  | Constraints                                                                           |
-| ------------ | -------- | -------------------- | ------------ | ------- | -------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `ShardCount` | `uint16` | `SHARD_COUNT`        | `shardCount` | `16`    | Total number of shards in the cluster        | Must be between 1 and 256 (inclusive). **Should be more than total nodes in cluster** |
-| `HealthPort` | `int`    | `HEALTH_PORT`        | `healthPort` | `8080`  | Port number for the health check HTTP server | Must be between 1 and 65535 (inclusive)                                               |
-| `LogLevel`   | `string` | `LOG_LEVEL`          | `logLevel`   | `info`  | Logging verbosity level                      | Must be one of: `trace`, `debug`, `info`, `warn`, `error`, `fatal`, `panic`           |
+| YAML | Environment variable | Default | Rule | Meaning |
+| --- | --- | --- | --- | --- |
+| `db.workerCount` | `DB_WORKER_COUNT` | `64` | 1 to 4096 | Number of workers, and so the most storage operations at the same time |
+| `db.workerQueueSize` | `DB_WORKER_QUEUE_SIZE` | `16` | 1 to 65536 | Requests that can wait for each worker. When the queue is full, new ones are refused with 503. |
+| `db.requestTimeout` | `DB_REQUEST_TIMEOUT` | `10s` | at least `1ms` | Time from receipt to reply, including the wait in the queue |
 
-### Blob Storage Configuration (`BlobConfig`)
+Things to keep in mind when you change them:
 
-The `BlobConfig` struct contains settings for MinIO blob storage integration.
+- The workers hold at most `workerCount × (workerQueueSize + 1)` requests, 1088 by default. In the worst case each is as
+  large as the `max_payload` of NATS, so the defaults with 1 MiB messages can need about 1.1 GiB.
+- `nats.natsDrainTimeout` should be longer than `db.requestTimeout`, or a shutdown can cut off running requests.
+- Whatever stops the process should wait longer than `nats.natsDrainTimeout` before it kills it. The default fits the 30 s
+  of Kubernetes.
+- Clients should wait longer than `db.requestTimeout` for a reply.
 
-| Parameter                           | Type            | Environment Variable                          | YAML Key                                 | Default | Description                                                                           | Constraints                           |
-| ----------------------------------- | --------------- | --------------------------------------------- | ---------------------------------------- | ------- | ------------------------------------------------------------------------------------- | ------------------------------------- |
-| `Endpoint`                          | `string`        | `BLOB_ENDPOINT`                               | `blob.endpoint`                          | -       | MinIO server endpoint URL (e.g., `localhost:9000`)                                    | Required for blob operations          |
-| `AccessKeyID`                       | `string`        | `BLOB_ACCESS_KEY_ID`                          | `blob.accessKeyID`                       | -       | MinIO access key ID for authentication                                                | Required for blob operations          |
-| `SecretAccessKey`                   | `string`        | `BLOB_SECRET_ACCESS_KEY`                      | `blob.secretAccessKey`                   | -       | MinIO secret access key for authentication                                            | Required for blob operations          |
-| `UseSSL`                            | `bool`          | `BLOB_USE_SSL`                                | `blob.useSSL`                            | `false` | Whether to use SSL/TLS for MinIO connections                                          | Boolean (true/false)                  |
-| `DeleteMarkerCleanupDelayDays`      | `int`           | `BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS`       | `blob.deleteMarkerCleanupDelayDays`      | `1`     | Number of days to wait before cleaning up delete markers in blob storage              | Must be between 1 and 365 (inclusive) |
-| `NonCurrentVersionCleanupDelayDays` | `int`           | `BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS` | `blob.nonCurrentVersionCleanupDelayDays` | `1`     | Number of days to wait before cleaning up non-current object versions in blob storage | Must be between 1 and 365 (inclusive) |
-| `BlobOperationTimeout`              | `time.Duration` | `BLOB_OPERATION_TIMEOUT`                      | `blob.blobOperationTimeout`              | `30s`   | Timeout for blob operations                                                           | Must be a valid duration              |
+### Example
 
-### NATS Configuration (`NATSConfig`)
+[`.config.yml`](/.config.yml) holds every setting and works with the local stack.
 
-The `NATSConfig` struct contains settings for NATS messaging system integration.
+## Command-line arguments
 
-| Parameter          | Type            | Environment Variable  | YAML Key                | Default                 | Description                                      | Constraints                                                                                                    |
-| ------------------ | --------------- | --------------------- | ----------------------- | ----------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `URL`              | `string`        | `NATS_URL`            | `nats.url`              | `nats://localhost:4222` | NATS server connection URL                       | Must be a valid NATS URL format                                                                                |
-| `Creds`            | `string`        | `NATS_CREDS`          | `nats.creds`            | -                       | Path to NATS credentials file for authentication | Optional, used for NATS authentication                                                                         |
-| `SubjectPrefix`    | `string`        | `NATS_SUBJECT_PREFIX` | `nats.subjectPrefix`    | `nimbus`                | Prefix for all NATS subjects used by NimbusDB    | Must be non-empty; can contain alphanumeric characters, dots (.), underscores (\_), dashes (-), and colons (:) |
-| `NatsDrainTimeout` | `time.Duration` | `NATS_DRAIN_TIMEOUT`  | `nats.natsDrainTimeout` | `30s`                   | Timeout for NATS drain operation                 | Must be a valid duration                                                                                       |
+`-name` and `--name` are the same.
 
-### Database Configuration (`DbConfig`)
+| Long | Short | Default | Meaning |
+| --- | --- | --- | --- |
+| `--config` | `-c` | `.config.yml`, if it exists | Path to the YAML file |
+| `--mode` | `-m` | `single` | `single`, or `distributed`, which is not supported yet: NimbusDb logs an error and exits with code 1 |
+| `--help` | `-h` | | Print the arguments and exit |
+| `--version` | `-v` | | Print version, commit, build date and Go version, and exit |
 
-The `DbConfig` struct contains settings for database operations.
+## Secrets
 
-| Parameter           | Type  | Environment Variable     | YAML Key               | Default | Description                                 | Constraints                |
-| ------------------- | ----- | ------------------------ | ---------------------- | ------- | ------------------------------------------- | -------------------------- |
-| `ChannelBufferSize` | `int` | `DB_CHANNEL_BUFFER_SIZE` | `db.channelBufferSize` | `256`   | Buffer size for database operation channels | Must be a positive integer |
+Keep credentials in a secret store and pass them as environment variables. Use the YAML file for secrets only on your own
+machine, and never commit them. The credentials in `.config.yml` and `compose.yaml` only work in the local stack.
 
-### Example YAML Configuration
-
-```yaml
-shardCount: 16
-healthPort: 8080
-logLevel: info
-blob:
-  endpoint: localhost:9000
-  accessKeyID: minioadmin
-  secretAccessKey: minioadmin
-  useSSL: false
-  deleteMarkerCleanupDelayDays: 1
-  nonCurrentVersionCleanupDelayDays: 1
-  blobOperationTimeout: 30s
-nats:
-  url: nats://localhost:4222
-  subjectPrefix: nimbus
-  natsDrainTimeout: 30s
-db:
-  channelBufferSize: 256
-```
-
-### Configuration Loading Order
-
-1. Base YAML file is loaded (if path is provided and file exists)
-2. Environment variables override YAML values
-3. Default values are applied for unset fields
-4. Configuration is validated
-5. Final configuration is logged (sensitive fields like credentials are not logged)
-
----
-
-## 2. Program Arguments
-
-Program Arguments (`ProgramArguments`) are node-specific command-line parameters that control the runtime behavior of each individual node. These arguments are parsed at startup and remain constant throughout the node's execution.
-
-### Command-Line Flags
-
-Program Arguments are specified via command-line flags. Each flag has a long form and a short form (shorthand).
-
-### Program Arguments Parameters
-
-| Parameter    | Type     | Long Flag   | Short Flag | Default       | Description                                 | Valid Values                               |
-| ------------ | -------- | ----------- | ---------- | ------------- | ------------------------------------------- | ------------------------------------------ |
-| `Mode`       | `string` | `--mode`    | `-m`       | `single`      | Operation mode of the node                  | `single`, `distributed` (case-insensitive) |
-| `ConfigPath` | `string` | `--config`  | `-c`       | `.config.yml` | Path to the cluster configuration YAML file | Any valid file path                        |
-| `Help`       | `bool`   | `--help`    | `-h`       | `false`       | Display help message and exit               | Boolean flag (no value)                    |
-| `Version`    | `bool`   | `--version` | `-v`       | `false`       | Display version information and exit        | Boolean flag (no value)                    |
-
-### Operation Modes
-
-| Mode          | Description                                                                                      |
-| ------------- | ------------------------------------------------------------------------------------------------ |
-| `single`      | Single-node operation mode. The node operates independently without cluster coordination.        |
-| `distributed` | Distributed operation mode. The node participates in a cluster and coordinates with other nodes. |
-
-### Example Usage
+**`NATS_CREDS` is the content of a creds file, not a path:**
 
 ```bash
-# Run in single mode with default config
-./nimbusdb
-
-# Run in distributed mode with custom config
-./nimbusdb --mode distributed --config /path/to/config.yml
-
-# Using short flags
-./nimbusdb -m distributed -c /path/to/config.yml
-
-# Display help
-./nimbusdb --help
-
-# Display version
-./nimbusdb --version
+export NATS_CREDS="$(cat nimbusdb.creds)"
 ```
 
-### Validation
+A path is refused at startup. Watch out: the `nats` command line tool uses the same variable name for a path.
 
-All Program Arguments are validated:
+NimbusDb never logs `blob.accessKeyID`, `blob.secretAccessKey` or `nats.creds`. Credentials in `nats.url` are replaced by
+`xxxxx`. Special characters in a user name or password inside the URL must be percent-encoded.
 
-- Mode must be one of the valid operation modes
-- Validation is case-insensitive (values are normalized to lowercase)
-- Invalid values result in an error and the application exits
+## Permissions
 
----
+### Trust model
 
-## 3. Runtime State
+NimbusDb does not know who sends a request and has no permissions of its own. **Whoever may publish to the shard subjects
+can read and overwrite every object in every bucket that the MinIO key of NimbusDb can reach.** Access is controlled in
+two places only:
 
-Runtime State (`State`) represents the dynamic, node-specific state that changes during execution. Unlike configuration and program arguments, runtime state is mutable and reflects the current operational status of the node.
+- NATS permissions decide who can send requests.
+- The policy of the MinIO key decides which buckets those requests can reach.
 
-### State Characteristics
+If two groups of clients must not see each other's data, give each its own NimbusDb with its own subject prefix, its own NATS
+permissions and its own MinIO key.
 
-- **Node-Specific**: Each node maintains its own runtime state
-- **Dynamic**: State changes during node execution based on cluster operations
-- **Volatile**: State is not persisted and is re-established on node startup
-- **Operational**: Reflects the current operational responsibilities of the node
+[`deploy/compose/`](/deploy/compose) contains working examples of everything below: `nats.conf` and `storage-policy.json`.
 
-### Runtime State Parameters
+### NATS
 
-| Parameter  | Type       | Description                                            | Mutability                                               |
-| ---------- | ---------- | ------------------------------------------------------ | -------------------------------------------------------- |
-| `shardIDs` | `[]uint16` | List of shard IDs currently owned/managed by this node | Mutable - changes when shards are assigned or reassigned |
+| Who | Subscribe | Publish |
+| --- | --- | --- |
+| NimbusDb | `{prefix}.config.getShardCount` and `{prefix}.shards.*.op` | nothing, plus `allow_responses` for one reply per request |
+| Client | its own inbox | `{prefix}.config.getShardCount` and `{prefix}.shards.*.op` |
 
-### State Management
+- The subscriptions can be narrowed to the queue groups in [the API](/devdocs/api.md):
+  `"nimbus.shards.*.op shard-owners"`.
+- NATS lets `allow_responses` expire after 2 minutes by default. Set a longer `ttl` if `db.requestTimeout` is longer.
+- A client must not be able to subscribe to the shard subjects, or it can answer in place of NimbusDb.
+- By default every client uses inboxes below `_INBOX.`, and a client that may subscribe to `_INBOX.>` can read the replies
+  meant for others. Give each application its own inbox prefix.
+- If NATS denies one of its subscriptions, NimbusDb does not start.
 
-The runtime state is managed internally by the node and changes based on:
+### MinIO
 
-- Cluster membership changes
-- Shard assignment and reassignment operations
-- Node role changes (if applicable)
-- Cluster rebalancing operations
+| Action | On | Why |
+| --- | --- | --- |
+| `s3:GetObject` | objects | Reads |
+| `s3:PutObject` | objects | Writes |
+| `s3:ListBucket` | buckets | S3 needs it to report a missing object as missing. Without it S3 refuses the request, which becomes a 500 instead of a 404. The MinIO release in `compose.yaml` answers 404 either way. |
+| `s3:GetBucketLocation` | buckets | Optional. The MinIO library asks for the region once per bucket and assumes `us-east-1` if that is refused. |
 
-### State Initialization
+Not needed: deleting, listing all buckets, creating buckets, admin rights. At startup NimbusDb tries to list the buckets to
+check the connection and the key, but a plain "access denied" counts as success.
 
-Runtime state is typically initialized:
+Restrict the resources to the buckets of this instance, for example `arn:aws:s3:::nimbus-*`.
 
-- As an empty state when the node starts
-- Populated based on cluster coordination and shard assignment logic
-- Updated dynamically as the cluster state changes
+### Buckets
 
-### Example State Values
-
-```go
-// Initial state (no shards assigned)
-State{
-    shardIDs: []uint16{}
-}
-
-// State after shard assignment
-State{
-    shardIDs: []uint16{0, 1, 2, 3}
-}
-
-// State after shard reassignment
-State{
-    shardIDs: []uint16{4, 5, 6, 7, 8}
-}
-```
-
----
-
-## Configuration Hierarchy Summary
-
-| Level                     | Scope         | Persistence           | Mutability                         | Source                             |
-| ------------------------- | ------------- | --------------------- | ---------------------------------- | ---------------------------------- |
-| **Cluster Configuration** | Cluster-wide  | Persistent (YAML/env) | Immutable (per node restart)       | YAML file or environment variables |
-| **Program Arguments**     | Node-specific | Command-line          | Immutable (per execution)          | Command-line flags                 |
-| **Runtime State**         | Node-specific | Volatile (in-memory)  | Mutable (changes during execution) | Managed internally by the node     |
-
----
-
-## Best Practices
-
-1. **Cluster Configuration**: Store sensitive values (credentials, keys) in a secret store and load into env variables. Use yml only in dev and secured environments.
-2. **Lease Privileged**:
-   - For NATS use a credential that has access to only `{subjectPrefix}.*`
-   - For MinIO use an account that only has access to:
-     - list
-     - put
-     - get
-     - create bucket
-     - create policy
-     - apply policy to bucket
-       > For MinIO you can even remove the bucket and policy related permissions if you manually create the bucket. Please see `blob/operations.go` to know what permissions are needed.
+Create buckets yourself until NimbusDb can do it, with versioning if you want to keep overwritten data for a while. With
+versioning, also set lifecycle rules, otherwise old versions stay forever.
+[`storage-setup.sh`](/deploy/compose/storage-setup.sh) does all of this with `mc`, with the same rules that NimbusDb will use.
