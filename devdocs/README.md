@@ -17,7 +17,7 @@ acknowledged write is in the object store.
 ```
 client ── NATS ──> subscription callback ──> worker queue ──> worker ──> object store
                    (one per shard)           (one per worker)   │
-                     │ 400, 501, 503 (queue full)               │ 200, 404, 409, 413, 500, 503
+                     │ 400, 501, 503 (queue full)               │ 200, 400, 403, 404, 409, 413, 500, 503
 client <── NATS ─────┴──────────────────────────────────────────┘
 ```
 
@@ -55,8 +55,9 @@ Callbacks never block, so this should not happen. `nimbusdb_dropped_messages_tot
 - A read is one GET. The size is known before the content, so an object that is too large is refused without downloading it.
 - A write is one PUT, never a multipart upload. A create-only write is a PUT with `If-None-Match: *`, which the object store
   checks atomically.
-- The MinIO library tries a request up to three times, always within the deadline. What this means for create-only writes is
-  described in [the API](/devdocs/api.md#409-on-a-create-only-write).
+- The MinIO library tries reads and plain writes up to three times, always within the deadline. A create-only write is
+  sent once: a retry could find the object its own first attempt created and report a conflict that is none. See
+  [the API](/devdocs/api.md#409-on-a-create-only-write).
 
 ## Startup
 

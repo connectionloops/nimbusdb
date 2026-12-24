@@ -17,8 +17,11 @@ import (
 const (
 	// SuccessCode means the request was carried out (200).
 	SuccessCode = 200
-	// ErrorCodeBadRequest means a header or name is missing or invalid (400).
+	// ErrorCodeBadRequest means a header or name is missing or invalid, or the
+	// object store does not accept the name (400).
 	ErrorCodeBadRequest = 400
+	// ErrorCodeForbidden means the storage key may not use this bucket or object (403).
+	ErrorCodeForbidden = 403
 	// ErrorCodeNotFound means the object or the bucket does not exist (404).
 	ErrorCodeNotFound = 404
 	// ErrorCodeConflict means overwrite=false and the object exists (409).
@@ -93,7 +96,7 @@ func jsonBody(value any) []byte {
 // Replies share these maps instead of allocating one per reply; nats.go only reads them.
 func newStatusHeaders() map[int]nats.Header {
 	statuses := []int{
-		SuccessCode, ErrorCodeBadRequest, ErrorCodeNotFound, ErrorCodeConflict, ErrorCodeTooLarge,
+		SuccessCode, ErrorCodeBadRequest, ErrorCodeForbidden, ErrorCodeNotFound, ErrorCodeConflict, ErrorCodeTooLarge,
 		ErrorCodeInternalServerError, ErrorCodeNotImplemented, ErrorCodeUnavailable,
 	}
 	headers := make(map[int]nats.Header, len(statuses))

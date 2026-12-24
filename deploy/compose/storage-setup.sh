@@ -32,8 +32,10 @@ mc ilm import "store/$bucket" <<'JSON'
 }
 JSON
 
-# The policy covers every bucket named nimbus-*, so a request for a missing one is answered "not found"
-# and not "access denied".
+# The policy is the least NimbusDb needs on MinIO: reading and writing objects in buckets named nimbus-*.
+# MinIO tells a missing object or bucket from a forbidden one with this alone. AWS S3 does not: there the key
+# also needs s3:ListBucket on the buckets, or a read of a missing object is answered "access denied".
+# JSON has no comments, which is why this one is here.
 mc admin policy create store nimbusdb /setup/storage-policy.json
 mc admin user add store "$NIMBUS_ACCESS_KEY" "$NIMBUS_SECRET_KEY"
 mc admin policy attach store nimbusdb --user "$NIMBUS_ACCESS_KEY"

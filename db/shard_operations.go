@@ -18,10 +18,10 @@ const (
 	// PointRead represents a read operation.
 	// See devdocs/api.md (Operation Types) for details.
 	PointRead = 1
-	// CollectionWrite represents a write operation.
+	// CollectionWrite represents a write of several objects as one collection. Not implemented yet.
 	// See devdocs/api.md (Operation Types) for details.
 	CollectionWrite = 2
-	// CollectionRead represents a read operation.
+	// CollectionRead represents a read of several objects as one collection. Not implemented yet.
 	// See devdocs/api.md (Operation Types) for details.
 	CollectionRead = 3
 )
@@ -217,6 +217,10 @@ func classifyStorageError(err error) (result string, status int, description str
 		return metrics.ResultAlreadyExists, ErrorCodeConflict, "object already exists"
 	case errors.Is(err, blob.ErrTooLarge):
 		return metrics.ResultTooLarge, ErrorCodeTooLarge, "object is too large for one reply"
+	case errors.Is(err, blob.ErrAccessDenied):
+		return metrics.ResultAccessDenied, ErrorCodeForbidden, "access to this bucket or object is denied"
+	case errors.Is(err, blob.ErrInvalidName):
+		return metrics.ResultInvalidName, ErrorCodeBadRequest, "invalid 'fileName' header: the object store does not accept this name"
 	case errors.Is(err, blob.ErrUnavailable):
 		return metrics.ResultUnavailable, ErrorCodeUnavailable, "storage is unavailable or timed out, retry later"
 	default:
@@ -225,12 +229,17 @@ func classifyStorageError(err error) (result string, status int, description str
 }
 
 // logStorageFailure writes the full storage error to the log, where the details that are
-// kept from the client can be found. Outcomes a client can cause at will (not found,
-// already exists, too large) are logged at debug level so they cannot flood the log.
+// kept from the client can be found. Outcomes a client can cause at will (invalid name,
+// not found, already exists, too large) are logged at debug level so they cannot flood
+// the log. A denied access is a warning: a client can cause it at will too, but it
+// can also mean that the policy of the storage key is wrong.
 func logStorageFailure(req request, status int, err error, message string) {
-	level := zerolog.ErrorLevel
-	if status < ErrorCodeInternalServerError {
-		level = zerolog.DebugLevel
+	level := zerolog.DebugLevel
+	switch {
+	case status >= ErrorCodeInternalServerError:
+		level = zerolog.ErrorLevel
+	case status == ErrorCodeForbidden:
+		level = zerolog.WarnLevel
 	}
 	log.WithLevel(level).Err(err).
 		Str("subject", req.msg.Subject).

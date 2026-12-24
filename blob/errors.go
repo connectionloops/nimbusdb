@@ -20,14 +20,46 @@ var (
 	ErrAlreadyExists = errors.New("object already exists")
 	// ErrTooLarge means the object is larger than the size limit of the read.
 	ErrTooLarge = errors.New("object too large")
-	// ErrUnavailable means storage could not be reached, timed out or reported a
-	// server-side failure. Trying again later can succeed. For a write the outcome is unknown.
+	// ErrAccessDenied means the storage key is not allowed to use this bucket or object.
+	ErrAccessDenied = errors.New("access denied")
+	// ErrInvalidName means storage does not accept the object name, for example
+	// because one path segment is longer than 255 bytes.
+	ErrInvalidName = errors.New("invalid object name")
+	// ErrUnavailable means storage could not be reached, timed out, was too busy or reported
+	// a server-side failure. Trying again later can succeed. For a write the outcome is unknown.
 	ErrUnavailable = errors.New("storage unavailable")
 )
 
+// typedError returns the typed error for an answer of the object store, or nil if
+// the answer is none of the failures callers tell apart.
+// "Try again later" has many spellings in S3: every 5xx status, 408 and 429, and
+// codes such as RequestTimeout, which comes with status 400.
+func typedError(response minio.ErrorResponse) error {
+	switch response.Code {
+	case minio.NoSuchKey, minio.NoSuchBucket:
+		return ErrNotFound
+	case minio.PreconditionFailed:
+		return ErrAlreadyExists
+	case minio.AccessDenied:
+		return ErrAccessDenied
+	case minio.XMinioInvalidObjectName, "XMinioInvalidResourceName", "KeyTooLongError":
+		return ErrInvalidName
+	case "RequestTimeout", "SlowDown", "SlowDownRead", "SlowDownWrite", "ServiceUnavailable",
+		"Throttling", "ThrottlingException", "RequestThrottled", "RequestLimitExceeded", "TooManyRequests":
+		return ErrUnavailable
+	}
+	switch {
+	case response.StatusCode >= http.StatusInternalServerError,
+		response.StatusCode == http.StatusRequestTimeout,
+		response.StatusCode == http.StatusTooManyRequests:
+		return ErrUnavailable
+	}
+	return nil
+}
+
 // mapError turns an error of the MinIO client into one of the typed errors above.
-// This is the only place that knows S3 error codes. Errors it does not recognise
-// (for example AccessDenied) are returned unchanged.
+// Together with typedError this is the only place that knows S3 error codes. Errors it does not recognise
+// (for example a wrong signature) are returned unchanged.
 //
 // params:
 //   - err: The error returned by the MinIO client, or nil.
@@ -44,13 +76,8 @@ func mapError(err error) error {
 
 	var response minio.ErrorResponse
 	if errors.As(err, &response) {
-		switch {
-		case response.Code == minio.NoSuchKey || response.Code == minio.NoSuchBucket:
-			return fmt.Errorf("%w: %w", ErrNotFound, err)
-		case response.Code == minio.PreconditionFailed:
-			return fmt.Errorf("%w: %w", ErrAlreadyExists, err)
-		case response.StatusCode >= http.StatusInternalServerError:
-			return fmt.Errorf("%w: %w", ErrUnavailable, err)
+		if typed := typedError(response); typed != nil {
+			return fmt.Errorf("%w: %w", typed, err)
 		}
 		return err
 	}

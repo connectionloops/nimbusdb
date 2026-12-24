@@ -142,9 +142,14 @@ func (a *App) startServer(ctx context.Context) error {
 	return err
 }
 
-// onDisconnect is called by nats.go when the connection is lost. nats.go then reconnects on its own.
+// onDisconnect is called by nats.go when the connection ends: when it is lost, in which
+// case nats.go reconnects on its own, and also at the end of a shutdown.
 func (a *App) onDisconnect(_ *nats.Conn, err error) {
 	a.metrics.NATSConnected.Set(0)
+	if a.stopping.Load() {
+		log.Info().Msg("Disconnected from NATS")
+		return
+	}
 	log.Warn().Err(err).Msg("Disconnected from NATS, reconnecting")
 }
 

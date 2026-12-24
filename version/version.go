@@ -23,7 +23,7 @@ var (
 // GetVersion returns the version string.
 //
 // return:
-//   - string: The version, for example "1.4.0", or "dev" for a local build
+//   - string: The version, for example "v1.4.0", or "dev" for a local build
 func GetVersion() string {
 	return Version
 }

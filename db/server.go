@@ -193,8 +193,9 @@ func (s *Server) subscribe(subject, queueGroup string, handler nats.MsgHandler) 
 // Shutdown stops the Server without losing requests it has already received: every
 // request delivered by NATS is answered before Shutdown returns nil.
 // The order matters. First the subscriptions are drained, which stops new messages and
-// lets the callbacks finish (during a NATS outage they are closed without draining). Only then are the worker queues closed, because a callback
-// that sends to a closed queue would panic. Then the workers finish what is queued.
+// lets the callbacks finish (during a NATS outage they are closed without draining).
+// Only then are the worker queues closed, because a callback that sends to a closed
+// queue would panic. Then the workers finish what is queued.
 // The NATS connection is left open so the caller can flush the last replies.
 //
 // params:

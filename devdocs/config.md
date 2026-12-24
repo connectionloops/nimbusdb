@@ -142,11 +142,18 @@ permissions and its own MinIO key.
 | --- | --- | --- |
 | `s3:GetObject` | objects | Reads |
 | `s3:PutObject` | objects | Writes |
-| `s3:ListBucket` | buckets | S3 needs it to report a missing object as missing. Without it S3 refuses the request, which becomes a 500 instead of a 404. The MinIO release in `compose.yaml` answers 404 either way. |
-| `s3:GetBucketLocation` | buckets | Optional. The MinIO library asks for the region once per bucket and assumes `us-east-1` if that is refused. |
 
-Not needed: deleting, listing all buckets, creating buckets, admin rights. At startup NimbusDb tries to list the buckets to
-check the connection and the key, but a plain "access denied" counts as success.
+
+That is all MinIO needs, and all `storage-policy.json` grants: with these two actions on `arn:aws:s3:::nimbus-*/*` MinIO
+answers "not found" for a missing object and for a missing `nimbus-*` bucket, and "access denied" (403) for every other
+bucket. Checked with the MinIO release in `compose.yaml`.
+
+AWS S3 needs one more: `s3:ListBucket` on the buckets. Without it S3 answers a read of a missing object with
+"access denied", which becomes a 403 instead of a 404.
+
+Not needed: `s3:GetBucketLocation` (the MinIO library asks for the region once per bucket and assumes `us-east-1` when that
+is refused), deleting, listing all buckets, creating buckets, admin rights. At startup NimbusDb tries to list the buckets
+to check the connection and the key, but a plain "access denied" counts as success.
 
 Restrict the resources to the buckets of this instance, for example `arn:aws:s3:::nimbus-*`.
 

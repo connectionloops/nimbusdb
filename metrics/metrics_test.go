@@ -41,6 +41,9 @@ func TestNew_CommonSeriesExistAtZero(t *testing.T) {
 		`nimbusdb_requests_total{operation="write",status="503"} 0`,
 		`nimbusdb_requests_total{operation="read",status="200"} 0`,
 		`nimbusdb_requests_total{operation="read",status="404"} 0`,
+		`nimbusdb_requests_total{operation="read",status="403"} 0`,
+		`nimbusdb_storage_operation_duration_seconds_count{operation="read",result="access_denied"} 0`,
+		`nimbusdb_storage_operation_duration_seconds_count{operation="write",result="invalid_name"} 0`,
 		`nimbusdb_requests_total{operation="read",status="413"} 0`,
 		`nimbusdb_requests_total{operation="read",status="500"} 0`,
 		`nimbusdb_requests_total{operation="get_shard_count",status="200"} 0`,
@@ -137,7 +140,7 @@ func TestSetDroppedSource(t *testing.T) {
 }
 
 func TestStatusLabel(t *testing.T) {
-	for status, want := range map[int]string{200: "200", 400: "400", 404: "404", 409: "409", 413: "413", 500: "500", 501: "501", 503: "503", 418: "418"} {
+	for status, want := range map[int]string{200: "200", 400: "400", 403: "403", 404: "404", 409: "409", 413: "413", 500: "500", 501: "501", 503: "503", 418: "418"} {
 		if got := statusLabel(status); got != want {
 			t.Errorf("statusLabel(%d) = %q, want %q", status, got, want)
 		}

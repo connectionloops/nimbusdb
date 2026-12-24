@@ -290,7 +290,7 @@ func TestReadAndWrite_OtherStorageErrorsAreNotTyped(t *testing.T) {
 		if r.URL.Query().Has("location") {
 			return false
 		}
-		s3fake.WriteError(w, http.StatusForbidden, "AccessDenied")
+		s3fake.WriteError(w, http.StatusForbidden, "SignatureDoesNotMatch")
 		return true
 	})
 	ctx := context.Background()
@@ -299,9 +299,9 @@ func TestReadAndWrite_OtherStorageErrorsAreNotTyped(t *testing.T) {
 	writeErr := client.Write(ctx, "bucket", "key", []byte("x"))
 	for _, err := range []error{readErr, writeErr} {
 		if err == nil {
-			t.Fatal("expected an error for AccessDenied")
+			t.Fatal("expected an error for SignatureDoesNotMatch")
 		}
-		for _, typed := range []error{ErrNotFound, ErrAlreadyExists, ErrTooLarge, ErrUnavailable} {
+		for _, typed := range []error{ErrNotFound, ErrAlreadyExists, ErrTooLarge, ErrAccessDenied, ErrInvalidName, ErrUnavailable} {
 			if errors.Is(err, typed) {
 				t.Errorf("error %v matches %v, want no typed error", err, typed)
 			}
@@ -419,5 +419,148 @@ func TestCreateBucket_ReportsTheFailingStep(t *testing.T) {
 				t.Fatalf("CreateBucket error = %v, want it to contain %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// answerObjectRequests makes the fake answer every object request with an S3 error.
+func answerObjectRequests(fake *s3fake.Server, status int, code string) {
+	fake.Intercept(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Query().Has("location") {
+			return false
+		}
+		s3fake.WriteError(w, status, code)
+		return true
+	})
+}
+
+// allOperations runs a read, a write and a create-only write and returns their errors.
+func allOperations(client *Client) map[string]error {
+	ctx := context.Background()
+	_, readErr := client.Read(ctx, "bucket", "key", 100)
+	return map[string]error{
+		"Read":          readErr,
+		"Write":         client.Write(ctx, "bucket", "key", []byte("x")),
+		"WriteIfAbsent": client.WriteIfAbsent(ctx, "bucket", "key", []byte("x")),
+	}
+}
+
+func TestAllOperations_TypedStorageAnswers(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		code   string
+		want   error
+	}{
+		{"key may not use the bucket", http.StatusForbidden, "AccessDenied", ErrAccessDenied},
+		{"name the store does not accept", http.StatusBadRequest, "XMinioInvalidObjectName", ErrInvalidName},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, fake := newTestClient(t)
+			answerObjectRequests(fake, tt.status, tt.code)
+			for operation, err := range allOperations(client) {
+				if !errors.Is(err, tt.want) {
+					t.Errorf("%s error = %v, want %v", operation, err, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// S3 says "try again later" in several ways that are not a 5xx status.
+func TestAllOperations_BusyStorageIsUnavailable(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{"request timeout", http.StatusBadRequest, "RequestTimeout"},
+		{"too many requests", http.StatusTooManyRequests, "TooManyRequests"},
+		{"slow down", http.StatusServiceUnavailable, "SlowDown"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, fake := newTestClient(t)
+			answerObjectRequests(fake, tt.status, tt.code)
+			for operation, err := range allOperations(client) {
+				if !errors.Is(err, ErrUnavailable) {
+					t.Errorf("%s error = %v, want ErrUnavailable", operation, err)
+				}
+			}
+		})
+	}
+}
+
+// countPuts returns a request selector that counts the object PUT requests and selects them.
+func countPuts(puts *atomic.Int32) func(r *http.Request) bool {
+	return func(r *http.Request) bool {
+		isPut := r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/bucket/k")
+		if isPut {
+			puts.Add(1)
+		}
+		return isPut
+	}
+}
+
+// The create is stored, but its answer never arrives. A retry would find the object
+// the first attempt created and report "already exists" to the client that created it.
+// So there must be no retry, neither by the MinIO client nor by net/http, and the
+// caller learns that the outcome is unknown.
+func TestWriteIfAbsent_LostAnswerIsUnavailableNotAlreadyExists(t *testing.T) {
+	client, fake := newTestClient(t)
+	ctx := context.Background()
+	// A first request, so that the create goes over a connection that is already in use:
+	// that is the case in which net/http resends some requests on its own.
+	if err := client.Write(ctx, "bucket", "warm-up", []byte("x")); err != nil {
+		t.Fatalf("Write failed: %v", err)
+	}
+	var puts atomic.Int32
+	fake.LoseAnswers(countPuts(&puts))
+
+	err := client.WriteIfAbsent(ctx, "bucket", "key", []byte("created"))
+
+	if errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("the create that stored the object was told that it already exists: %v", err)
+	}
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("WriteIfAbsent error = %v, want ErrUnavailable", err)
+	}
+	if puts.Load() != 1 {
+		t.Errorf("the create was sent %d times, want once", puts.Load())
+	}
+	if got := string(object(t, fake, "key")); got != "created" {
+		t.Errorf("object = %q, want the content of the create", got)
+	}
+}
+
+func TestWriteIfAbsent_IsNotRetriedOnServerErrors(t *testing.T) {
+	client, fake := newTestClient(t)
+	var puts atomic.Int32
+	interceptObject(fake, http.MethodPut, func(w http.ResponseWriter, _ *http.Request) {
+		puts.Add(1)
+		s3fake.WriteError(w, http.StatusServiceUnavailable, "SlowDown")
+	})
+
+	err := client.WriteIfAbsent(context.Background(), "bucket", "key", []byte("x"))
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("WriteIfAbsent error = %v, want ErrUnavailable", err)
+	}
+	if puts.Load() != 1 {
+		t.Errorf("the create was sent %d times, want once", puts.Load())
+	}
+}
+
+// Replacing an object twice gives the same result as once, so plain writes keep their retries.
+func TestWrite_IsRetriedAfterALostAnswer(t *testing.T) {
+	client, fake := newTestClient(t)
+	var puts atomic.Int32
+	count := countPuts(&puts)
+	fake.LoseAnswers(func(r *http.Request) bool { return count(r) && puts.Load() == 1 })
+
+	if err := client.Write(context.Background(), "bucket", "key", []byte("written")); err != nil {
+		t.Fatalf("Write failed although only the first answer was lost: %v", err)
+	}
+	if puts.Load() != 2 {
+		t.Errorf("the write was sent %d times, want 2", puts.Load())
 	}
 }

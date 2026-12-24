@@ -4,6 +4,7 @@ import (
 	"NimbusDb/blob"
 	"NimbusDb/configurations"
 	"NimbusDb/metrics"
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 )
 
 // testWait is how long a test waits for something that should happen at once.
@@ -391,6 +394,35 @@ func receive[T any](t testing.TB, ch <-chan T, what string) T {
 		t.Fatalf("timed out waiting for %s", what)
 		panic("unreachable")
 	}
+}
+
+// lockedBuffer is a bytes.Buffer that several goroutines may write to.
+type lockedBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
+}
+
+// captureLog collects the log until the test ends. Call it before anything that logs
+// is started, so that the logger is not replaced under running goroutines.
+func captureLog(t testing.TB) *lockedBuffer {
+	t.Helper()
+	logged := &lockedBuffer{}
+	previous := log.Logger
+	log.Logger = zerolog.New(logged)
+	t.Cleanup(func() { log.Logger = previous })
+	return logged
 }
 
 // eventually waits until the condition holds, checking it every millisecond.

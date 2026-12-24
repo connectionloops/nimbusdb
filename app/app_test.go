@@ -516,6 +516,27 @@ func (b *lockedBuffer) String() string {
 	return b.buffer.String()
 }
 
+// A clean shutdown ends the NATS connection on purpose. The log must not call that a
+// lost connection that is being restored.
+func TestShutdown_DoesNotLogAReconnect(t *testing.T) {
+	logged := &lockedBuffer{}
+	log.Logger = zerolog.New(logged)
+	t.Cleanup(quietLog)
+	env := startApp(t, &natsserver.Options{}, nil, Options{})
+
+	if err := env.app.Shutdown(); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+
+	output := logged.String()
+	if strings.Contains(output, "reconnecting") || strings.Contains(output, `"level":"warn"`) {
+		t.Errorf("the log of a clean shutdown talks about reconnecting or warns:\n%s", output)
+	}
+	if !strings.Contains(output, `"message":"Disconnected from NATS"`) {
+		t.Errorf("the log of a clean shutdown does not mention the end of the NATS connection:\n%s", output)
+	}
+}
+
 // The NATS URL can contain a password. It must not appear in the log, neither while
 // connecting nor when the connection is lost and restored.
 func TestApp_DoesNotLogTheNATSPassword(t *testing.T) {

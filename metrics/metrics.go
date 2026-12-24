@@ -51,7 +51,11 @@ const (
 	ResultAlreadyExists = "already_exists"
 	// ResultTooLarge labels an object that is too large to return.
 	ResultTooLarge = "too_large"
-	// ResultUnavailable labels storage that was unreachable or timed out.
+	// ResultAccessDenied labels a bucket or object the storage key may not use.
+	ResultAccessDenied = "access_denied"
+	// ResultInvalidName labels an object name that storage does not accept.
+	ResultInvalidName = "invalid_name"
+	// ResultUnavailable labels storage that was unreachable, too busy or timed out.
 	ResultUnavailable = "unavailable"
 	// ResultError labels every other storage failure.
 	ResultError = "error"
@@ -69,7 +73,7 @@ func sizeBuckets() []float64 {
 
 // BuildInfo describes the running binary. It becomes the labels of nimbusdb_build_info.
 type BuildInfo struct {
-	// Version is the release version, for example "1.4.0" or "dev".
+	// Version is the release version, for example "v1.4.0" or "dev".
 	Version string
 	// Commit is the git commit the binary was built from.
 	Commit string
@@ -184,13 +188,16 @@ func (m *Metrics) createCommonSeries() {
 	}
 	for _, operation := range []string{OperationWrite, OperationRead} {
 		m.payloadBytes.WithLabelValues(operation)
-		for _, status := range []int{200, 400, 404, 409, 413, 500, 503} {
+		for _, status := range []int{200, 400, 403, 404, 409, 413, 500, 503} {
 			m.requests.WithLabelValues(operation, statusLabel(status))
 		}
 	}
 	m.requests.WithLabelValues(OperationGetShardCount, statusLabel(200))
 
-	results := []string{ResultOK, ResultNotFound, ResultAlreadyExists, ResultTooLarge, ResultUnavailable, ResultError}
+	results := []string{
+		ResultOK, ResultNotFound, ResultAlreadyExists, ResultTooLarge,
+		ResultAccessDenied, ResultInvalidName, ResultUnavailable, ResultError,
+	}
 	for _, operation := range []string{StorageRead, StorageWrite, StorageWriteIfAbsent} {
 		for _, result := range results {
 			m.storageDuration.WithLabelValues(operation, result)
@@ -263,6 +270,8 @@ func statusLabel(status int) string {
 		return "200"
 	case 400:
 		return "400"
+	case 403:
+		return "403"
 	case 404:
 		return "404"
 	case 409:

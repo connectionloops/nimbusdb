@@ -36,6 +36,8 @@ type Server struct {
 	buckets map[string]*Bucket
 	// intercept, if set, sees every request first.
 	intercept func(w http.ResponseWriter, r *http.Request) bool
+	// loseAnswer, if set, selects requests that are carried out but never answered.
+	loseAnswer func(r *http.Request) bool
 }
 
 // New starts a fake S3 server without buckets. Call Close when done.
@@ -116,6 +118,17 @@ func (s *Server) Intercept(intercept func(w http.ResponseWriter, r *http.Request
 	s.intercept = intercept
 }
 
+// LoseAnswers makes the fake carry out the selected requests and then close the
+// connection without an answer, like a network that fails at the worst moment.
+//
+// params:
+//   - selected: Returns true for requests whose answer gets lost. Nil removes it.
+func (s *Server) LoseAnswers(selected func(r *http.Request) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loseAnswer = selected
+}
+
 // WriteError writes an S3 error response.
 //
 // params:
@@ -132,10 +145,18 @@ func WriteError(w http.ResponseWriter, status int, code string) {
 // "/bucket/" is a bucket operation and "/bucket/key" an object operation (path-style addressing).
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	intercept := s.intercept
+	intercept, loseAnswer := s.intercept, s.loseAnswer
 	s.mu.Unlock()
 	if intercept != nil && intercept(w, r) {
 		return
+	}
+	if loseAnswer != nil && loseAnswer(r) {
+		// The request is handled as usual, but its answer goes nowhere.
+		connection, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			defer func() { _ = connection.Close() }()
+		}
+		w = httptest.NewRecorder()
 	}
 
 	bucketName, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")

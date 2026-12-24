@@ -23,7 +23,7 @@ import (
 //
 // return:
 //   - []byte: The file contents
-//   - error: ErrNotFound, ErrTooLarge, ErrUnavailable or another error if the file could not be read
+//   - error: ErrNotFound, ErrTooLarge, ErrAccessDenied, ErrInvalidName, ErrUnavailable or another error
 func (c *Client) Read(ctx context.Context, bucketName, fileName string, maxSize int64) ([]byte, error) {
 	object, info, _, err := c.minioClient.GetObject(ctx, bucketName, fileName, minio.GetObjectOptions{})
 	if err != nil {
@@ -54,14 +54,16 @@ func (c *Client) Read(ctx context.Context, bucketName, fileName string, maxSize 
 //   - data: The data to write. Empty data creates an empty file.
 //
 // return:
-//   - error: ErrNotFound (no such bucket), ErrUnavailable or another error if the file could not be written
+//   - error: ErrNotFound (no such bucket), ErrAccessDenied, ErrInvalidName, ErrUnavailable or another error
 func (c *Client) Write(ctx context.Context, bucketName, fileName string, data []byte) error {
-	return c.putObject(ctx, bucketName, fileName, data, minio.PutObjectOptions{})
+	return putObject(ctx, c.minioClient, bucketName, fileName, data, minio.PutObjectOptions{})
 }
 
 // WriteIfAbsent writes a byte array to a file in MinIO unless the file exists.
 // The check is done by the object store (conditional PUT), so of several
 // concurrent writers, in this process or elsewhere, exactly one succeeds.
+// The request is sent once and never retried: ErrAlreadyExists then always means
+// that somebody else created the file, and a lost answer is ErrUnavailable.
 //
 // params:
 //   - ctx: Context for the operation
@@ -70,20 +72,21 @@ func (c *Client) Write(ctx context.Context, bucketName, fileName string, data []
 //   - data: The data to write. Empty data creates an empty file.
 //
 // return:
-//   - error: ErrAlreadyExists, ErrNotFound (no such bucket), ErrUnavailable or another error
+//   - error: ErrAlreadyExists, ErrNotFound (no such bucket), ErrAccessDenied, ErrInvalidName,
+//     ErrUnavailable or another error
 func (c *Client) WriteIfAbsent(ctx context.Context, bucketName, fileName string, data []byte) error {
 	opts := minio.PutObjectOptions{}
 	opts.SetMatchETagExcept("*") // sends "If-None-Match: *"
-	return c.putObject(ctx, bucketName, fileName, data, opts)
+	return putObject(ctx, c.createOnlyClient, bucketName, fileName, data, opts)
 }
 
 // putObject uploads data with a single PUT request.
 // Multipart upload is switched off because a conditional write is only atomic as one request.
-func (c *Client) putObject(ctx context.Context, bucketName, fileName string, data []byte, opts minio.PutObjectOptions) error {
+func putObject(ctx context.Context, client *minio.Core, bucketName, fileName string, data []byte, opts minio.PutObjectOptions) error {
 	opts.ContentType = "application/octet-stream"
 	opts.DisableMultipart = true
 
-	_, err := c.minioClient.Client.PutObject(ctx, bucketName, fileName, bytes.NewReader(data), int64(len(data)), opts)
+	_, err := client.Client.PutObject(ctx, bucketName, fileName, bytes.NewReader(data), int64(len(data)), opts)
 	if err != nil {
 		return fmt.Errorf("failed to put object %s: %w", fileName, mapError(err))
 	}

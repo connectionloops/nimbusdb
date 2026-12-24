@@ -17,6 +17,8 @@ const (
 	// maxRetries is how often the MinIO client tries a request that failed in a retryable way.
 	// The library default of 10 keeps a worker busy long after its request has timed out.
 	maxRetries = 3
+	// noRetries is the value of the MinIO client for "try once".
+	noRetries = 1
 	// startupCheckTimeout limits the connection test in NewClient.
 	startupCheckTimeout = 10 * time.Second
 	// lifecycleTimeout limits setting the lifecycle rules in CreateBucket.
@@ -29,6 +31,11 @@ type Client struct {
 	// minioClient is the low-level MinIO client. Core is used instead of minio.Client
 	// because its GetObject needs one round trip where minio.Client needs two.
 	minioClient *minio.Core
+	// createOnlyClient is a second MinIO client that never retries, used for create-only
+	// writes. If such a write is stored but its answer gets lost, a retry would find
+	// the object it has just created and report "already exists" for a create that
+	// succeeded. Without retries the lost answer is reported as what it is: unknown.
+	createOnlyClient *minio.Core
 	// config is the application configuration, read for the lifecycle settings.
 	config *configurations.Config
 }
@@ -54,12 +61,15 @@ func NewClient(ctx context.Context, cfg *configurations.Config) (*Client, error)
 		return nil, fmt.Errorf("secret access key is required")
 	}
 
-	minioClient, err := newMinioCore(cfg)
-	if err != nil {
+	// Both clients share one transport, and with it one connection pool.
+	transport, transportErr := newTransport(cfg)
+	minioClient, err := newMinioCore(cfg, transport, maxRetries)
+	createOnlyClient, createOnlyErr := newMinioCore(cfg, transport, noRetries)
+	if err := errors.Join(transportErr, err, createOnlyErr); err != nil {
 		return nil, fmt.Errorf("failed to create MinIO client: %w", err)
 	}
 
-	client := &Client{minioClient: minioClient, config: cfg}
+	client := &Client{minioClient: minioClient, createOnlyClient: createOnlyClient, config: cfg}
 	if err := client.checkConnection(ctx); err != nil {
 		return nil, fmt.Errorf("failed to connect to MinIO: %w", err)
 	}
@@ -67,15 +77,13 @@ func NewClient(ctx context.Context, cfg *configurations.Config) (*Client, error)
 }
 
 // newMinioCore creates the MinIO client. It does not contact the object store.
-func newMinioCore(cfg *configurations.Config) (*minio.Core, error) {
-	transport, transportErr := newTransport(cfg)
-	core, err := minio.NewCore(cfg.Blob.Endpoint, &minio.Options{
+func newMinioCore(cfg *configurations.Config, transport *http.Transport, retries int) (*minio.Core, error) {
+	return minio.NewCore(cfg.Blob.Endpoint, &minio.Options{
 		Creds:      credentials.NewStaticV4(cfg.Blob.AccessKeyID, cfg.Blob.SecretAccessKey, ""),
 		Secure:     cfg.Blob.UseSSL,
 		Transport:  transport,
-		MaxRetries: maxRetries,
+		MaxRetries: retries,
 	})
-	return core, errors.Join(transportErr, err)
 }
 
 // newTransport returns the HTTP transport of the MinIO library with a connection pool
@@ -99,9 +107,8 @@ func (c *Client) checkConnection(ctx context.Context) error {
 	defer cancel()
 
 	_, err := c.minioClient.ListBuckets(ctx)
-	var response minio.ErrorResponse
-	if errors.As(err, &response) && response.Code == minio.AccessDenied {
+	if err = mapError(err); errors.Is(err, ErrAccessDenied) {
 		return nil
 	}
-	return mapError(err)
+	return err
 }

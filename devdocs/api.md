@@ -148,13 +148,14 @@ A message without a reply subject is processed like any other, but the result go
 | Code | Meaning | Retry? |
 | --- | --- | --- |
 | 200 | Done | - |
-| 400 | A header is missing or invalid | No, fix the request |
+| 400 | A header is missing or invalid, or the object store does not accept the object name (for example a path segment of more than 255 bytes on MinIO) | No, fix the request |
+| 403 | The storage key of the server may not use this bucket or object | No |
 | 404 | The object or the bucket does not exist (for writes: the bucket) | No |
 | 409 | `overwrite` is `false` and the object exists | No, but see [below](#409-on-a-create-only-write) |
 | 413 | The object is too large for one reply | No |
-| 500 | Unexpected failure, or the object store refused the request, for example for a bucket the server has no access to | At most a few times |
+| 500 | Unexpected failure | At most a few times |
 | 501 | Collection operations are not implemented | No |
-| 503 | The server is busy, the request took too long, or the object store is unreachable | Yes, with growing, randomised pauses |
+| 503 | The server is busy, the request took too long, or the object store is unreachable or too busy itself | Yes, with growing, randomised pauses |
 
 Two outcomes come from NATS and have no `nimbusStatus`:
 
@@ -174,12 +175,12 @@ apart. For a write with `overwrite: true`, send the same write again until you g
 
 ### 409 on a create-only write
 
-A 409 can be caused by your own write:
+The first reply to a create-only write is never a false 409: NimbusDb sends such a write to the object store once and
+does not retry it. If the answer of the object store gets lost, you get a 503, and the outcome is unknown as for any
+other write.
 
-- You got a 503 or no reply, although the object was stored. Your retry then finds the object.
-- The connection between NimbusDb and the object store broke at the wrong moment. NimbusDb tries a storage request up to
-  three times within the request timeout, so the second try can find the object of the first. In this case even the first
-  reply you get is a 409.
+A 409 on your **retry** can still be caused by your own first attempt: you got a 503 or no reply, although the object
+was stored, and the retry finds it.
 
 If you have to know who created the object, put something unique into it (such as a request id), read it back after a 409
 and compare.

@@ -103,6 +103,22 @@ func TestChunkedUpload(t *testing.T) {
 	}
 }
 
+func TestLoseAnswers(t *testing.T) {
+	fake := New()
+	defer fake.Close()
+	fake.CreateBucket("b")
+	fake.LoseAnswers(func(r *http.Request) bool { return r.Method == http.MethodPut })
+
+	request, _ := http.NewRequest(http.MethodPut, "http://"+fake.Endpoint()+"/b/key", strings.NewReader("stored"))
+	if response, err := http.DefaultClient.Do(request); err == nil {
+		t.Errorf("PUT got the answer %d, want a broken connection", response.StatusCode)
+	}
+	expect(t, fake, 200, "stored", http.MethodGet, "/b/key", "")
+
+	fake.LoseAnswers(nil)
+	expect(t, fake, 200, "", http.MethodPut, "/b/key", "again")
+}
+
 func TestIntercept(t *testing.T) {
 	fake := New()
 	defer fake.Close()

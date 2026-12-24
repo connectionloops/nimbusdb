@@ -137,7 +137,8 @@ func TestRead_MissingObjectGives404(t *testing.T) {
 }
 
 // Storage errors carry host names, URLs and library texts. None of that may reach a
-// client; the reply has a fixed text per status.
+// client; the reply has a fixed text per status. The details go to the log, at a
+// level that keeps outcomes a client can cause at will from flooding it.
 func TestStorageErrors_MapToStatusWithoutInternalDetail(t *testing.T) {
 	internal := `Get "http://minio.internal:9000/bucket/key": dial tcp 10.0.0.7:9000: connect: connection refused (minio-go)`
 	tests := []struct {
@@ -145,15 +146,19 @@ func TestStorageErrors_MapToStatusWithoutInternalDetail(t *testing.T) {
 		err        error
 		wantStatus int
 		wantResult string
+		wantLevel  string
 	}{
-		{"not found", fmt.Errorf("%w: %s", blob.ErrNotFound, internal), ErrorCodeNotFound, "not_found"},
-		{"already exists", fmt.Errorf("%w: %s", blob.ErrAlreadyExists, internal), ErrorCodeConflict, "already_exists"},
-		{"too large", fmt.Errorf("%w: %s", blob.ErrTooLarge, internal), ErrorCodeTooLarge, "too_large"},
-		{"unavailable", fmt.Errorf("%w: %s", blob.ErrUnavailable, internal), ErrorCodeUnavailable, "unavailable"},
-		{"anything else", errors.New(internal), ErrorCodeInternalServerError, "error"},
+		{"not found", fmt.Errorf("%w: %s", blob.ErrNotFound, internal), ErrorCodeNotFound, "not_found", "debug"},
+		{"already exists", fmt.Errorf("%w: %s", blob.ErrAlreadyExists, internal), ErrorCodeConflict, "already_exists", "debug"},
+		{"too large", fmt.Errorf("%w: %s", blob.ErrTooLarge, internal), ErrorCodeTooLarge, "too_large", "debug"},
+		{"invalid name", fmt.Errorf("%w: %s", blob.ErrInvalidName, internal), ErrorCodeBadRequest, "invalid_name", "debug"},
+		{"access denied", fmt.Errorf("%w: %s", blob.ErrAccessDenied, internal), ErrorCodeForbidden, "access_denied", "warn"},
+		{"unavailable", fmt.Errorf("%w: %s", blob.ErrUnavailable, internal), ErrorCodeUnavailable, "unavailable", "error"},
+		{"anything else", errors.New(internal), ErrorCodeInternalServerError, "error", "error"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			logged := captureLog(t)
 			h := startHarness(t, nil)
 			h.store.setHook(func(context.Context, string, string, string) error { return tt.err })
 
@@ -176,6 +181,21 @@ func TestStorageErrors_MapToStatusWithoutInternalDetail(t *testing.T) {
 			}
 			assertMetric(t, h.metrics, fmt.Sprintf(`nimbusdb_requests_total{operation="read",status="%d"} 1`, tt.wantStatus))
 			assertMetric(t, h.metrics, fmt.Sprintf(`nimbusdb_requests_total{operation="write",status="%d"} 2`, tt.wantStatus))
+
+			// Three failures were logged, all at the expected level and with the storage error.
+			failures := 0
+			for _, line := range strings.Split(logged.String(), "\n") {
+				if !strings.Contains(line, "blob storage") {
+					continue
+				}
+				failures++
+				if !strings.Contains(line, `"level":"`+tt.wantLevel+`"`) || !strings.Contains(line, "minio.internal:9000") {
+					t.Errorf("log line %s, want level %s and the storage error", line, tt.wantLevel)
+				}
+			}
+			if failures != 3 {
+				t.Errorf("%d storage failures were logged, want 3", failures)
+			}
 		})
 	}
 }

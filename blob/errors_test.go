@@ -31,10 +31,28 @@ func TestMapError(t *testing.T) {
 		{"cancelled", fmt.Errorf("wrapped: %w", context.Canceled), ErrUnavailable},
 		{"network", &net.OpError{Op: "dial", Err: errors.New("connection refused")}, ErrUnavailable},
 		{"cut-off body", io.ErrUnexpectedEOF, ErrUnavailable},
-		{"access denied", s3Error("AccessDenied", http.StatusForbidden), nil},
+		{"access denied", s3Error("AccessDenied", http.StatusForbidden), ErrAccessDenied},
+		{"segment too long on MinIO", s3Error("XMinioInvalidObjectName", http.StatusBadRequest), ErrInvalidName},
+		{"bad name component on MinIO", s3Error("XMinioInvalidResourceName", http.StatusBadRequest), ErrInvalidName},
+		{"key too long on S3", s3Error("KeyTooLongError", http.StatusBadRequest), ErrInvalidName},
+		{"request timeout with status 400", s3Error("RequestTimeout", http.StatusBadRequest), ErrUnavailable},
+		{"slow down with status 400", s3Error("SlowDown", http.StatusBadRequest), ErrUnavailable},
+		{"slow down read", s3Error("SlowDownRead", http.StatusServiceUnavailable), ErrUnavailable},
+		{"slow down write", s3Error("SlowDownWrite", http.StatusServiceUnavailable), ErrUnavailable},
+		{"service unavailable code", s3Error("ServiceUnavailable", 0), ErrUnavailable},
+		{"throttling", s3Error("Throttling", http.StatusBadRequest), ErrUnavailable},
+		{"throttling exception", s3Error("ThrottlingException", http.StatusBadRequest), ErrUnavailable},
+		{"request throttled", s3Error("RequestThrottled", http.StatusBadRequest), ErrUnavailable},
+		{"request limit exceeded", s3Error("RequestLimitExceeded", http.StatusBadRequest), ErrUnavailable},
+		{"too many requests code", s3Error("TooManyRequests", http.StatusBadRequest), ErrUnavailable},
+		{"status 408 without a known code", s3Error("", http.StatusRequestTimeout), ErrUnavailable},
+		{"status 429 without a known code", s3Error("", http.StatusTooManyRequests), ErrUnavailable},
+		{"status 502 without a known code", s3Error("", http.StatusBadGateway), ErrUnavailable},
+		{"wrong signature", s3Error("SignatureDoesNotMatch", http.StatusForbidden), nil},
+		{"other bad request", s3Error("InvalidArgument", http.StatusBadRequest), nil},
 		{"something else", errors.New("something else"), nil},
 	}
-	typed := []error{ErrNotFound, ErrAlreadyExists, ErrTooLarge, ErrUnavailable}
+	typed := []error{ErrNotFound, ErrAlreadyExists, ErrTooLarge, ErrAccessDenied, ErrInvalidName, ErrUnavailable}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -128,7 +128,7 @@ func TestFailure(t *testing.T) {
 func TestNewStatusHeaders_CoversEveryStatus(t *testing.T) {
 	headers := newStatusHeaders()
 	for status, want := range map[int]string{
-		SuccessCode: "200", ErrorCodeBadRequest: "400", ErrorCodeNotFound: "404", ErrorCodeConflict: "409",
+		SuccessCode: "200", ErrorCodeBadRequest: "400", ErrorCodeForbidden: "403", ErrorCodeNotFound: "404", ErrorCodeConflict: "409",
 		ErrorCodeTooLarge: "413", ErrorCodeInternalServerError: "500", ErrorCodeNotImplemented: "501", ErrorCodeUnavailable: "503",
 	} {
 		if got := headers[status].Get(StatusHeader); got != want {
