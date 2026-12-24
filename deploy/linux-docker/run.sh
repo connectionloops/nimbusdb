@@ -23,9 +23,10 @@ start() {
     podman network exists "$name" || podman network create --label "$label" "$name"
     podman volume exists "$name" || podman volume create --label "$label" "$name"
     memory=${LINUX_DOCKER_MEMORY:-5g}
+    # All containers inside share one process limit, and podman's default of 2048 is too low for the e2e suite.
     # Naming the host turns off the unprotected TCP port that the image opens by default.
     podman create --name "$name" --label "$label" --privileged --network "$name" --volume "$name:/var/lib/docker" \
-      --memory "$memory" --memory-swap "$memory" "$image" dockerd --host=unix:///var/run/docker.sock
+      --memory "$memory" --memory-swap "$memory" --pids-limit 16384 "$image" dockerd --host=unix:///var/run/docker.sock
   fi
   podman start "$name" >/dev/null
   tries=60
