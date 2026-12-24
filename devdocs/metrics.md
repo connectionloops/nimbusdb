@@ -32,9 +32,11 @@ open http://localhost:19090               # Prometheus (Linux: xdg-open)
 | `nimbusdb_dropped_messages_total` | counter | | Requests that the NATS client dropped because a subscription was too slow. They get no reply. Should stay 0. |
 | `nimbusdb_nats_connected` | gauge | | 1 while connected to NATS, otherwise 0 |
 | `nimbusdb_nats_reconnects_total` | counter | | Successful reconnects to NATS |
-| `nimbusdb_build_info` | gauge | `version`, `commit`, `goversion` | Always 1. The labels describe the running binary. |
+| `nimbusdb_build_info` | gauge | `version`, `commit`, `goversion` | Always 1. The labels describe the running binary. `goversion` is specific to this implementation. |
 
-The standard Go (`go_*`) and process (`process_*`) metrics are included.
+The standard Go (`go_*`) and process (`process_*`) metrics are included. The `go_*` metrics are specific to this
+implementation, which is written in Go: another implementation does not have them, so do not build dashboards or alerts
+that must work for every implementation on them.
 
 ### Labels
 

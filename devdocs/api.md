@@ -134,6 +134,9 @@ directly, or after `max_payload` was lowered.
 Every reply has exactly one header `nimbusStatus` with one of the [status codes](#status-codes). **Decide by this header,
 never by the body**: a stored object can look exactly like an error.
 
+On the wire the header block of a reply is exactly these 31 bytes, with the status code of the reply in place of `200`:
+`NATS/1.0\r\nnimbusStatus: 200\r\n\r\n`. The read limit under [Sizes](#sizes) depends on this length.
+
 | Reply | Body |
 | --- | --- |
 | Successful read | exactly the stored bytes |
@@ -142,6 +145,9 @@ never by the body**: a stored object can look exactly like an error.
 | Any failure | `{"error":"<text>","status":<code>}`, with the same code as in the header |
 
 The error text is for humans. It can change at any time, so do not parse it.
+
+An error text never contains an error of the storage or NATS library, and never a hostname, address or URL of the
+infrastructure. Those details only go to the log of the server. The texts are fixed and do not repeat header values.
 
 A message without a reply subject is processed like any other, but the result goes nowhere. Do not write that way.
 
@@ -291,4 +297,6 @@ nimbusStatus: 501
 
 How this server processes requests is described in the [architecture](/devdocs/README.md). Apart from the rules above, a
 second implementation also has to match the [configuration](/devdocs/config.md), the HTTP endpoints and the
-[metrics](/devdocs/metrics.md). See [Testing](/devdocs/testing.md#test-another-implementation) for how to check it.
+[metrics](/devdocs/metrics.md). The process exits with code 1 on every failure: invalid arguments or configuration, a
+failed start, a NATS connection that is closed for good, and a shutdown that did not finish in time. It exits with code 0
+after a clean shutdown and after `--help` and `--version`. See [Testing](/devdocs/testing.md#test-another-implementation) for how to check it.
