@@ -1,4 +1,5 @@
-# A Docker engine on Linux with everything the Makefile needs, used by run.sh to repeat on a Mac what CI does.
+# A Docker engine on Linux, used by run.sh to repeat on a Mac what CI does with containers. It has what the targets image,
+# up, down and e2e* need. It lacks the tools for `make lint` and `make cover`, which need no Docker.
 #
 # Docker and Compose have the versions of GitHub's ubuntu-24.04 machines, so update them when GitHub does:
 # https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md

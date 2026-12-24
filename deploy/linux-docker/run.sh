@@ -6,6 +6,7 @@
 #   deploy/linux-docker/run.sh down         delete the container with everything in it
 #
 # The first run creates the container; later runs reuse it with its caches and whatever is still running in it.
+# After a change of the Dockerfile the next run replaces the container and keeps the Docker images inside.
 #
 # environment:
 #   LINUX_DOCKER_MEMORY   memory limit for everything inside (default 5g)
@@ -16,10 +17,18 @@ image=localhost/$name:dev
 label=in.cloops.nimbusdb=linux-docker
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
-# start creates the container if there is none, starts it, and waits for the Docker engine.
+# start creates the container if there is none of the current image, starts it, and waits for the Docker engine.
 start() {
+  # Takes a second when nothing has changed.
+  wanted=$(podman build --quiet --label "$label" --tag "$image" "$root/deploy/linux-docker")
+  if podman container exists "$name"; then
+    current=$(podman container inspect --format '{{.Image}}' "$name")
+    if [ "$current" != "$wanted" ]; then
+      podman rm --force --time 20 "$name"
+      podman image rm "$current"
+    fi
+  fi
   if ! podman container exists "$name"; then
-    podman build --quiet --label "$label" --tag "$image" "$root/deploy/linux-docker"
     podman network exists "$name" || podman network create --label "$label" "$name"
     podman volume exists "$name" || podman volume create --label "$label" "$name"
     memory=${LINUX_DOCKER_MEMORY:-5g}
