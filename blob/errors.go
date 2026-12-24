@@ -33,7 +33,9 @@ var (
 // typedError returns the typed error for an answer of the object store, or nil if
 // the answer is none of the failures callers tell apart.
 // "Try again later" has many spellings in S3: every 5xx status, 408 and 429, and
-// codes such as RequestTimeout, which comes with status 400.
+// codes such as RequestTimeout, which comes with status 400. ConditionalRequestConflict
+// is one of them too: AWS answers 409 with it when conditional writes to one object
+// overlap, and says that the request should be sent again.
 func typedError(response minio.ErrorResponse) error {
 	switch response.Code {
 	case minio.NoSuchKey, minio.NoSuchBucket:
@@ -45,7 +47,8 @@ func typedError(response minio.ErrorResponse) error {
 	case minio.XMinioInvalidObjectName, "XMinioInvalidResourceName", "KeyTooLongError":
 		return ErrInvalidName
 	case "RequestTimeout", "SlowDown", "SlowDownRead", "SlowDownWrite", "ServiceUnavailable",
-		"Throttling", "ThrottlingException", "RequestThrottled", "RequestLimitExceeded", "TooManyRequests":
+		"Throttling", "ThrottlingException", "RequestThrottled", "RequestLimitExceeded", "TooManyRequests",
+		"ConditionalRequestConflict":
 		return ErrUnavailable
 	}
 	switch {

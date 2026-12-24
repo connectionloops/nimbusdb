@@ -45,6 +45,7 @@ func TestMapError(t *testing.T) {
 		{"request throttled", s3Error("RequestThrottled", http.StatusBadRequest), ErrUnavailable},
 		{"request limit exceeded", s3Error("RequestLimitExceeded", http.StatusBadRequest), ErrUnavailable},
 		{"too many requests code", s3Error("TooManyRequests", http.StatusBadRequest), ErrUnavailable},
+		{"overlapping conditional writes on S3", s3Error("ConditionalRequestConflict", http.StatusConflict), ErrUnavailable},
 		{"status 408 without a known code", s3Error("", http.StatusRequestTimeout), ErrUnavailable},
 		{"status 429 without a known code", s3Error("", http.StatusTooManyRequests), ErrUnavailable},
 		{"status 502 without a known code", s3Error("", http.StatusBadGateway), ErrUnavailable},
