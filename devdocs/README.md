@@ -73,7 +73,9 @@ NimbusDb does not wait for NATS or the object store to appear. Whatever runs it 
 
 ## Shutdown
 
-SIGINT and SIGTERM start a graceful shutdown. The order matters:
+SIGINT and SIGTERM start a graceful shutdown. A second SIGINT or SIGTERM during the shutdown ends the process at once,
+the way the operating system does it by default: nothing more is answered or flushed, and the exit status is that of
+the signal. The order of a graceful shutdown matters:
 
 1. `/ready` turns to 503.
 2. Drain all subscriptions: NATS sends nothing new, and the callbacks finish what was delivered.
