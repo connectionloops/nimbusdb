@@ -8,7 +8,7 @@ set -eu
 
 url="http://127.0.0.1:${NIMBUS_HEALTH_PORT:-18080}/ready"
 tries=30
-until answer=$(curl --silent --show-error --fail --max-time 2 "$url" 2>&1); do
+until answer=$(curl --noproxy '*' --silent --show-error --fail --max-time 2 "$url" 2>&1); do
   tries=$((tries - 1))
   if [ "$tries" -eq 0 ]; then
     echo "NimbusDb is not ready: $url did not answer 200 within 30 tries. Last answer: $answer" >&2
