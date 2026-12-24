@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // failListBuckets makes the fake answer ListBuckets with the given S3 error.
@@ -21,7 +22,9 @@ func failListBuckets(fake *s3fake.Server, status int, code string) {
 	})
 }
 
-func TestNewClient_RequiresEndpointAndCredentials(t *testing.T) {
+// Whether endpoint and credentials are set is checked in package configurations. What
+// the MinIO library refuses on top of that must still fail the start.
+func TestNewClient_FailsOnAnEndpointTheLibraryRefuses(t *testing.T) {
 	fake := s3fake.New()
 	defer fake.Close()
 
@@ -30,9 +33,7 @@ func TestNewClient_RequiresEndpointAndCredentials(t *testing.T) {
 		change  func(cfg *configurations.Config)
 		wantErr string
 	}{
-		{"no endpoint", func(cfg *configurations.Config) { cfg.Blob.Endpoint = "" }, "endpoint is required"},
-		{"no access key", func(cfg *configurations.Config) { cfg.Blob.AccessKeyID = "" }, "access key ID is required"},
-		{"no secret key", func(cfg *configurations.Config) { cfg.Blob.SecretAccessKey = "" }, "secret access key is required"},
+		{"no endpoint", func(cfg *configurations.Config) { cfg.Blob.Endpoint = "" }, "failed to create MinIO client"},
 		{"endpoint with path", func(cfg *configurations.Config) { cfg.Blob.Endpoint = "localhost:1/path" }, "failed to create MinIO client"},
 	}
 	for _, tt := range tests {
@@ -92,6 +93,37 @@ func TestNewClient_FailsWhenUnreachable(t *testing.T) {
 	_, err := NewClient(context.Background(), cfg)
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("NewClient error = %v, want ErrUnavailable", err)
+	}
+}
+
+// An object store that takes the connection and never answers must not hold up the
+// start for longer than the limit of the check.
+func TestCheckConnection_GivesUpAtItsLimit(t *testing.T) {
+	client, fake := newTestClient(t)
+	fake.Intercept(func(_ http.ResponseWriter, r *http.Request) bool {
+		<-r.Context().Done()
+		return true
+	})
+
+	// The test itself gives up after 10 seconds, so that it cannot hang
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	started := time.Now()
+	err := client.checkConnection(ctx, 50*time.Millisecond)
+
+	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("checkConnection error = %v, want ErrUnavailable for a passed deadline", err)
+	}
+	if took := time.Since(started); took > 5*time.Second {
+		t.Errorf("checkConnection took %v with a limit of 50ms", took)
+	}
+}
+
+// The limit of the check at startup is part of the behaviour: long enough for a slow
+// object store, and short enough to fail a start that an orchestrator is waiting for.
+func TestStartupCheckTimeoutIsTenSeconds(t *testing.T) {
+	if startupCheckTimeout != 10*time.Second {
+		t.Errorf("startupCheckTimeout = %v, want 10s", startupCheckTimeout)
 	}
 }
 

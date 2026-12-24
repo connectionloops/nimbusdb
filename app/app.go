@@ -100,13 +100,13 @@ func (a *App) connectNATS(extra []nats.Option) error {
 		nats.Name(connectionName),
 		nats.MaxReconnects(-1),
 		nats.IgnoreAuthErrorAbort(),
-		nats.DrainTimeout(a.cfg.ShutdownTimeout),
 		nats.DisconnectErrHandler(a.onDisconnect),
 		nats.ReconnectHandler(a.onReconnect),
 		nats.ClosedHandler(a.onClosed),
 		nats.ErrorHandler(a.onError),
 	}
-	// Without this check an empty value would be sent as credentials and be refused.
+	// nats.go 1.56 connects without credentials when it is given empty ones, but it
+	// does not document that. So empty credentials are not passed on at all.
 	if a.cfg.NATS.Creds != "" {
 		options = append(options, nats.UserCredentialBytes([]byte(a.cfg.NATS.Creds)))
 	}

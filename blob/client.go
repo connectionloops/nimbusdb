@@ -42,6 +42,8 @@ type Client struct {
 
 // NewClient creates a new MinIO client with the provided configuration and checks
 // that the object store is reachable and accepts the credentials.
+// It expects a configuration from configurations.Load, which has made sure that
+// endpoint and credentials are set.
 //
 // params:
 //   - ctx: Context for the connection check
@@ -51,16 +53,6 @@ type Client struct {
 //   - *Client: A new blob client instance
 //   - error: An error if the client could not be initialized or the check failed
 func NewClient(ctx context.Context, cfg *configurations.Config) (*Client, error) {
-	if cfg.Blob.Endpoint == "" {
-		return nil, fmt.Errorf("endpoint is required")
-	}
-	if cfg.Blob.AccessKeyID == "" {
-		return nil, fmt.Errorf("access key ID is required")
-	}
-	if cfg.Blob.SecretAccessKey == "" {
-		return nil, fmt.Errorf("secret access key is required")
-	}
-
 	// Both clients share one transport, and with it one connection pool.
 	transport, transportErr := newTransport(cfg)
 	minioClient, err := newMinioCore(cfg, transport, maxRetries)
@@ -70,7 +62,7 @@ func NewClient(ctx context.Context, cfg *configurations.Config) (*Client, error)
 	}
 
 	client := &Client{minioClient: minioClient, createOnlyClient: createOnlyClient, config: cfg}
-	if err := client.checkConnection(ctx); err != nil {
+	if err := client.checkConnection(ctx, startupCheckTimeout); err != nil {
 		return nil, fmt.Errorf("failed to connect to MinIO: %w", err)
 	}
 	return client, nil
@@ -104,8 +96,16 @@ func newTransport(cfg *configurations.Config) (*http.Transport, error) {
 // AccessDenied counts as success: a least-privilege key may read and write objects
 // without being allowed to list buckets, and the answer still proves that the
 // endpoint is reachable and the key is valid.
-func (c *Client) checkConnection(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, startupCheckTimeout)
+//
+// params:
+//   - ctx: Context of the caller
+//   - limit: How long to wait for the answer. An object store that accepts the
+//     connection and never answers must not hold up the start forever.
+//
+// return:
+//   - error: ErrUnavailable if there was no answer in time, or what the object store reported
+func (c *Client) checkConnection(ctx context.Context, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
 	_, err := c.minioClient.ListBuckets(ctx)
