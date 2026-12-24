@@ -1,0 +1,170 @@
+package functional
+
+import (
+	"strings"
+	"testing"
+
+	"nimbusdb-e2e/harness"
+)
+
+// longName returns a valid object name of exactly this many bytes, in path segments that every storage accepts.
+func longName(size int) string {
+	return strings.Repeat("segment/", size/8+1)[:size-1] + "x"
+}
+
+// TestValidFileNames proves that unusual but valid names are stored under exactly that key.
+func TestValidFileNames(t *testing.T) {
+	t.Parallel()
+	db := harness.OpenShared(t)
+	bucket := db.NewBucket()
+
+	for title, name := range map[string]string{
+		"one letter":             "a",
+		"deep path":              "a/b/c/d/e/f/g.txt",
+		"dots inside":            "a..b/...c/.hidden/d.",
+		"spaces inside":          "my file (final).txt",
+		"URL syntax":             "a?b=c&d#e%20f+g;h=i",
+		"looks encoded":          "a%2Fb%00c",
+		"quotes and XML":         `<a href="x">'&amp;'</a>`,
+		"shell syntax":           "$(rm -rf *)|`ls`~!@^{}[]",
+		"NATS wildcards":         "a.*.>",
+		"accents, composed":      "caf\u00e9",
+		"accents, decomposed":    "cafe\u0301",
+		"Chinese":                "数据/文件.txt",
+		"Arabic":                 "ملف/بيانات",
+		"emoji sequence":         "👩‍👩‍👧‍👦/🏳️‍🌈",
+		"255 byte segment":       strings.Repeat("s", 255),
+		"1024 bytes":             longName(1024),
+		"1024 bytes and a slash": "/" + longName(1024),
+	} {
+		t.Run(title, func(t *testing.T) {
+			db := db.For(t)
+			body := []byte(title)
+			db.Write(bucket, name, body).Succeeds()
+			db.Read(bucket, name).Returns(body)
+			db.Storage.Holds(bucket, strings.TrimPrefix(name, "/"), body)
+		})
+	}
+}
+
+// TestUnicodeFormsStayDistinct proves that names are compared as bytes and never normalised.
+func TestUnicodeFormsStayDistinct(t *testing.T) {
+	t.Parallel()
+	db := harness.OpenShared(t)
+	bucket := db.NewBucket()
+	db.Write(bucket, "\u00e9", []byte("composed")).Succeeds()
+	db.Read(bucket, "e\u0301").FailsWith(harness.NotFound)
+	db.Write(bucket, "e\u0301", []byte("decomposed")).Succeeds()
+	db.Read(bucket, "\u00e9").Returns([]byte("composed"))
+}
+
+// TestOneLeadingSlashIsIgnored proves that /a and a are the same object for every operation.
+func TestOneLeadingSlashIsIgnored(t *testing.T) {
+	t.Parallel()
+	db := harness.OpenShared(t)
+	bucket := db.NewBucket()
+
+	db.Write(bucket, "/a/b", []byte("with slash")).Succeeds()
+	db.Read(bucket, "a/b").Returns([]byte("with slash"))
+	db.Write(bucket, "a/b", []byte("without slash")).Succeeds()
+	db.Read(bucket, "/a/b").Returns([]byte("without slash"))
+	db.Write(bucket, "/a/b", []byte("again"), harness.CreateOnly()).FailsWith(harness.Conflict)
+	db.Storage.Holds(bucket, "a/b", []byte("without slash"))
+}
+
+// TestInvalidFileNames proves that every forbidden name is refused for reads and writes.
+func TestInvalidFileNames(t *testing.T) {
+	t.Parallel()
+	db := harness.OpenShared(t)
+	bucket := db.NewBucket()
+
+	for title, name := range map[string]string{
+		"only a slash":               "/",
+		"two leading slashes":        "//a",
+		"trailing slash":             "a/",
+		"slash on both sides":        "/a/",
+		"empty segment":              "a//b",
+		"dot":                        ".",
+		"dot dot":                    "..",
+		"slash dot dot":              "/..",
+		"traversal at the start":     "../secret",
+		"traversal in the middle":    "a/../../secret",
+		"traversal at the end":       "a/..",
+		"dot segment":                "a/./b",
+		"backslash":                  `a\b`,
+		"backslash traversal":        `..\secret`,
+		"NUL":                        "a\x00b",
+		"tab":                        "a\tb",
+		"escape":                     "a\x1bb",
+		"DEL":                        "a\x7fb",
+		"C1 control":                 "a\u0085b",
+		"invalid UTF-8":              "a\xff\xfeb",
+		"truncated UTF-8":            "a\xe2\x82",
+		"overlong UTF-8 slash":       "a\xc0\xafb",
+		"UTF-8 surrogate":            "a\xed\xa0\x80b",
+		"1025 bytes":                 longName(1025),
+		"1025 bytes and a slash":     "/" + longName(1025),
+		"few characters, many bytes": strings.Repeat("数据据/", 103),
+	} {
+		t.Run(title, func(t *testing.T) {
+			db := db.For(t)
+			db.Write(bucket, name, []byte("x")).FailsWith(harness.BadRequest)
+			db.Write(bucket, name, []byte("x"), harness.CreateOnly()).FailsWith(harness.BadRequest)
+			db.Read(bucket, name).FailsWith(harness.BadRequest)
+		})
+	}
+}
+
+// TestInvalidBucketNames proves that the strict S3 rules apply before the storage is asked.
+func TestInvalidBucketNames(t *testing.T) {
+	t.Parallel()
+	db := harness.OpenShared(t)
+	for title, bucket := range map[string]string{
+		"two characters":   "ab",
+		"64 characters":    strings.Repeat("a", 64),
+		"upper case":       "Nimbus-data",
+		"underscore":       "nimbus_data",
+		"IP address":       "192.168.1.1",
+		"two dots":         "nimbus..data",
+		"dot and hyphen":   "nimbus.-data",
+		"hyphen and dot":   "nimbus-.data",
+		"starts with dash": "-nimbus",
+		"ends with dash":   "nimbus-",
+		"starts with dot":  ".nimbus",
+		"ends with dot":    "nimbus.",
+		"slash":            "nimbus/data",
+		"traversal":        "../nimbus",
+		"space inside":     "nimbus data",
+		"Unicode":          "nimbüs",
+		"control":          "nimbus\x01data",
+		"storage internal": ".minio.sys",
+	} {
+		t.Run(title, func(t *testing.T) {
+			db := db.For(t)
+			db.Write(bucket, "f", []byte("x")).FailsWith(harness.BadRequest)
+			db.Read(bucket, "f").FailsWith(harness.BadRequest)
+		})
+	}
+}
+
+// TestValidBucketNames proves that names at the limits pass validation. The buckets do not exist, so 404 is the proof.
+func TestValidBucketNames(t *testing.T) {
+	t.Parallel()
+	db := harness.OpenShared(t)
+	for _, bucket := range []string{"nimbus-1.2.3", "nimbus-" + strings.Repeat("a", 56)} {
+		db.Read(bucket, "f").FailsWith(harness.NotFound)
+	}
+}
+
+// TestNamesTheStorageRejects covers names that pass the documented rules but that the storage itself refuses, such as a
+// path segment over 255 bytes. No retry can help, so the answer is 400 like for any other invalid name.
+func TestNamesTheStorageRejects(t *testing.T) {
+	t.Parallel()
+	db := harness.OpenShared(t)
+	bucket := db.NewBucket()
+	for _, name := range []string{strings.Repeat("s", 256), "folder/" + strings.Repeat("s", 256) + "/file"} {
+		db.Write(bucket, name, []byte("x")).FailsWith(harness.BadRequest)
+		db.Write(bucket, name, []byte("x"), harness.CreateOnly()).FailsWith(harness.BadRequest)
+		db.Read(bucket, name).FailsWith(harness.BadRequest)
+	}
+}
