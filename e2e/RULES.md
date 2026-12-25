@@ -9,7 +9,7 @@ Tests without a prefix are in `functional`. C = `consistency`, R = `resilience`,
 A test must judge from the outside: by the reply, by what is in the storage, by what arrives at the storage (`Gate`), by
 the exit code. The server's own metrics count only where the metric itself is the promise, or to know when to go on.
 
-## [API](/devdocs/api.md)
+## [API](../devdocs/api.md)
 
 ### Subjects and shards
 
@@ -128,7 +128,7 @@ the exit code. The server's own metrics count only where the metric itself is th
 | A read never returns half a write | C `TestReadsNeverSeeHalfAWrite` |
 | What is *not* guaranteed: order across instances, of refused requests, after a timeout | allowed by the ledger (`load.Ledger`), so no test demands it |
 
-## [Configuration](/devdocs/config.md)
+## [Configuration](../devdocs/config.md)
 
 ### Sources
 
@@ -186,7 +186,7 @@ the exit code. The server's own metrics count only where the metric itself is th
 | `s3:GetObject` and `s3:PutObject` are enough, no right to list is needed | `TestLeastStoragePermissions`, and the key of the shared stack |
 | Without `s3:ListBucket` AWS answers 403 for a missing object | not testable here: MinIO answers 404 |
 
-## [Metrics](/devdocs/metrics.md)
+## [Metrics](../devdocs/metrics.md)
 
 | Rule | Test |
 | --- | --- |
@@ -204,7 +204,7 @@ the exit code. The server's own metrics count only where the metric itself is th
 | `nimbusdb_build_info` is 1 and has `version` and `commit` | `TestMetricsBeforeTheFirstRequest`, `TestCommandLine` |
 | `process_resident_memory_bytes`, `process_cpu_seconds_total` | `TestMetricsBeforeTheFirstRequest` |
 
-## [Behaviour](/devdocs/README.md)
+## [Behaviour](../devdocs/README.md)
 
 ### Requests
 
