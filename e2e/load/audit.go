@@ -1,7 +1,7 @@
 // Package load sends large numbers of requests and accounts for every one of them.
 //
 // Audit is for correctness under load: it finds replies that are lost, duplicated or belong to another request.
-// Ledger finds acknowledged writes that are lost, repeated, reordered or damaged.
+// Ledger finds acknowledged writes of points that are lost, repeated, reordered or damaged. LineLedger does so for lines.
 // Closed and Open are for measurements: closed-loop and open-loop load with latency percentiles.
 package load
 
@@ -51,7 +51,22 @@ type pendingRequest struct {
 	sentAt time.Time
 	// check verifies the content of the reply.
 	check Check
+	// page follows the messages of a line read. It is nil for requests with a single reply.
+	page *page
 }
+
+// page is the answer to a line read that is still arriving.
+type page struct {
+	// rules check each message.
+	rules *harness.PageRules
+	// check verifies each object. It may be nil.
+	check ObjectCheck
+	// problem is the first thing that was wrong.
+	problem error
+}
+
+// ObjectCheck inspects one object of a line read and returns an error when it cannot be at this position.
+type ObjectCheck func(position int, body []byte) error
 
 // Result is the account of all requests of an audit.
 type Result struct {
@@ -115,6 +130,24 @@ const submitLimit = time.Minute
 // return:
 //   - error: Why the request could not be sent.
 func (a *Audit) Submit(msg *nats.Msg, check Check) error {
+	return a.submit(msg, pendingRequest{check: check})
+}
+
+// SubmitLineRead sends a line read and returns without waiting for its page. The request is answered when the last message
+// of the page is here.
+//
+// params:
+//   - msg: The request. Its reply subject is set by the audit.
+//   - check: Verifies each object. It may be nil.
+//
+// return:
+//   - error: Why the request could not be sent.
+func (a *Audit) SubmitLineRead(msg *nats.Msg, check ObjectCheck) error {
+	return a.submit(msg, pendingRequest{page: &page{rules: harness.NewPageRules(msg), check: check}})
+}
+
+// submit sends a request once there is room for it.
+func (a *Audit) submit(msg *nats.Msg, request pendingRequest) error {
 	if err := a.waitForRoom(); err != nil {
 		return err
 	}
@@ -122,7 +155,8 @@ func (a *Audit) Submit(msg *nats.Msg, check Check) error {
 	id := a.nextID
 	a.nextID++
 	a.result.Sent++
-	a.pending[id] = pendingRequest{sentAt: time.Now(), check: check}
+	request.sentAt = time.Now()
+	a.pending[id] = request
 	a.mu.Unlock()
 
 	msg.Reply = a.inbox + "." + strconv.Itoa(id)
@@ -178,15 +212,16 @@ func (a *Audit) receive(msg *nats.Msg) {
 		a.book(func(r *Result) { r.Duplicates++ })
 		return
 	}
-	defer func() { <-a.room }()
 	if len(msg.Data) == 0 && msg.Header.Get("Status") == "503" {
 		a.book(func(r *Result) { r.NoResponder++; delete(a.pending, id) })
+		<-a.room
 		return
 	}
-	status, problem := harness.ParseReply(msg)
-	if problem == nil && request.check != nil {
-		problem = request.check(status, msg.Data)
+	status, problem, complete := request.judge(msg)
+	if !complete {
+		return
 	}
+	defer func() { <-a.room }()
 	a.book(func(r *Result) {
 		delete(a.pending, id)
 		r.ByStatus[status]++
@@ -199,6 +234,25 @@ func (a *Audit) receive(msg *nats.Msg) {
 			r.Examples = append(r.Examples, problem.Error())
 		}
 	})
+}
+
+// judge checks one message and reports whether the request is answered with it.
+func (r pendingRequest) judge(msg *nats.Msg) (status int, problem error, complete bool) {
+	if r.page == nil {
+		status, problem = harness.ParseReply(msg)
+		if problem == nil && r.check != nil {
+			problem = r.check(status, msg.Data)
+		}
+		return status, problem, true
+	}
+	message, last, err := r.page.rules.Check(msg)
+	if err == nil && !last && r.page.check != nil {
+		err = r.page.check(message.Position, message.Body)
+	}
+	if r.page.problem == nil {
+		r.page.problem = err
+	}
+	return message.Status, r.page.problem, last
 }
 
 // book changes the result under the lock. A request leaves the pending set in the same step that counts its reply, so

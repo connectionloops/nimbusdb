@@ -264,6 +264,8 @@ type Launch struct {
 	Files map[string]string
 	// WorkDir is the working directory of the server, by default that of the image.
 	WorkDir string
+	// Memory is the memory limit of the container, such as "256m", by default that of all servers.
+	Memory string
 	// HTTPPort is where the settings above make the server listen for HTTP, by default 8080.
 	HTTPPort int
 }
@@ -324,7 +326,7 @@ func (l *Lab) Launch(launch Launch) *Server {
 		"BLOB_SECRET_ACCESS_KEY": labSecretKey,
 	}
 	// The same restrictions as in compose.yaml, plus a memory limit that turns unbounded growth into a crash.
-	options := []string{"--read-only", "--cap-drop", "ALL", "--memory", Setting("E2E_SERVER_MEMORY", "1g")}
+	options := []string{"--read-only", "--cap-drop", "ALL", "--memory", cmp.Or(launch.Memory, Setting("E2E_SERVER_MEMORY", "1g"))}
 	if l.nats != nil {
 		env["NATS_URL"] = fmt.Sprintf("nats://%s:%d", testHost, l.nats.port)
 	}

@@ -64,22 +64,22 @@ func NewLedger(bucket string, size int, timeout time.Duration) *Ledger {
 	return &Ledger{bucket: bucket, size: max(size, smallestSize), timeout: timeout, writes: map[string][]writeState{}}
 }
 
-// content builds the bytes of one write.
-func (l *Ledger) content(file string, number int) []byte {
-	text := fmt.Sprintf("%s#%d|", file, number)
-	body := []byte(strings.Repeat(text, l.size/len(text)+1)[:l.size-8])
+// numberedContent builds the bytes of one write: name and number again and again, and a checksum.
+func numberedContent(name string, number, size int) []byte {
+	text := fmt.Sprintf("%s#%d|", name, number)
+	body := []byte(strings.Repeat(text, size/len(text)+1)[:size-8])
 	return fmt.Appendf(body, "%08x", crc32.ChecksumIEEE(body))
 }
 
-// numberOf returns which write of an object a content belongs to, or an error when it is none of them.
-func (l *Ledger) numberOf(file string, content []byte) (int, error) {
+// numberOfContent returns which write of an object or a line a content belongs to, or an error when it is none of them.
+func numberOfContent(name string, content []byte, size int) (int, error) {
 	var number int
 	start, _, _ := bytes.Cut(content, []byte("|"))
-	if _, err := fmt.Sscanf(strings.TrimPrefix(string(start), file), "#%d", &number); err != nil {
-		return 0, fmt.Errorf("%s holds what nobody wrote there: %s", file, harness.Preview(content))
+	if _, err := fmt.Sscanf(strings.TrimPrefix(string(start), name), "#%d", &number); err != nil {
+		return 0, fmt.Errorf("%s holds what nobody wrote there: %s", name, harness.Preview(content))
 	}
-	if !bytes.Equal(content, l.content(file, number)) {
-		return 0, fmt.Errorf("%s holds a damaged write %d: %s", file, number, harness.Preview(content))
+	if !bytes.Equal(content, numberedContent(name, number, size)) {
+		return 0, fmt.Errorf("%s holds a damaged write %d: %s", name, number, harness.Preview(content))
 	}
 	return number, nil
 }
@@ -98,7 +98,7 @@ func (l *Ledger) Write(file string) (body []byte, answered func(status int)) {
 	number := len(l.writes[file])
 	l.writes[file] = append(l.writes[file], unknown)
 	sent := time.Now()
-	return l.content(file, number), func(status int) {
+	return numberedContent(file, number, l.size), func(status int) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		switch {
@@ -135,7 +135,7 @@ func (l *Ledger) Read(file string) Check {
 // judge decides whether an object may have this content after its first writes, as many as before says: the newest
 // acknowledged one, or a newer one with another outcome, or an older one that timed out.
 func (l *Ledger) judge(file string, before int, content []byte) error {
-	number, err := l.numberOf(file, content)
+	number, err := numberOfContent(file, content, l.size)
 	if err != nil {
 		return err
 	}
@@ -177,7 +177,6 @@ func (l *Ledger) newestStored(file string, before int) int {
 //   - audit: Sends it and checks the reply.
 //   - db: Builds the request.
 //   - file: The object.
-//   - options: Changes to the request.
 //
 // return:
 //   - error: Why it could not be sent.
@@ -198,7 +197,6 @@ func (l *Ledger) SubmitWrite(audit *Audit, db *harness.DB, file string) error {
 //   - audit: Sends it and checks the reply.
 //   - db: Builds the request.
 //   - file: The object.
-//   - options: Changes to the request.
 //
 // return:
 //   - error: Why it could not be sent.
@@ -270,7 +268,7 @@ func (l *Ledger) verify(storage *harness.Storage, file string) error {
 	l.mu.Lock()
 	before := len(l.writes[file])
 	l.mu.Unlock()
-	content, exists, err := storage.Find(l.bucket, file)
+	content, exists, err := storage.Find(l.bucket, harness.Point(file))
 	switch {
 	case err != nil:
 		return fmt.Errorf("read %s: %w", file, err)

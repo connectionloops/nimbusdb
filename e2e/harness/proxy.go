@@ -3,13 +3,14 @@ package harness
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -67,8 +68,18 @@ func (l *Lab) ProxyStorage(intercept Intercept) {
 	l.proxy = &StorageProxy{port: listener.Addr().(*net.TCPAddr).Port}
 }
 
-// Gate holds back the storage requests of the servers behind it, like a storage that accepts connections and never
-// answers.
+// StorageRequest is one request to the storage, as it came to the gate.
+type StorageRequest struct {
+	// Method is GET, HEAD or PUT.
+	Method string
+	// Path is /{bucket}/{key}.
+	Path string
+	// IfNoneMatch and IfMatch are the conditions of a write, or empty.
+	IfNoneMatch, IfMatch string
+}
+
+// Gate stands between the servers behind it and the storage. It writes down every request, can hold all of them back, like
+// a storage that accepts connections and never answers, and can treat single requests in a special way.
 type Gate struct {
 	// mu guards the fields below.
 	mu sync.Mutex
@@ -76,9 +87,28 @@ type Gate struct {
 	opened chan struct{}
 	// waiting counts the requests that are held back.
 	waiting int
-	// arrived and passed count the requests for each path, by method: those that came to the gate, and those that went on
-	// to the storage.
-	arrived, passed map[string]int
+	// arrived lists the requests that came to the gate, in order.
+	arrived []StorageRequest
+	// passed counts the requests that went on to the storage, by method and path.
+	passed map[string]int
+	// treatments are the special cases, the oldest first.
+	treatments []*treatment
+}
+
+// treatment handles some requests instead of the storage.
+type treatment struct {
+	// method and path select the requests. A path that ends with * selects all that start like it.
+	method, path string
+	// left is how many more requests it takes, or negative when there is no limit.
+	left int
+	// handle answers the request.
+	handle Intercept
+}
+
+// matches reports whether the treatment is for this request.
+func (t *treatment) matches(request StorageRequest) bool {
+	start, open := strings.CutSuffix(t.path, "*")
+	return t.left != 0 && t.method == request.Method && (request.Path == t.path || open && strings.HasPrefix(request.Path, start))
 }
 
 // GateStorage puts an open gate in front of the storage, for servers that start afterwards. Other tests that use the
@@ -88,27 +118,39 @@ type Gate struct {
 //   - *Gate: The gate. It opens when the test ends.
 func (l *Lab) GateStorage() *Gate {
 	l.t.Helper()
-	gate := &Gate{arrived: map[string]int{}, passed: map[string]int{}}
-	l.ProxyStorage(func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
-		// Go notices that the server hung up only once the body is read.
-		body, err := io.ReadAll(request.Body)
-		if err != nil {
-			return
-		}
-		request.Body = io.NopCloser(bytes.NewReader(body))
-		if gate.pass(request.Context(), request.Method+" "+request.URL.Path) {
-			forward(answer, request)
-		}
-	})
+	gate := &Gate{passed: map[string]int{}}
+	l.ProxyStorage(gate.intercept)
 	l.t.Cleanup(gate.Open)
 	return gate
 }
 
-// pass waits for the gate and reports whether the server is still interested.
-func (g *Gate) pass(ctx context.Context, request string) bool {
+// intercept takes one request through the gate.
+func (g *Gate) intercept(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
+	// Go notices that the server hung up only once the body is read.
+	body, err := io.ReadAll(request.Body)
+	if err != nil {
+		return
+	}
+	request.Body = io.NopCloser(bytes.NewReader(body))
+	handle, pass := g.pass(request.Context(), StorageRequest{
+		Method: request.Method, Path: request.URL.Path,
+		IfNoneMatch: request.Header.Get("If-None-Match"), IfMatch: request.Header.Get("If-Match"),
+	})
+	switch {
+	case !pass:
+	case handle != nil:
+		handle(answer, request, forward)
+	default:
+		forward(answer, request)
+	}
+}
+
+// pass waits for the gate and reports whether the server is still interested, and who handles the request if not the
+// storage.
+func (g *Gate) pass(ctx context.Context, request StorageRequest) (Intercept, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.arrived[request]++
+	g.arrived = append(g.arrived, request)
 	if opened := g.opened; opened != nil {
 		g.waiting++
 		g.mu.Unlock()
@@ -121,61 +163,239 @@ func (g *Gate) pass(ctx context.Context, request string) bool {
 	}
 	// When both happened, the server is no longer interested.
 	if ctx.Err() != nil {
-		return false
+		return nil, false
 	}
-	g.passed[request]++
-	return true
+	for _, special := range g.treatments {
+		if special.matches(request) {
+			special.left--
+			return special.handle, true
+		}
+	}
+	g.passed[request.Method+" "+request.Path]++
+	return nil, true
 }
 
-// Arrived returns how many requests for an object have come to the gate so far, whether or not they went through. The
+// Arrived returns how many requests for a key have come to the gate so far, whether or not they went through. The
 // server cannot hide them, unlike what it counts itself.
 //
 // params:
-//   - method: GET for reads, PUT for writes.
+//   - method: GET, HEAD or PUT.
 //   - bucket: The bucket.
-//   - file: The object, without a leading slash.
+//   - key: The key in the bucket, see Point, LineFile and Manifest.
 //
 // return:
 //   - int: The number of requests.
-func (g *Gate) Arrived(method, bucket, file string) int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.arrived[method+" /"+bucket+"/"+file]
-}
-
-// Requests lists every request for an object that has come to the gate, in no particular order.
-//
-// params:
-//   - bucket: The bucket.
-//   - file: The object, without a leading slash.
-//
-// return:
-//   - []string: The methods, one per request.
-func (g *Gate) Requests(bucket, file string) []string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	var methods []string
-	for request, count := range g.arrived {
-		if method, path, _ := strings.Cut(request, " "); path == "/"+bucket+"/"+file {
-			methods = append(methods, slices.Repeat([]string{method}, count)...)
+func (g *Gate) Arrived(method, bucket, key string) int {
+	count := 0
+	for _, request := range g.Requests(bucket, key) {
+		if request.Method == method {
+			count++
 		}
 	}
-	return methods
+	return count
 }
 
-// Passed returns how many requests for an object have reached the storage behind the gate.
+// Requests lists the requests that have come to the gate, in order.
 //
 // params:
-//   - method: GET for reads, PUT for writes.
 //   - bucket: The bucket.
-//   - file: The object, without a leading slash.
+//   - key: The key in the bucket. When it ends with *, all keys that start like it.
+//
+// return:
+//   - []StorageRequest: The requests.
+func (g *Gate) Requests(bucket, key string) []StorageRequest {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	path, open := strings.CutSuffix("/"+bucket+"/"+key, "*")
+	var found []StorageRequest
+	for _, request := range g.arrived {
+		if request.Path == path || open && strings.HasPrefix(request.Path, path) {
+			found = append(found, request)
+		}
+	}
+	return found
+}
+
+// Forget empties the list of requests, so that a test sees only what follows.
+func (g *Gate) Forget() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.arrived, g.passed = nil, map[string]int{}
+}
+
+// Passed returns how many requests for a key have reached the storage behind the gate.
+//
+// params:
+//   - method: GET, HEAD or PUT.
+//   - bucket: The bucket.
+//   - key: The key in the bucket.
 //
 // return:
 //   - int: The number of requests.
-func (g *Gate) Passed(method, bucket, file string) int {
+func (g *Gate) Passed(method, bucket, key string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.passed[method+" /"+bucket+"/"+file]
+	return g.passed[method+" /"+bucket+"/"+key]
+}
+
+// Always is the number of requests for a treatment that never ends.
+const Always = -1
+
+// Treat lets a function handle requests for a key instead of the storage. Treatments are tried in the order in which they
+// were added.
+//
+// params:
+//   - method: GET, HEAD or PUT.
+//   - bucket: The bucket.
+//   - key: The key in the bucket. When it ends with *, all keys that start like it.
+//   - times: How many requests it handles, or Always.
+//   - handle: Handles each request, for example LoseAnswer.
+func (g *Gate) Treat(method, bucket, key string, times int, handle Intercept) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.treatments = append(g.treatments, &treatment{method: method, path: "/" + bucket + "/" + key, left: times, handle: handle})
+}
+
+// Cure removes all treatments.
+func (g *Gate) Cure() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.treatments = nil
+}
+
+// Answer is a treatment: the request does not reach the storage and gets an S3 error.
+//
+// params:
+//   - status: The HTTP status.
+//   - code: The S3 error code.
+//
+// return:
+//   - Intercept: The treatment.
+func Answer(status int, code string) Intercept {
+	return func(answer http.ResponseWriter, _ *http.Request, _ http.HandlerFunc) {
+		answer.Header().Set("Content-Type", "application/xml")
+		answer.WriteHeader(status)
+		_, _ = fmt.Fprintf(answer, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>treated</Message></Error>`, code)
+	}
+}
+
+// Delay is a treatment: the storage gets the request a little later.
+//
+// params:
+//   - pause: How much later.
+//
+// return:
+//   - Intercept: The treatment.
+func Delay(pause time.Duration) Intercept {
+	return func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
+		select {
+		case <-time.After(pause):
+			forward(answer, request)
+		case <-request.Context().Done():
+		}
+	}
+}
+
+// Hold is a treatment: the request waits until a channel is closed.
+//
+// params:
+//   - release: The channel.
+//
+// return:
+//   - Intercept: The treatment.
+func Hold(release <-chan struct{}) Intercept {
+	return func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
+		select {
+		case <-release:
+			forward(answer, request)
+		case <-request.Context().Done():
+		}
+	}
+}
+
+// LoseAnswer is a treatment: the storage does what it is asked, but the connection breaks before its answer arrives.
+//
+// params:
+//   - t: The running test.
+//
+// return:
+//   - Intercept: The treatment.
+func LoseAnswer(t testing.TB) Intercept {
+	return func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
+		lost := httptest.NewRecorder()
+		forward(lost, request)
+		if lost.Code != http.StatusOK {
+			t.Errorf("the storage answered %s %s with %d, so there was nothing to lose", request.Method, request.URL.Path, lost.Code)
+		}
+		DropConnection(t, answer)
+	}
+}
+
+// Repeat is a treatment: the storage gets the request twice and the server only the second answer, as from a proxy that
+// tries again by itself.
+//
+// return:
+//   - Intercept: The treatment.
+func Repeat() Intercept {
+	return func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
+		body, _ := io.ReadAll(request.Body)
+		request.Body = io.NopCloser(bytes.NewReader(body))
+		forward(httptest.NewRecorder(), request)
+		request.Body = io.NopCloser(bytes.NewReader(body))
+		forward(answer, request)
+	}
+}
+
+// LateRequest is a request that got stuck in the network. The server has long given up when it reaches the storage.
+type LateRequest struct {
+	// caught is closed when the request is here.
+	caught chan struct{}
+	// land passes it on. It is set when caught is closed.
+	land func() int
+}
+
+// Postpone catches the next request for a key. The server gets no answer, so it runs into its deadline.
+//
+// params:
+//   - method: GET, HEAD or PUT.
+//   - bucket: The bucket.
+//   - key: The key in the bucket.
+//
+// return:
+//   - *LateRequest: The request, once it has come.
+func (g *Gate) Postpone(method, bucket, key string) *LateRequest {
+	late := &LateRequest{caught: make(chan struct{})}
+	g.Treat(method, bucket, key, 1, func(_ http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
+		body, _ := io.ReadAll(request.Body)
+		late.land = func() int {
+			again := request.Clone(context.Background())
+			again.Body = io.NopCloser(bytes.NewReader(body))
+			answer := httptest.NewRecorder()
+			forward(answer, again)
+			return answer.Code
+		}
+		close(late.caught)
+		<-request.Context().Done()
+	})
+	return late
+}
+
+// Land lets the request reach the storage now.
+//
+// params:
+//   - t: The running test, which fails when the request has never come.
+//
+// return:
+//   - int: The status that the storage answers.
+func (l *LateRequest) Land(t testing.TB) int {
+	t.Helper()
+	select {
+	case <-l.caught:
+		return l.land()
+	case <-time.After(replyTimeout):
+		t.Fatal("the request that should be late never came")
+		return 0
+	}
 }
 
 // Close holds back all requests from now on.

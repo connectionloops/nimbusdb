@@ -2,6 +2,7 @@ package load
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -114,5 +115,58 @@ func TestLedgerFindsForeignAndDamagedContent(t *testing.T) {
 	}
 	if err := early(harness.OK, first); err != nil {
 		t.Errorf("the right content is refused: %v", err)
+	}
+}
+
+// TestLineLedgerJudgesLines writes five objects, of which the server has acknowledged some, and checks which lines may be the
+// result.
+func TestLineLedgerJudgesLines(t *testing.T) {
+	const unanswered = 0
+	for title, test := range map[string]struct {
+		// said holds the positions in the replies to the writes, in the order of sending.
+		said []int
+		// line lists which write is at each position, and good says whether that is right.
+		line []int
+		good bool
+	}{
+		"all acknowledged":            {[]int{1, 2, 3}, []int{0, 1, 2}, true},
+		"unanswered and stored":       {[]int{1, unanswered, 3}, []int{0, 1, 2}, true},
+		"unanswered and not stored":   {[]int{1, unanswered, 2}, []int{0, 2}, true},
+		"unanswered and stored later": {[]int{1, unanswered, 2}, []int{0, 2, 1}, true},
+		"nothing at all":              {nil, nil, true},
+		"lost at the end":             {[]int{1, 2, 3}, []int{0, 1}, false},
+		"lost in the middle":          {[]int{1, 2, 3}, []int{0, 2}, false},
+		"stored twice":                {[]int{1, 2, unanswered}, []int{0, 1, 1}, false},
+		"unanswered and stored twice": {[]int{1, unanswered, 4}, []int{0, 1, 1, 2}, false},
+		"other position":              {[]int{1, 3, 2}, []int{0, 1, 2}, false},
+		"order of the replies":        {[]int{1, 3, 2}, []int{0, 2, 1}, false},
+		"position given twice":        {[]int{1, 1}, []int{0, 1}, false},
+		"more than was sent":          {[]int{1}, []int{0, 7}, false},
+	} {
+		ledger := NewLineLedger("bucket", 200)
+		for _, position := range test.said {
+			_, acknowledged := ledger.Write("line")
+			time.Sleep(time.Microsecond)
+			if position != unanswered {
+				acknowledged(position)
+			}
+			time.Sleep(time.Microsecond)
+		}
+		var objects [][]byte
+		for _, number := range test.line {
+			objects = append(objects, numberedContent("line", number, 200))
+		}
+		if err := ledger.Judge("line", objects); (err == nil) != test.good {
+			t.Errorf("%s: judged as %v", title, err)
+		}
+	}
+	ledger := NewLineLedger("bucket", 200)
+	body, _ := ledger.Write("line")
+	for title, content := range map[string][]byte{
+		"foreign": numberedContent("other", 0, 200), "cut": body[:100], "empty": {}, "longer": fmt.Append(body, "x"),
+	} {
+		if ledger.Judge("line", [][]byte{content}) == nil {
+			t.Errorf("%s content is accepted", title)
+		}
 	}
 }

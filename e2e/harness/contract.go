@@ -17,23 +17,22 @@ import (
 
 // Status codes of the wire contract, as carried in the nimbusStatus header.
 const (
-	OK             = 200
-	BadRequest     = 400
-	Forbidden      = 403
-	NotFound       = 404
-	Conflict       = 409
-	TooLarge       = 413
-	InternalError  = 500
-	NotImplemented = 501
-	Busy           = 503
+	OK            = 200
+	BadRequest    = 400
+	Forbidden     = 403
+	NotFound      = 404
+	Conflict      = 409
+	TooLarge      = 413
+	InternalError = 500
+	Busy          = 503
 )
 
 // Values of the type request header.
 const (
-	TypeWrite           = "0"
-	TypeRead            = "1"
-	TypeCollectionWrite = "2"
-	TypeCollectionRead  = "3"
+	TypeWrite     = "0"
+	TypeRead      = "1"
+	TypeLineWrite = "2"
+	TypeLineRead  = "3"
 )
 
 // StatusHeader is the reply header that tells an error from data.
@@ -54,7 +53,7 @@ var leakedInternals = regexp.MustCompile(`(?i)://` +
 // knownStatus lists the codes a client has to be able to handle, exactly as the header spells them.
 var knownStatus = map[string]int{
 	"200": OK, "400": BadRequest, "403": Forbidden, "404": NotFound, "409": Conflict, "413": TooLarge,
-	"500": InternalError, "501": NotImplemented, "503": Busy,
+	"500": InternalError, "503": Busy,
 }
 
 // ParseReply reads the status of a reply and checks the rules that hold for every reply whatever was asked: exactly one
@@ -68,6 +67,15 @@ var knownStatus = map[string]int{
 //   - int: The status code, or 0 when there is none.
 //   - error: The first rule the reply breaks, or nil.
 func ParseReply(msg *nats.Msg) (int, error) {
+	status, err := parseStatus(msg)
+	if err != nil || status == OK {
+		return status, err
+	}
+	return status, checkFailureBody(status, msg.Data)
+}
+
+// parseStatus reads the status of a message that has nimbusStatus and no other header.
+func parseStatus(msg *nats.Msg) (int, error) {
 	values := msg.Header[StatusHeader]
 	if len(values) != 1 || len(msg.Header) != 1 {
 		return 0, fmt.Errorf("the reply must have one header, %s, but has %v (body %s)", StatusHeader, msg.Header, Preview(msg.Data))
@@ -80,10 +88,7 @@ func ParseReply(msg *nats.Msg) (int, error) {
 	if size := msg.Size() - len(msg.Subject) - len(msg.Reply) - len(msg.Data); size != replyHeaderSize {
 		return status, fmt.Errorf("the header block of the %d reply has %d bytes, want %d", status, size, replyHeaderSize)
 	}
-	if status == OK {
-		return status, nil
-	}
-	return status, checkFailureBody(status, msg.Data)
+	return status, nil
 }
 
 // checkFailureBody verifies the body of a reply that reports a failure.
@@ -92,6 +97,11 @@ func checkFailureBody(status int, body []byte) error {
 	if err != nil {
 		return err
 	}
+	return checkFailureText(status, text)
+}
+
+// checkFailureText verifies the sentence for humans.
+func checkFailureText(status int, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("the %d reply has an empty error text", status)
 	}
@@ -107,6 +117,11 @@ func parseStatusBody(status int, body []byte) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("the body of the %d reply is not the documented JSON: %w (body %s)", status, err, Preview(body))
 	}
+	return parseOutcome(status, fields, body)
+}
+
+// parseOutcome checks the fields error and status, which every body except data has, and returns the error text.
+func parseOutcome(status int, fields map[string]json.RawMessage, body []byte) (string, error) {
 	if string(fields["status"]) != strconv.Itoa(status) {
 		return "", fmt.Errorf("the header says %d but the body says %s", status, fields["status"])
 	}
@@ -173,6 +188,38 @@ func CheckWriteBody(body []byte) error {
 		return fmt.Errorf("a successful write carries the error text %q", text)
 	}
 	return nil
+}
+
+// ParseLineWriteBody reads the body of a successful line write.
+//
+// params:
+//   - body: The reply body.
+//
+// return:
+//   - int: The position of the new object.
+//   - error: Why the body is not {"error":"","status":200,"position":n}, or nil.
+func ParseLineWriteBody(body []byte) (int, error) {
+	fields, err := parseObject(body, "error", "status", "position")
+	if err != nil {
+		return 0, fmt.Errorf("the body of the line write is not the documented JSON: %w (body %s)", err, Preview(body))
+	}
+	text, err := parseOutcome(OK, fields, body)
+	if err != nil {
+		return 0, err
+	}
+	if text != "" {
+		return 0, fmt.Errorf("a successful line write carries the error text %q", text)
+	}
+	return parsePosition(string(fields["position"]))
+}
+
+// parsePosition reads a position, which is a plain decimal number from 1 on.
+func parsePosition(text string) (int, error) {
+	position, err := strconv.Atoi(text)
+	if err != nil || position < 1 || strconv.Itoa(position) != text {
+		return 0, fmt.Errorf("%q is not a position", text)
+	}
+	return position, nil
 }
 
 // ParseShardCount reads the body of a getShardCount reply.
