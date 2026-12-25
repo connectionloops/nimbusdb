@@ -320,12 +320,12 @@ func TestRequestDurationIncludesTheQueue(t *testing.T) {
 	db := lab.StartServer(harness.Env{"DB_WORKER_COUNT": "1", "DB_REQUEST_TIMEOUT": "3s"}).Connect()
 	bucket := db.NewBucket()
 	first := holdOneRequest(t, gate, db, bucket, 0)
-	db.Write(bucket, "waits", []byte("x")).FailsWith(harness.Busy)
+	answered := db.Write(bucket, "waits", []byte("x")).FailsWith(harness.Busy).Elapsed.Seconds()
 	first.Finish(10 * time.Second).EveryRequestAnsweredOnce(t)
 
 	db.HTTP.WaitForMetrics("the waiting request is measured", func(metrics harness.Metrics) error {
-		if waited := metrics.Sum(harness.RequestDuration, harness.Labels{"operation": "write"}); waited < 2 || waited > 9 {
-			return fmt.Errorf("a request that waited 3s in the queue was measured as %vs", waited)
+		if waited := metrics.Sum(harness.RequestDuration, harness.Labels{"operation": "write"}); waited < 2 || waited < answered-1 || waited > answered+0.1 {
+			return fmt.Errorf("a request that waited in the queue and was answered after %.1fs was measured as %.1fs", answered, waited)
 		}
 		return nil
 	})

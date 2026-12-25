@@ -92,7 +92,7 @@ func TestBusyServerAnswersAtOnce(t *testing.T) {
 		"read 503": 5, "write 503": 10, "read 400": 2, "write 400": 2, "get_shard_count 200": 1,
 		"line_write 400": 1, "line_write 503": 1, "line_read 400": 1, "line_read 503": 1,
 	})
-	if arrived := gate.Requests(bucket, "refused/*"); len(arrived) != 0 {
+	if arrived := gate.Requests(bucket, "refused*"); len(arrived) != 0 {
 		t.Errorf("the refused writes led to %v at the storage", arrived)
 	}
 
