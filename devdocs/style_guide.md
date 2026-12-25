@@ -102,3 +102,6 @@ Use [Conventional Commits](https://www.conventionalcommits.org). They decide the
 
 A change to the API, a setting or a metric also changes [api.md](api.md), [config.md](config.md) or
 [metrics.md](metrics.md) in the same pull request. State each fact in one place and link to it from others.
+
+Links between files of this repository are relative to the file they are in (`../compose.yaml`, not `/compose.yaml`), because
+editors do not open the others. `make lint` checks them.
