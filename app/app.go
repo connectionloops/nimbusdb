@@ -171,9 +171,10 @@ func (a *App) onClosed(_ *nats.Conn) {
 // onError is called by nats.go for errors that belong to no call, such as a
 // permission violation or a subscription that drops messages because it is too slow.
 func (a *App) onError(_ *nats.Conn, sub *nats.Subscription, err error) {
-	// The server publishes nothing but replies. NATS lets a reply through only while
-	// allow_responses of the server's user covers it: a number of messages for each
-	// request and a time. A line read page that is cut off by that shows up here.
+	// The server publishes nothing but replies. NATS refuses one when its subject is
+	// not in the publish permission of the server's user, which should cover the
+	// inboxes of all clients. The client of such a request waits in vain, so it is
+	// counted here, where somebody can see it.
 	if isPublishDenied(err) {
 		a.metrics.ReplyPermissionErrors.Inc()
 	}

@@ -212,7 +212,7 @@ func New(info BuildInfo) *Metrics {
 		}),
 		ReplyPermissionErrors: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "nimbusdb_reply_permission_errors_total",
-			Help: "Replies NATS refused because the server may not publish them; check allow_responses.",
+			Help: "Replies NATS refused because the reply subject is not in the publish permission of the server's NATS user.",
 		}),
 		NATSReconnects: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "nimbusdb_nats_reconnects_total",
