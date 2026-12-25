@@ -20,17 +20,8 @@ until mc alias set store http://storage:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PAS
   sleep 1
 done
 
-# Same settings as NimbusDb's own CreateBucket: versioned, and old versions and delete markers go after a day.
+# A plain bucket: NimbusDb needs no object versioning and no lifecycle rules.
 mc mb --ignore-existing "store/$bucket"
-mc version enable "store/$bucket"
-mc ilm import "store/$bucket" <<'JSON'
-{
-  "Rules": [
-    {"ID": "CleanDeleteMarkers", "Status": "Enabled", "DelMarkerExpiration": {"Days": 1}},
-    {"ID": "CleanOldVersions", "Status": "Enabled", "NoncurrentVersionExpiration": {"NoncurrentDays": 1}}
-  ]
-}
-JSON
 
 # The policy is the least NimbusDb needs on MinIO: reading and writing objects in buckets named nimbus-*.
 # MinIO tells a missing object or bucket from a forbidden one with this alone. AWS S3 does not: there the key
