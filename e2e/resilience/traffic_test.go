@@ -16,15 +16,16 @@ import (
 )
 
 // traffic is a group of clients that write objects, each waiting for its reply, until they are told to stop. Every
-// second write goes to a new object, so that nothing hides its loss. The others replace a few objects again and again,
-// so that a lost or late overwrite shows.
+// round writes a new object, so that nothing hides its loss, replaces one of a few objects, so that a lost or late overwrite
+// shows, and appends to a line that several clients share.
 type traffic struct {
 	// db is the client all of them use.
 	db *harness.DB
 	// bucket receives the objects.
 	bucket string
-	// ledger knows what the objects may hold in the end.
+	// ledger knows what the objects may hold in the end, and lines the same for the lines.
 	ledger *load.Ledger
+	lines  *load.LineLedger
 	// stop ends the clients when it is closed.
 	stop chan struct{}
 	// clients waits for them.
@@ -47,7 +48,7 @@ type traffic struct {
 // startTraffic starts the clients. They pause briefly between requests: the point is constant traffic, not overload.
 func startTraffic(db *harness.DB, bucket string) *traffic {
 	// While something is broken, a write may reach the storage after its 503, however quick that was.
-	l := &traffic{db: db, bucket: bucket, ledger: load.NewLedger(bucket, 200, 0), stop: make(chan struct{}), refused: map[int]int{}}
+	l := &traffic{db: db, bucket: bucket, ledger: load.NewLedger(bucket, 200, 0), lines: load.NewLineLedger(bucket, 200), stop: make(chan struct{}), refused: map[int]int{}}
 	for client := range 20 {
 		l.clients.Go(func() {
 			for i := 0; ; i++ {
@@ -57,6 +58,7 @@ func startTraffic(db *harness.DB, bucket string) *traffic {
 				case <-time.After(2 * time.Millisecond):
 					l.write(fmt.Sprintf("traffic/%d/new-%d", client, i))
 					l.write(fmt.Sprintf("traffic/%d/again-%d", client, i%5))
+					l.append(fmt.Sprintf("traffic/line-%d", client%4))
 				}
 			}
 		})
@@ -71,6 +73,21 @@ func (l *traffic) write(file string) {
 	if reply.Err == nil {
 		answered(reply.Status)
 	}
+	l.book(reply)
+}
+
+// append adds one object to a line and books the outcome.
+func (l *traffic) append(line string) {
+	body, acknowledged := l.lines.Write(line)
+	reply := l.db.LineWrite(l.bucket, line, body)
+	if reply.Err == nil && reply.Status == harness.OK {
+		acknowledged(reply.Position())
+	}
+	l.book(reply)
+}
+
+// book counts one reply.
+func (l *traffic) book(reply *harness.Reply) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	switch {
@@ -123,4 +140,8 @@ func (l *traffic) finish(t *testing.T) {
 		}
 	}
 	l.ledger.Verify(t, l.db.Storage)
+	if l.lines.Verify(t, l.db.Storage) == 0 {
+		t.Error("no line write was acknowledged, the test proves nothing about lines")
+	}
+	l.lines.VerifyThrough(t, l.db)
 }

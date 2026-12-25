@@ -27,8 +27,8 @@ func TestStorageHangs(t *testing.T) {
 	surviveStorageOutage(t, (*harness.Container).Pause, (*harness.Container).Unpause)
 }
 
-// surviveStorageOutage breaks the storage and expects 503 for every operation within the deadline, a server that stays
-// ready, and full service afterwards.
+// surviveStorageOutage breaks the storage and expects 503 for every operation within the deadline, except for reads that the
+// cache can answer, a server that stays ready, and full service afterwards.
 func surviveStorageOutage(t *testing.T, breakIt, repairIt func(*harness.Container)) {
 	t.Helper()
 	lab := harness.NewLab(t)
@@ -36,19 +36,27 @@ func surviveStorageOutage(t *testing.T, breakIt, repairIt func(*harness.Containe
 	db := server.Connect()
 	bucket := db.NewBucket()
 	db.Write(bucket, "before", []byte("before")).IsAcknowledged()
+	db.LineWrite(bucket, "line", []byte("before")).IsStoredAt(1)
+	db.Write(bucket, "cached", []byte("cached")).IsAcknowledged()
+	db.Read(bucket, "cached").Returns([]byte("cached"))
 
 	breakIt(lab.Storage)
 	const limit = requestTimeout + 1500*time.Millisecond
 	db.Read(bucket, "before").FailsWith(harness.Busy).Within(limit)
 	db.Write(bucket, "during", []byte("x")).FailsWith(harness.Busy).Within(limit)
 	db.Write(bucket, "created", []byte("x"), harness.CreateOnly()).FailsWith(harness.Busy).Within(limit)
+	db.LineWrite(bucket, "line", []byte("during")).FailsWith(harness.Busy).Within(limit)
+	db.LineWrite(bucket, "new line", []byte("during")).FailsWith(harness.Busy).Within(limit)
+	db.LineRead(bucket, "line").FailsWith(harness.Busy, 0).Within(limit)
+	db.Read(bucket, "cached").Returns([]byte("cached"))
 	if !db.HTTP.IsReady() || !db.HTTP.IsAlive() {
 		t.Error("a storage outage must not change /ready or /health")
 	}
 	unavailable := harness.Labels{"result": "unavailable"}
 	db.HTTP.WaitForMetrics("all failed storage operations are counted", func(metrics harness.Metrics) error {
-		if count := metrics.Value(harness.StorageDuration, unavailable); count != 3 {
-			return fmt.Errorf("the metrics count %v unavailable storage operations, want 3", count)
+		// The page may have looked behind its only object at the same time.
+		if count := metrics.Value(harness.StorageDuration, unavailable); count < 6 || count > 7 {
+			return fmt.Errorf("the metrics count %v unavailable storage operations, want one for each request", count)
 		}
 		return nil
 	})
@@ -57,6 +65,10 @@ func surviveStorageOutage(t *testing.T, breakIt, repairIt func(*harness.Containe
 	lab.WaitForStorage()
 	writesSucceedAgain(t, db, bucket)
 	db.Read(bucket, "before").Returns([]byte("before"))
+	db.LineWrite(bucket, "line", []byte("after")).Position()
+	if line := db.ReadLine(bucket, "line"); string(line[0]) != "before" || string(line[len(line)-1]) != "after" {
+		t.Errorf("the line holds %q, want the objects from before and after the outage", line)
+	}
 	worksOnEveryShard(t, db, bucket)
 }
 
@@ -102,7 +114,7 @@ func TestLostAnswerToCreateIsNotAConflict(t *testing.T) {
 			lab := harness.NewLab(t)
 			var attempts atomic.Int32
 			lab.ProxyStorage(func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
-				if request.Method != http.MethodPut || !strings.HasSuffix(request.URL.Path, "/lost") || attempts.Add(1) > 1 {
+				if request.Method != http.MethodPut || !strings.HasSuffix(request.URL.Path, "/lost/0.bin") || attempts.Add(1) > 1 {
 					forward(answer, request)
 					return
 				}
@@ -121,7 +133,7 @@ func TestLostAnswerToCreateIsNotAConflict(t *testing.T) {
 			if count := attempts.Load(); count != 1 {
 				t.Errorf("NimbusDb sent the create-only write %d times, want 1", count)
 			}
-			db.Storage.Holds(bucket, "lost", []byte("mine"))
+			db.Storage.Holds(bucket, harness.Point("lost"), []byte("mine"))
 			// The client may retry. Now 409 is the truth, and its own first write is what it finds.
 			db.Write(bucket, "lost", []byte("mine"), harness.CreateOnly()).FailsWith(harness.Conflict)
 			db.Read(bucket, "lost").Returns([]byte("mine"))

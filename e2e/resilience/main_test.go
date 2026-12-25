@@ -13,6 +13,9 @@ import (
 	"nimbusdb-e2e/harness"
 )
 
+// noPointCache is for servers that work on the same bucket. The point cache only knows the writes of its own server.
+var noPointCache = harness.Env{"DB_POINT_CACHE_MB": "0"}
+
 // recovery is how long NimbusDb may take to work again once its surroundings do.
 const recovery = 30 * time.Second
 
@@ -29,6 +32,8 @@ func worksOnEveryShard(t *testing.T, db *harness.DB, bucket string) {
 		body := harness.RandomBytes(100)
 		db.Write(bucket, file, body).IsAcknowledged()
 		db.Read(bucket, file).Returns(body)
+		position := db.LineWrite(bucket, file, body).Position()
+		db.LineRead(bucket, file, harness.From(position)).Holds(body)
 	}
 	if count := db.ShardCount(); count != db.Shards {
 		t.Errorf("the server reports %d shards, before it was %d", count, db.Shards)

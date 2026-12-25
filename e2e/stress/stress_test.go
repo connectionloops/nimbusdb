@@ -176,7 +176,7 @@ func TestOverload(t *testing.T) {
 	keys := newKeySpace(db, 5000, 1024, requestTimeout)
 	peak := watchMemory(db)
 
-	duration := share(t, 0.4)
+	duration := share(t, 0.3)
 	var refusals load.Latencies
 	var observers sync.WaitGroup
 	observers.Go(func() { refusals = observeRefusals(t, db, duration) })
@@ -213,7 +213,7 @@ func TestHotKey(t *testing.T) {
 	db := harness.OpenShared(t)
 	hot := newKeySpace(db, 1, 1024, requestTimeout)
 	others := newKeySpace(db, 1000, 1024, requestTimeout)
-	duration := share(t, 0.2)
+	duration := share(t, 0.1)
 
 	var hotResult, otherResult load.Result
 	var floods sync.WaitGroup
@@ -246,7 +246,7 @@ func TestManyShards(t *testing.T) {
 	}
 	keys := newKeySpace(db, 5000, 1024, requestTimeout)
 
-	result := keys.flood(t, 4, 400, share(t, 0.2))
+	result := keys.flood(t, 4, 400, share(t, 0.15))
 
 	t.Log(result)
 	result.EveryRequestAnsweredOnce(t)
@@ -267,7 +267,7 @@ func TestLargeObjects(t *testing.T) {
 	keys := newKeySpace(db, 100, size, requestTimeout)
 	peak := watchMemory(db)
 
-	result := keys.flood(t, 4, 100, share(t, 0.2))
+	result := keys.flood(t, 4, 100, share(t, 0.15))
 
 	memory := peak()
 	t.Logf("%v, objects of %d bytes, peak memory %.0f MiB", result, size, memory)

@@ -30,9 +30,8 @@ the exit code. The server's own metrics count only where the metric itself is th
 | One leading slash is not part of the name, so both names of an object have the same shard | `TestShardVectors` |
 | The name is hashed as it is: no normalisation, decoding or case folding | `TestNamesAreHashedAsTheyAre` |
 | The bucket is not part of the calculation | `TestShardVectors`: each name in two buckets |
-| A request on the wrong shard is 400, for reads and writes | `TestShardVectors`: every name on every shard |
+| A request on the wrong shard is 400, for all four operations | `TestShardVectors`: every name on every shard |
 | Such a request touches neither the storage nor a worker | `TestRequestsOnTheWrongShardNeverReachTheStorage`, `TestBusyServerAnswersAtOnce` |
-| Types 2 and 3 are 501 on every shard | `TestCollectionOperationsAreNotImplemented` |
 | Only the file name decides, no other header | `TestUnneededPartsAreIgnored` |
 | After a change of shardCount, old shard ids give 400 or "no responders" | `TestAnotherShardCountAfterARestart` |
 
@@ -47,6 +46,7 @@ the exit code. The server's own metrics count only where the metric itself is th
 | Unknown headers are ignored | `TestUnneededPartsAreIgnored` |
 | `overwrite` is exactly `true` or `false`; missing or empty means `true`; any other spelling is 400 | `TestOverwrite` |
 | A read does not look at `overwrite` | `TestOverwrite` |
+| Line writes ignore `overwrite`; only line reads look at `from` and `limit` | `TestUnneededPartsAreIgnored` |
 | Spaces around a header value, also at the ends of a file name | not tested: NATS libraries trim them on both sides, each in its own way |
 
 ### Names
@@ -56,11 +56,13 @@ the exit code. The server's own metrics count only where the metric itself is th
 | Bucket names follow the strict S3 rules: what is forbidden | `TestInvalidBucketNames` |
 | Bucket names: everything that is allowed works, such as 3 or 63 characters, a digit first, dots, hyphens | `TestValidBucketNames` |
 | One leading slash is removed, for every operation and in the storage | `TestOneLeadingSlashIsIgnored`, `TestValidFileNames` |
-| File names: at most 1024 bytes, and it is bytes that count | `TestInvalidFileNames`, `TestValidFileNames`, `TestEveryRequestIsCounted` (the storage is not even asked) |
+| File names: at most 1000 bytes, and it is bytes that count | `TestInvalidFileNames`, `TestValidFileNames`, `TestEveryRequestIsCounted` (the storage is not even asked) |
 | File names: valid UTF-8, no backslash, no empty, `.` or `..` segment | `TestInvalidFileNames` |
 | File names: no control character, not only white space, by the complete Unicode properties | `TestEveryControlCharacterAndWhiteSpaceIsRefused` (CR and LF cannot travel in a header) |
 | Everything else is allowed and stored under exactly that key | `TestValidFileNames` |
 | No normalisation, decoding or case folding | `TestUnicodeFormsStayDistinct`, `TestValidFileNames`, `TestMissingThings` |
+| No segment may be `manifest.json` or `<digits>.bin`; anything that only looks alike is allowed | `TestInvalidFileNames`, `TestValidFileNames` |
+| Names inside names do not disturb each other, and a listing of the bucket shows every file | `TestKeysInsideKeys` |
 | A name that only the storage refuses is 400 | `TestNamesTheStorageRejects` |
 
 ### Sizes
@@ -70,14 +72,15 @@ the exit code. The server's own metrics count only where the metric itself is th
 | Bodies from nothing to the largest NATS message are stored and returned byte by byte | `TestBinaryFidelity` |
 | The largest readable object has exactly `max_payload` - 31 bytes, a larger one is 413 | `TestSizesAroundTheReplyLimit`, `TestObjectsTooLargeForOneReply` |
 | That limit follows the `max_payload` of NATS, also when it changes | `TestTheReplyLimitFollowsNATS` |
+| A line write takes at most `max_payload` - 256 bytes, a larger one is 413 | `TestLargestLineWrite`, `TestTheReplyLimitFollowsNATS` |
 | A write above `max_payload` | not a rule for the server: NATS refuses it |
 
 ### Replies
 
 | Rule | Test |
 | --- | --- |
-| Exactly one header, `nimbusStatus`, with a known code of three digits, in a block of 31 bytes | every reply; byte by byte for each code: `TestReplyHeaderBytes` |
-| A read returns exactly the stored bytes | `TestBinaryFidelity`, `TestObjectsWrittenDirectlyAreReadable`, C `TestRepliesNeverGetMixedUp` |
+| Exactly one header, `nimbusStatus`, except for objects of a line, with a known code of three digits, in a block of 31 bytes | every reply; byte by byte for each code: `TestReplyHeaderBytes` |
+| A read returns exactly the stored bytes | `TestBinaryFidelity`, `TestCachedObjectsAreCopies`, `TestObjectsWrittenDirectlyAreReadable`, C `TestRepliesNeverGetMixedUp` |
 | A write returns `{"error":"","status":200}` | `Reply.IsAcknowledged` on every write |
 | A failure returns `{"error":"<text>","status":<code>}` with the code of the header. Keys exact, once, no others; order and white space are free | every reply; the checker itself: `TestParseReplyIsStrict` in `harness` |
 | Data that looks like an error is returned as data | `TestDataIsNeverMistakenForAnError` |
@@ -95,12 +98,13 @@ the exit code. The server's own metrics count only where the metric itself is th
 | 400 for a missing or invalid header, or the wrong shard | `TestRequiredHeaders`, `TestShardVectors`, `TestOverwrite`, `TestInvalidFileNames`, `TestInvalidBucketNames` |
 | 403 when the storage key may not do this, for reads, writes and create-only writes | `TestLeastStoragePermissions`, `TestStorageErrors` |
 | 404 for a missing object, and for a missing bucket also on writes | `TestMissingThings` |
+| 500 for a line that is damaged or has a manifest of another format | `TestDamagedLine`, `TestManifestOfAnotherFormat` |
 | 409 only when `overwrite` is `false` and the object exists | `TestOverwrite`, C `TestCreateOnlyRaceInOneInstance` |
 | 413 | see Sizes |
 | 500 for an answer of the storage that nobody expects | `TestStorageErrors` |
 | 500 after a panic in a worker, and the worker goes on | not testable from outside: no request causes a panic |
-| 501 for types 2 and 3, whatever the other headers say | `TestCollectionOperationsAreNotImplemented` |
 | 503 when the queue is full, at once, and the request is never executed | `TestBusyServerAnswersAtOnce`, S `TestOverload` |
+| 503 when all line readers and their queue are taken | `TestFullLineReaders`, `TestDefaultLineReaders` |
 | 503 when the request took too long | `TestExpiredRequestsAreNeverExecuted`, R `TestStorageHangs` |
 | 503 when the storage is unreachable | R `TestStorageDown` |
 | 503 when the storage is too busy, timed out or failed (5xx, 429, `RequestTimeout`) | `TestStorageErrors` |
@@ -116,6 +120,37 @@ the exit code. The server's own metrics count only where the metric itself is th
 | The first reply is never a false 409: a lost answer is 503 | R `TestLostAnswerToCreateIsNotAConflict` |
 | The same when S3 reports overlapping conditional writes (`ConditionalRequestConflict`) | `TestCreateOnlyAnswersOfTheStorage` |
 
+### Line writes
+
+| Rule | Test |
+| --- | --- |
+| The reply is `{"error":"","status":200,"position":n}`; positions start at 1 and have no gaps | `TestLineWriteThenRead`, `TestLineWriteBodyIsStrict` in `harness`, C `TestLineWritersOfOneServer` |
+| A point and a line under one name do not see each other: 404 both ways | `TestPointAndLineDoNotMix` |
+| The bucket is part of the key | `TestLinesOfTwoBuckets` |
+| Several servers may append to one line at once | C `TestLineWritersOfTwoServers` |
+| Line writes of one line happen in the order of arrival, one after the other | C `TestOrderedLineWrites`, C `TestLineWritesOfOneLineNeverOverlap` |
+| Acknowledged only when stored, and then never lost | C `TestNoLineWriteIsAcknowledgedBeforeItIsStored`, S `TestLines`, R all that use traffic |
+| One conditional PUT per write, never retried | `TestOnePUTPerLineWrite`, `TestStorageErrorsOfLineWrites` |
+| An unclear outcome is 503. The object can be there or arrive later, and the line stays right | `TestLostAnswersOfLineWrites`, `TestLateLineWrites`, `TestLineWriteDeadline` |
+| A PUT that the network repeats is recognised as the own one | `TestRepeatedLineWrites` |
+| Files that others wrote are found and never replaced | `TestLineWriteBehindFilesOfOthers` |
+| While the end is unknown nothing is written | `TestLineWriteWhileTheEndIsUnknown` |
+
+### Line reads
+
+| Rule | Test |
+| --- | --- |
+| Objects come in order with their position, then one last message with `next` and `end` | every page: `harness.PageRules`; the checker itself: `TestPageRulesAreStrict` in `harness` |
+| `from` and `limit`: defaults, 1000 at most, plain decimals, empty is missing, anything else is 400 | `TestLineReadPages`, `TestInvalidPages`, `TestLongestPage` |
+| A page ends after 8 MiB | `TestPagesEndByTheirSize` |
+| A page ends before the deadline, with what it has | `TestPagesEndBeforeTheDeadline` |
+| Behind the end only the last message comes; without a line 404 | `TestLineReadPages`, `TestMissingThings` |
+| `end` is never true when more was acknowledged before the request | C `TestOrderedLineWrites`, `TestLineReadSeesFilesOfOthers` |
+| Objects of every size, also empty ones; one that is too large for a message is 413 | `TestObjectsOfEverySize` |
+| A missing file in the middle is 500 | `TestDamagedLine` |
+| A failure after the first object comes with `next`, before it as a plain error | `TestStorageErrorsDuringAPage` |
+| A client that goes away does not block a reader | `TestClientDisappearsDuringAPage` |
+
 ### Ordering
 
 | Rule | Test |
@@ -126,6 +161,7 @@ the exit code. The server's own metrics count only where the metric itself is th
 | A read after an acknowledged write sees it or a newer one, also across instances | C `TestReadYourWrite`, C `TestReadYourWriteAcrossInstances`, C `TestLastWriteWinsAcrossInstances` |
 | No acknowledged write is lost or replaced by an older one | S all, R `TestServerCrash`, R `TestNATSRestartUnderLoad`, R `TestStorageRestartUnderLoad`, `TestShutdownUnderLoadAnswersEverything`: the ledger compares the storage with every write |
 | A read never returns half a write | C `TestReadsNeverSeeHalfAWrite` |
+| Several instances on one bucket need `db.pointCacheMb: 0` | C all tests with two servers run like that |
 | What is *not* guaranteed: order across instances, of refused requests, after a timeout | allowed by the ledger (`load.Ledger`), so no test demands it |
 
 ## [Configuration](../devdocs/config.md)
@@ -161,7 +197,7 @@ the exit code. The server's own metrics count only where the metric itself is th
 | Logs go to stderr, as JSON when that is no terminal | `TestLog`. Text on a terminal is not tested |
 | `blob.useSSL` | only that `true` fails against a storage without TLS; a working TLS connection is not tested, the labs have none |
 | A warning is logged while `blob.useSSL` is `false` | not tested: its wording is free |
-| The two cleanup delays | only their ranges: they have no effect yet |
+| `db.lineReaders`, `db.maxConcurrentReads`, `db.pointCacheMb`, `db.manifestCacheMb` | `TestEverySettingHasAnEffect`, `TestPointCacheOff`, `TestPointCacheBudget`, `TestManyLinesInASmallManifestCache` |
 | `nats.url`: several URLs, a scheme that is left out, except with credentials from the second on | `TestValidSettingsAreAccepted`, `TestInvalidSettingsFailStartup`, `TestSpecialCharactersInTheNATSLogin` |
 | `nats.subjectPrefix`: ASCII letters, digits, `_`, `-`, `:`, single dots | `TestInvalidSettingsFailStartup`, `TestSubjectPrefixSeparatesServers` |
 
@@ -181,7 +217,8 @@ the exit code. The server's own metrics count only where the metric itself is th
 | `NATS_CREDS` is the content of a file; a path is refused, also that of a valid file | `TestNATSCredentials` |
 | Special characters in the login of `nats.url` are percent-encoded | `TestSpecialCharactersInTheNATSLogin` |
 | Storage keys, creds and NATS logins are never printed, not even by an error or at level `trace` | `TestLog`, `TestNATSCredentials`, `TestSpecialCharactersInTheNATSLogin` |
-| The documented NATS permissions are enough, and only one reply is published per request | `TestLeastNATSPermissions` |
+| The documented NATS permissions are enough, also for a page of 1000 objects | `TestLeastNATSPermissions` |
+| With too few allowed responses the server says so in a metric and goes on | `TestTooFewAllowedResponses` |
 | A denied subscription fails the start | `TestLeastNATSPermissions` |
 | `s3:GetObject` and `s3:PutObject` are enough, no right to list is needed | `TestLeastStoragePermissions`, and the key of the shared stack |
 | Without `s3:ListBucket` AWS answers 403 for a missing object | not testable here: MinIO answers 404 |
@@ -199,6 +236,9 @@ the exit code. The server's own metrics count only where the metric itself is th
 | Each storage call is counted once, with its operation and result, retries included | `TestEveryRequestIsCounted`, `TestStorageErrors`, `TestLeastStoragePermissions` |
 | Payload sizes in bytes, of successful requests only, in the right bucket | `TestEveryRequestIsCounted` |
 | `nimbusdb_queued_requests`, `nimbusdb_in_flight_requests`, never more than `db.workerCount` | `TestBusyServerAnswersAtOnce`, `TestDefaults` |
+| Hits, misses, evictions and size of both caches | `TestCacheMetrics`, `TestPointCacheBudget`, `TestManyLinesInASmallManifestCache` |
+| Pages and objects of line reads, searches for the end, failed manifest writes | `TestLineMetrics` |
+| Keys that are never cached again | `TestUnknownOutcomeEndsCaching` |
 | `nimbusdb_dropped_messages_total` stays 0 | S all. Making it grow needs a broken server |
 | `nimbusdb_nats_connected`, `nimbusdb_nats_reconnects_total` | R `TestNATSRestart` |
 | `nimbusdb_build_info` is 1 and has `version` and `commit` | `TestMetricsBeforeTheFirstRequest`, `TestCommandLine` |
@@ -210,16 +250,38 @@ the exit code. The server's own metrics count only where the metric itself is th
 
 | Rule | Test |
 | --- | --- |
-| Invalid requests and collection operations are answered without the storage or a worker | `TestEveryRequestIsCounted`, `TestBusyServerAnswersAtOnce` |
+| Invalid requests are answered without the storage or a worker | `TestEveryRequestIsCounted`, `TestBusyServerAnswersAtOnce` |
 | The deadline counts from receipt; a request that is late does not touch the storage | `TestExpiredRequestsAreNeverExecuted` |
 | At most `db.workerCount` storage operations at the same time | `TestDefaults` |
 | One busy object holds up only those that share its worker | S `TestHotKey` |
-| Memory is bounded by the queues | S `TestOverload`, S `TestLargeObjects`, S `TestMemoryIsBoundedWhenStorageHangs` |
+| Memory is bounded by the queues and the caches | S `TestLargePages`, S `TestPointCacheStaysInItsBudget`, S `TestOverload`, S `TestLargeObjects`, S `TestMemoryIsBoundedWhenStorageHangs` |
 | A read is one GET, a write one PUT, never a multipart upload | `TestOneStorageRequestPerOperation` |
-| Objects are plain S3 objects under their own key, both ways | `TestWriteThenRead`, `TestObjectsWrittenDirectlyAreReadable` |
+| Layout: a point is `<key>/0.bin`, a line `<key>/0000000001.bin` and so on, plus `<key>/manifest.json`; plain S3 objects, both ways | `TestWriteThenRead`, `TestObjectsWrittenDirectlyAreReadable`, `TestLineWriteThenRead`, `TestLineReadSeesFilesOfOthers` |
 | An object that is too large is refused without downloading it | `TestTooLargeObjectsAreNotDownloaded` |
 | Reads and plain writes are tried up to three times, within the deadline | `TestShortStorageTroubleIsHidden`, `TestStorageErrors`, R `TestStorageHangs` |
-| The server keeps no data of its own: a change in the storage shows at once | `TestSizesAroundTheReplyLimit`, C `TestLastWriteWinsAcrossInstances` |
+
+### Manifest
+
+| Rule | Test |
+| --- | --- |
+| Written at multiples of 64 only, after the reply, and only over the version that the server knows | `TestManifestIsWrittenEvery64Objects`, `TestManifestIsWrittenAfterTheReply` |
+| A hint: missing, wrong or damaged, the files decide | `TestTheManifestIsOnlyAHint` |
+| A failed write of it does no harm | `TestFailedManifestWritesDoNoHarm` |
+| Another format: 500 for the line, and the file is not touched | `TestManifestOfAnotherFormat` |
+| The end is found with few requests | `TestFindingTheEndOfALine` |
+| A restart goes on with the line | `TestRestartGoesOnWithTheLine` |
+
+### Point cache
+
+| Rule | Test |
+| --- | --- |
+| A second read needs no storage | `TestPointCache` |
+| A read after an acknowledged write is never older | C `TestCachedReadYourWrite`, S `TestHotKey` |
+| Failures are not cached | `TestFailuresAreNotCached` |
+| After an unclear write the key is never cached again | `TestUnknownOutcomeEndsCaching`, `TestAnswersThatLeaveTheOutcomeOpen` |
+| A write that certainly failed does not have this effect | `TestWritesWithAKnownFailureKeepTheCacheRight` |
+| It stays in its budget, keeps what is in use, and takes nothing above an eighth of it | `TestPointCacheBudget`, S `TestPointCacheStaysInItsBudget` |
+| 0 switches it off; then a change in the storage shows at once | `TestPointCacheOff`, C `TestLastWriteWinsAcrossInstances` |
 
 ### Startup
 
@@ -237,6 +299,7 @@ the exit code. The server's own metrics count only where the metric itself is th
 | A second SIGINT or SIGTERM ends the process at once, exit status not 0 | `TestSecondSignalEndsTheServerAtOnce` |
 | `/ready` is 503 first, then nothing new arrives, `/health` answers until the end | `TestDrainingServerIsNotReadyButAlive` |
 | Everything that arrived is answered, also what NATS had just sent | `TestShutdownForgetsNothingOnTheWay`, `TestShutdownUnderLoadAnswersEverything`, R `TestServerRestartUnderLoad`, R `TestRollingRestartIsInvisible` |
+| A page that is being sent ends with a last message | `TestShutdownEndsAPage` |
 | `shutdownTimeout` limits it, then exit code 1 | `TestShutdownHasATimeLimit`, `TestDefaultShutdownTimeout` |
 | It also ends during a NATS outage | R `TestShutdownDuringNATSOutage` |
 
