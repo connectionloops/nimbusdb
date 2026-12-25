@@ -49,9 +49,9 @@ func operationName(operationType int) string {
 
 // handleShardOperation is the NATS callback of every shard subscription.
 // It validates the request, checks that the partition key belongs to this shard, and
-// hands the request to the worker that owns the object, without ever
-// blocking: nats.go delivers the messages of one subscription one after the other, so a
-// blocked callback would stall the whole shard. Requests that need no storage access
+// hands the request to the worker that owns the object, without ever blocking: nats.go
+// delivers the messages of one subscription one after the other, so a blocked callback
+// would stall the whole shard. Requests that need no storage access
 // (invalid, not implemented) are answered right here.
 // When the queue of the worker is full the request is refused as busy at once, so that
 // overload is visible to clients instead of turning into growing latency.
@@ -74,16 +74,17 @@ func (s *Server) handleShardOperation(shardID uint64, msg *nats.Msg) {
 		return
 	}
 
-	// A client that calculates another shard than the server would not find its objects
-	// in the order it expects, so a request on the wrong shard is refused, not served.
+	// Requests for one object are only ordered when they all arrive on the same shard.
+	// A client that calculates the shard differently would break that order unnoticed,
+	// so its request is refused.
 	if ShardOf(headers.PartitionKey, s.shardCount) != shardID {
 		s.reply(req, failure(ErrorCodeBadRequest, errWrongShard.Error()))
 		return
 	}
 
-	// The same object always goes to the same worker. The partition key plays no part
-	// in this: an object is its bucket and file name, whatever key a request carries. That is what keeps two requests
-	// for one object from overlapping and keeps them in arrival order.
+	// The same object always goes to the same worker. That is what keeps two requests
+	// for one object from overlapping and keeps them in arrival order. The partition key
+	// plays no part in this: an object is identified by its bucket and file name.
 	queue := s.queues[workerIndex(headers.BucketName, headers.FileName, len(s.queues))]
 	// Counted before the send, because the worker may take the request at once.
 	s.metrics.Queued.Inc()
