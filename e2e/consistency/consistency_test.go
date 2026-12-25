@@ -117,8 +117,10 @@ func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 	gate := lab.GateStorage()
 	db := lab.StartServer(nil).Connect()
 	bucket := db.NewBucket()
-	// The first request for a bucket can need another one to the storage. After this only objects are asked for.
+	// The first request for a bucket can need another one to the storage, for writes and for reads. After this only objects are
+	// asked for.
 	db.Write(bucket, "warm-up", nil).IsAcknowledged()
+	db.Read(bucket, "warm-up").Returns(nil)
 	gate.Close()
 
 	audit := load.NewAudit(t, db.Conn, 2*requests)

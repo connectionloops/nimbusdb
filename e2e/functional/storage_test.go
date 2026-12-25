@@ -87,6 +87,8 @@ func TestStorageErrors(t *testing.T) {
 		{"504/GatewayTimeout", harness.Busy, harness.Busy, harness.Busy, "unavailable"},
 		{"429/TooManyRequests", harness.Busy, harness.Busy, harness.Busy, "unavailable"},
 		{"400/RequestTimeout", harness.Busy, harness.Busy, harness.Busy, "unavailable"},
+		// MinIO says this to everybody when it shuts down.
+		{"499/ClientDisconnected", harness.Busy, harness.Busy, harness.Busy, "unavailable"},
 	}
 	// This group ends when all of its parallel tests have ended.
 	t.Run("answers", func(t *testing.T) {

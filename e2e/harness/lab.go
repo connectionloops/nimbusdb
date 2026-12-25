@@ -296,7 +296,7 @@ func (l *Lab) StartServer(settings Env) *Server {
 // both directly: there nothing excuses a failed start.
 func (s *Server) restartUntilReady() {
 	s.t.Helper()
-	Eventually(s.t, startLimit, "the server is ready or has ended", func() error {
+	eventually(s.t, startLimit, engineInterval, "the server is ready or has ended", func() error {
 		if s.HTTP.IsReady() {
 			return nil
 		}
@@ -363,12 +363,16 @@ func uniquePrefix() string { return fmt.Sprintf("server-%08x", rand.Uint32()) }
 // WaitUntilReady waits until /ready answers 200 and fails early when the process has exited.
 func (s *Server) WaitUntilReady() {
 	s.t.Helper()
+	asked := time.Now()
 	Eventually(s.t, startLimit, "the server is ready", func() error {
 		if s.HTTP.IsReady() {
 			return nil
 		}
-		if !s.IsRunning() {
-			s.t.Fatalf("the server exited during startup")
+		if time.Since(asked) > engineInterval {
+			if !s.IsRunning() {
+				s.t.Fatalf("the server exited during startup")
+			}
+			asked = time.Now()
 		}
 		return errors.New("/ready does not answer 200")
 	})

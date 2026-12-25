@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -30,10 +31,23 @@ var engine = sync.OnceValue(func() string {
 	return "podman"
 })
 
+// engineLimit bounds every container command, also one that has to download an image first. An engine that no longer answers
+// must fail the test and not collect more and more commands that wait for it.
+const engineLimit = 3 * time.Minute
+
+// engineInterval is the pause between two questions to the engine about the same container. Each is a program of its own and a
+// new connection to the engine, so tests that wait must not ask as often as they ask the server.
+const engineInterval = 500 * time.Millisecond
+
 // runEngine runs one container command and returns its trimmed output.
 func runEngine(args ...string) (string, error) {
-	output, err := exec.Command(engine(), args...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), engineLimit)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, engine(), args...).CombinedOutput()
 	text := strings.TrimSpace(string(output))
+	if ctx.Err() != nil {
+		return text, fmt.Errorf("%s %s: no answer within %v", engine(), args[0], engineLimit)
+	}
 	if err != nil {
 		return text, fmt.Errorf("%s %s: %w: %s", engine(), args[0], err, text)
 	}
@@ -49,6 +63,8 @@ type Container struct {
 
 	// t is the test that owns the container.
 	t testing.TB
+	// paused is true between Pause and Unpause.
+	paused bool
 }
 
 // containerSpec describes a container before it runs.
@@ -162,7 +178,9 @@ func portWasTaken(err error) bool {
 //   - stderr: The standard error.
 func (c *Container) Printed() (stdout, stderr string) {
 	c.t.Helper()
-	command := exec.Command(engine(), "logs", c.Name)
+	ctx, cancel := context.WithTimeout(context.Background(), engineLimit)
+	defer cancel()
+	command := exec.CommandContext(ctx, engine(), "logs", c.Name)
 	var out, err strings.Builder
 	command.Stdout, command.Stderr = &out, &err
 	if failure := command.Run(); failure != nil {
@@ -179,8 +197,10 @@ func (c *Container) remove() {
 			c.t.Logf("last log lines of %s, to help you debug:\n%s", c.Name, logs)
 		}
 	}
-	// Both fail when there is nothing to do, which is fine.
-	_, _ = runEngine("unpause", c.Name)
+	if c.paused {
+		_, _ = runEngine("unpause", c.Name)
+	}
+	// This fails when it has already ended, which is fine.
 	_, _ = runEngine("kill", c.Name)
 	if _, err := runEngine("rm", "--force", "--volumes", c.Name); err != nil {
 		c.t.Logf("container %s was left behind: %v", c.Name, err)
@@ -213,10 +233,10 @@ func (c *Container) Start() {
 }
 
 // Pause freezes all processes. Connections stay open but nothing answers, like a hung machine.
-func (c *Container) Pause() { c.t.Helper(); c.must("pause") }
+func (c *Container) Pause() { c.t.Helper(); c.paused = true; c.must("pause") }
 
 // Unpause lets a paused container continue.
-func (c *Container) Unpause() { c.t.Helper(); c.must("unpause") }
+func (c *Container) Unpause() { c.t.Helper(); c.must("unpause"); c.paused = false }
 
 // Terminate sends SIGTERM and does not wait, which is how an orchestrator begins a shutdown.
 func (c *Container) Terminate() { c.t.Helper(); c.Signal("TERM") }
@@ -264,7 +284,7 @@ func (c *Container) IsRunning() bool {
 //   - int: The exit code.
 func (c *Container) ExitCode(limit time.Duration) int {
 	c.t.Helper()
-	Eventually(c.t, limit, c.Name+" exits", func() error {
+	eventually(c.t, limit, engineInterval, c.Name+" exits", func() error {
 		if c.IsRunning() {
 			return errors.New("it is still running")
 		}
@@ -308,6 +328,12 @@ func freePort(t testing.TB) int {
 //   - time.Duration: How long it took.
 func Eventually(t testing.TB, limit time.Duration, what string, check func() error) time.Duration {
 	t.Helper()
+	return eventually(t, limit, 50*time.Millisecond, what, check)
+}
+
+// eventually is Eventually with a pause of the caller's choice between two checks.
+func eventually(t testing.TB, limit, pause time.Duration, what string, check func() error) time.Duration {
+	t.Helper()
 	started := time.Now()
 	for {
 		err := check()
@@ -317,6 +343,6 @@ func Eventually(t testing.TB, limit time.Duration, what string, check func() err
 		if time.Since(started) > limit {
 			t.Fatalf("waited %v until %s: %v", limit, what, err)
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(pause)
 	}
 }

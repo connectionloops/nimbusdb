@@ -49,6 +49,10 @@ go test -count=1 -p 1 -timeout 30m ./...        # everything, one suite after th
 `-count=1` stops Go from showing an old result. `-v` shows the measurements. `-p 1` matters for everything at once:
 suites that run side by side disturb each other's numbers.
 
+The `Makefile` runs at most 8 tests of a suite at the same time (`PARALLEL=4` for fewer). Go alone takes as many as your
+computer has CPUs. If the containers run in a smaller virtual machine, as on a Mac, add `-parallel 8` to the direct commands.
+Do not run several suites side by side there: together they can bring the container engine to a halt.
+
 Before the first test, a suite checks that the shared stack runs the image in `NIMBUS_IMAGE`, so that you never test an
 old server by mistake. It asks the container command for this. The check is left out with `E2E_CONTAINER_CLI=none` and
 for a server on another machine.

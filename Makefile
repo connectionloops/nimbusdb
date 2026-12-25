@@ -14,7 +14,10 @@ GOLANGCI_LINT = github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 GOVULNCHECK = golang.org/x/vuln/cmd/govulncheck@v1.11.0
 ACTIONLINT = github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
-E2E = cd e2e && E2E_CONTAINER_CLI=$(ENGINE) NIMBUS_IMAGE=$(or $(NIMBUS_IMAGE),$(DEV_IMAGE)) go test -count=1 -p 1 -timeout 30m
+# At most 8 tests at the same time. Go would run one for each CPU, but each has containers of its own, and the virtual machine
+# they run in on a Mac is smaller than the Mac.
+PARALLEL ?= $(shell n=$$(getconf _NPROCESSORS_ONLN); [ "$$n" -lt 8 ] && echo "$$n" || echo 8)
+E2E = cd e2e && E2E_CONTAINER_CLI=$(ENGINE) NIMBUS_IMAGE=$(or $(NIMBUS_IMAGE),$(DEV_IMAGE)) go test -count=1 -p 1 -parallel $(PARALLEL) -timeout 30m
 # Without containers: the harness skips what needs them here, and `make e2e` runs that part.
 E2E_UNIT = cd e2e && E2E_CONTAINER_CLI=none go test ./harness/ ./load/
 
