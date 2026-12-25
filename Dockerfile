@@ -1,4 +1,4 @@
-# NimbusDb server image: one static binary, CA certificates and a tiny busybox for the health check.
+# NimbusDb server image: one static binary on Alpine, which brings CA certificates and a shell for debugging.
 #
 #   docker build --build-arg VERSION=v1.2.3 .      release-like build
 #   docker build --build-arg COVER=1 .             server that records statement coverage into GOCOVERDIR
@@ -21,12 +21,8 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath ${COVER:+
     -ldflags="-s -w -X NimbusDb/version.Version=$VERSION -X NimbusDb/version.Commit=$COMMIT -X NimbusDb/version.BuildDate=$BUILD_DATE" \
     -o /nimbusdb .
 
-# Statically linked busybox for the target architecture.
-FROM docker.io/library/busybox:1.38-musl@sha256:d08c8fa1bd2ff48a2e28bab531d5076edf66eed42730a526557206210ebe529c AS busybox
-
-FROM scratch
-COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=busybox /bin/busybox /bin/busybox
+# No RUN below: the image for another architecture is then built without emulation.
+FROM docker.io/library/alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # Owned by root: the runtime user can run the server but not replace it.
 COPY --from=builder /nimbusdb /usr/local/bin/nimbusdb
 
@@ -36,9 +32,9 @@ WORKDIR /
 
 EXPOSE 8080
 
-# busybox wget sends GET. The shell is only needed to read HEALTH_PORT when the container runs.
+# Written as a shell command, so that HEALTH_PORT is read when the container runs.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-    CMD ["/bin/busybox", "sh", "-c", "exec /bin/busybox wget -q -O /dev/null \"http://127.0.0.1:${HEALTH_PORT:-8080}/health\""]
+    CMD wget -q -O /dev/null "http://127.0.0.1:${HEALTH_PORT:-8080}/health"
 
 ENTRYPOINT ["/usr/local/bin/nimbusdb"]
 
