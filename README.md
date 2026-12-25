@@ -12,7 +12,7 @@ NimbusDb is young. Saving and reading single objects works and is tested, also u
 - distributed mode, in which each shard has one owner
 - client libraries
 
-See [Known limits](/devdocs/README.md#known-limits) for the details.
+See [Known limits](devdocs/README.md#known-limits) for the details.
 
 ## Advantages
 
@@ -25,7 +25,7 @@ See [Known limits](/devdocs/README.md#known-limits) for the details.
 
 ### Lightweight & Performant
 
-Built from scratch in Go with minimal resource footprint. Uses NATS as the communication layer: no load balancers, no DNS complexity. You can run several instances, and NATS spreads the requests over them. Until distributed mode exists, the [order of requests](/devdocs/api.md#ordering) is only kept within one instance.
+Built from scratch in Go with minimal resource footprint. Uses NATS as the communication layer: no load balancers, no DNS complexity. You can run several instances, and NATS spreads the requests over them. Until distributed mode exists, the [order of requests](devdocs/api.md#ordering) is only kept within one instance.
 
 ### Optimized Access Patterns
 
@@ -50,25 +50,25 @@ make up
 curl http://localhost:18080/ready
 ```
 
-Then try the examples in the [API Doc](/devdocs/api.md#trying-it-out). `make down` removes everything again.
+Then try the examples in the [API Doc](devdocs/api.md#trying-it-out). `make down` removes everything again.
 
 ## API
 
-See [API Doc](/devdocs/api.md). In short: clients talk to NimbusDb over NATS request-reply. Every request carries a
+See [API Doc](devdocs/api.md). In short: clients talk to NimbusDb over NATS request-reply. Every request carries a
 partition key, and the client sends it to the shard that the key belongs to
-([shards and partition keys](/devdocs/api.md#shards-and-partition-keys)).
+([shards and partition keys](devdocs/api.md#shards-and-partition-keys)).
 
 ## Operation
 
-- [Configuration](/devdocs/config.md): settings, secrets, permissions. Read the [trust model](/devdocs/config.md#trust-model) before you deploy.
-- [Metrics](/devdocs/metrics.md)
+- [Configuration](devdocs/config.md): settings, secrets, permissions. Read the [trust model](devdocs/config.md#trust-model) before you deploy.
+- [Metrics](devdocs/metrics.md)
 
 ## Development
 
-- For running the project locally, see [Local Setup](/devdocs/local_setup.md)
-- If you are interested in contributing, coding standards and style guidelines, see the [Contribution Guide](/devdocs/style_guide.md).
-- For running the tests, see [Testing](/devdocs/testing.md)
-- For Nimbus architecture, please see [Architecture & Dev Docs](/devdocs/README.md)
+- For running the project locally, see [Local Setup](devdocs/local_setup.md)
+- If you are interested in contributing, coding standards and style guidelines, see the [Contribution Guide](devdocs/style_guide.md).
+- For running the tests, see [Testing](devdocs/testing.md)
+- For Nimbus architecture, please see [Architecture & Dev Docs](devdocs/README.md)
 
 ## Credits
 

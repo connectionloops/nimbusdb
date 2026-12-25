@@ -4,7 +4,7 @@ This guide will help you set up the NimbusDb project on your local machine.
 
 ## Prerequisites
 
-- **Go**, in the version that [`.tool-versions`](/.tool-versions) names
+- **Go**, in the version that [`.tool-versions`](../.tool-versions) names
 - **Podman** or **Docker** with a compose command, for the local stack and the end-to-end tests
 - `make` and `curl`
 - [shellcheck](https://www.shellcheck.net/), only for `make lint`
@@ -68,7 +68,7 @@ NimbusDb is ready:
 curl http://localhost:18080/ready
 ```
 
-Now send requests with the [examples in the API doc](/devdocs/api.md#trying-it-out).
+Now send requests with the [examples in the API doc](api.md#trying-it-out).
 
 | Service | Address | Change the port with |
 | --- | --- | --- |
@@ -84,7 +84,7 @@ settings you can change at the top of `compose.yaml`.
 
 ## Run from source
 
-[`.config.yml`](/.config.yml) matches the local stack. Stop the server container first, otherwise NATS shares the requests
+[`.config.yml`](../.config.yml) matches the local stack. Stop the server container first, otherwise NATS shares the requests
 between both servers:
 
 ```bash
@@ -99,7 +99,7 @@ This server uses port 8080 for health and metrics. Stop it with Ctrl+C.
 
 ## Configuration and secrets
 
-All settings are described in [Configuration](/devdocs/config.md). Never put real secrets into `.config.yml`. Set them as
+All settings are described in [Configuration](config.md). Never put real secrets into `.config.yml`. Set them as
 environment variables, which win over the file, best from a secret manager.
 
 If you are a Connection Loops employee, the Doppler project is already set up in `doppler.yaml`:
@@ -120,7 +120,7 @@ make lint       # linters for Go, workflows and scripts
 make ci         # everything a pull request has to pass
 ```
 
-More about tests in [Testing](/devdocs/testing.md).
+More about tests in [Testing](testing.md).
 
 ## Run on a real Docker engine
 
@@ -150,7 +150,7 @@ They were removed in asdf 0.16. Use `asdf install`, and `asdf set` to change a v
 
 **`make up` fails because a port is in use**<br />
 Set another port, for example `NIMBUS_HEALTH_PORT=28080 make up`. The end-to-end tests then need the matching `E2E_*`
-settings from [e2e/README.md](/e2e/README.md#settings).
+settings from [e2e/README.md](../e2e/README.md#settings).
 
 **`make up` does not get ready**<br />
 Look at the logs of the server and of the one-shot container that prepares MinIO:
@@ -168,11 +168,11 @@ No server is running, the subject prefix is different, or the shard id is not be
 
 **A request is answered with 400 and "wrong shard"**<br />
 Every request needs a `partitionKey` header and has to go to the shard of that key. The examples in the
-[API doc](/devdocs/api.md#operations) use a key that fits the 16 shards of the local stack. For your own keys, or after
-you changed `SHARD_COUNT`, [calculate the shard](/devdocs/api.md#how-to-calculate-the-shard).
+[API doc](api.md#operations) use a key that fits the 16 shards of the local stack. For your own keys, or after
+you changed `SHARD_COUNT`, [calculate the shard](api.md#how-to-calculate-the-shard).
 
 **`nats` talks to the wrong server or reports a problem with credentials**<br />
-Use the helper from the [API doc](/devdocs/api.md#trying-it-out), which ignores your selected context. Also unset `NATS_CREDS`
+Use the helper from the [API doc](api.md#trying-it-out), which ignores your selected context. Also unset `NATS_CREDS`
 for the CLI: it expects a path there, NimbusDb expects the content.
 
 **A second checkout on the same machine**<br />
@@ -186,7 +186,7 @@ make up
 make down
 ```
 
-The end-to-end tests then need the matching `E2E_*` settings from [e2e/README.md](/e2e/README.md#settings).
+The end-to-end tests then need the matching `E2E_*` settings from [e2e/README.md](../e2e/README.md#settings).
 
 ## Additional Resources
 

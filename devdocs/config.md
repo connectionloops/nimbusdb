@@ -36,10 +36,10 @@ All instances that serve the same subject prefix must use the same `shardCount` 
 
 | YAML | Environment variable | Default | Rule | Meaning |
 | --- | --- | --- | --- | --- |
-| `shardCount` | `SHARD_COUNT` | `16` | 1 to 256 | Number of shards. Clients and server calculate the [shard of a partition key](/devdocs/api.md#shards-and-partition-keys) from it. Decide it once: with another value most keys belong to another shard, and clients that still use the old one are [refused with 400](/devdocs/api.md#when-the-shard-count-changes). |
+| `shardCount` | `SHARD_COUNT` | `16` | 1 to 256 | Number of shards. Clients and server calculate the [shard of a partition key](api.md#shards-and-partition-keys) from it. Decide it once: with another value most keys belong to another shard, and clients that still use the old one are [refused with 400](api.md#when-the-shard-count-changes). |
 | `healthPort` | `HEALTH_PORT` | `8080` | 1 to 65535 | Port for `/health`, `/ready` and `/metrics`. In a container set it with `HEALTH_PORT`: the health check of the image reads only that variable, not the YAML file. |
 | `logLevel` | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn` or `error`, in any case | Logs go to stderr: readable text on a terminal, JSON otherwise |
-| `shutdownTimeout` | `SHUTDOWN_TIMEOUT` | `25s` | at least `1ms` | Limit for the whole [shutdown](/devdocs/README.md#shutdown) |
+| `shutdownTimeout` | `SHUTDOWN_TIMEOUT` | `25s` | at least `1ms` | Limit for the whole [shutdown](README.md#shutdown) |
 
 ### Object store
 
@@ -61,7 +61,7 @@ All instances that serve the same subject prefix must use the same `shardCount` 
 | --- | --- | --- | --- | --- |
 | `nats.url` | `NATS_URL` | `nats://localhost:4222` | valid URLs | One URL, or several separated by commas. The scheme `nats://` can be left out (`nats:4222`), but from the second URL on, one with credentials needs it. |
 | `nats.creds` | `NATS_CREDS` | - | content of a creds file | See [Secrets](#secrets) |
-| `nats.subjectPrefix` | `NATS_SUBJECT_PREFIX` | `nimbus` | tokens of ASCII letters, digits, `_`, `-` and `:`, separated by single dots | Start of all [subjects](/devdocs/api.md) |
+| `nats.subjectPrefix` | `NATS_SUBJECT_PREFIX` | `nimbus` | tokens of ASCII letters, digits, `_`, `-` and `:`, separated by single dots | Start of all [subjects](api.md) |
 
 ### Request processing
 
@@ -82,7 +82,7 @@ Things to keep in mind when you change them:
 
 ### Example
 
-[`.config.yml`](/.config.yml) holds every setting and works with the local stack.
+[`.config.yml`](../.config.yml) holds every setting and works with the local stack.
 
 ## Command-line arguments
 
@@ -125,7 +125,7 @@ two places only:
 If two groups of clients must not see each other's data, give each its own NimbusDb with its own subject prefix, its own NATS
 permissions and its own MinIO key.
 
-[`deploy/compose/`](/deploy/compose) contains working examples of everything below: `nats.conf` and `storage-policy.json`.
+[`deploy/compose/`](../deploy/compose) contains working examples of everything below: `nats.conf` and `storage-policy.json`.
 
 ### NATS
 
@@ -134,7 +134,7 @@ permissions and its own MinIO key.
 | NimbusDb | `{prefix}.config.getShardCount` and `{prefix}.shards.*.op` | nothing, plus `allow_responses` for one reply per request |
 | Client | its own inbox | `{prefix}.config.getShardCount` and `{prefix}.shards.*.op` |
 
-- The subscriptions can be narrowed to the queue groups in [the API](/devdocs/api.md):
+- The subscriptions can be narrowed to the queue groups in [the API](api.md):
   `"nimbus.shards.*.op shard-owners"`.
 - NATS lets `allow_responses` expire after 2 minutes by default. Set a longer `ttl` if `db.requestTimeout` is longer.
 - A client must not be able to subscribe to the shard subjects, or it can answer in place of NimbusDb.
@@ -167,4 +167,4 @@ Restrict the resources to the buckets of this instance, for example `arn:aws:s3:
 
 Create buckets yourself until NimbusDb can do it, with versioning if you want to keep overwritten data for a while. With
 versioning, also set lifecycle rules, otherwise old versions stay forever.
-[`storage-setup.sh`](/deploy/compose/storage-setup.sh) does all of this with `mc`, with the same rules that NimbusDb will use.
+[`storage-setup.sh`](../deploy/compose/storage-setup.sh) does all of this with `mc`, with the same rules that NimbusDb will use.

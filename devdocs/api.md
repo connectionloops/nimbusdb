@@ -2,7 +2,7 @@
 
 Nimbus uses NATS request-reply to accept read, write and other requests. This document is the complete wire contract:
 everything a client, or another server implementation, has to agree on. The end-to-end tests
-([e2e/README.md](/e2e/README.md)) check it against a running server.
+([e2e/README.md](../e2e/README.md)) check it against a running server.
 
 `{prefix}` is the setting `nats.subjectPrefix`, by default `nimbus`.
 
@@ -15,7 +15,7 @@ All instances subscribe with these queue groups, so NATS gives each request to e
 
 ## Trying it out
 
-The examples run against the local stack (`make up`, see [Local Setup](/devdocs/local_setup.md)) and need the
+The examples run against the local stack (`make up`, see [Local Setup](local_setup.md)) and need the
 [NATS CLI](https://github.com/nats-io/natscli). Define this helper first:
 
 ```bash
@@ -164,7 +164,7 @@ has another cause and a retry will not help.
 ### Shard owners
 
 Today every instance serves all shards. The plan is that each shard gets exactly one owner; see
-[Planned: shard ownership](/devdocs/README.md#planned-shard-ownership). Nothing in this contract changes for clients when
+[Planned: shard ownership](README.md#planned-shard-ownership). Nothing in this contract changes for clients when
 that happens.
 
 ## Requests
@@ -419,8 +419,8 @@ nimbusStatus: 501
 
 ## For server implementers
 
-How this server processes requests is described in the [architecture](/devdocs/README.md). Apart from the rules above, a
-second implementation also has to match the [configuration](/devdocs/config.md), the HTTP endpoints and the
-[metrics](/devdocs/metrics.md). The process exits with code 1 on every failure: invalid arguments or configuration, a
+How this server processes requests is described in the [architecture](README.md). Apart from the rules above, a
+second implementation also has to match the [configuration](config.md), the HTTP endpoints and the
+[metrics](metrics.md). The process exits with code 1 on every failure: invalid arguments or configuration, a
 failed start, a NATS connection that is closed for good, and a shutdown that did not finish in time. It exits with code 0
-after a clean shutdown and after `--help` and `--version`. See [Testing](/devdocs/testing.md#test-another-implementation) for how to check it.
+after a clean shutdown and after `--help` and `--version`. See [Testing](testing.md#test-another-implementation) for how to check it.

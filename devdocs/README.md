@@ -1,11 +1,11 @@
 # Nimbus Architecture and Development Documents
 
-- [API](/devdocs/api.md): the wire contract for clients and other server implementations
-- [Configuration](/devdocs/config.md): settings, secrets and permissions
-- [Metrics](/devdocs/metrics.md): what is measured, queries and alerts
-- [Local Setup](/devdocs/local_setup.md): run Nimbus on your machine
-- [Testing](/devdocs/testing.md): unit tests, benchmarks, end-to-end suites
-- [Style Guide](/devdocs/style_guide.md): conventions for contributors
+- [API](api.md): the wire contract for clients and other server implementations
+- [Configuration](config.md): settings, secrets and permissions
+- [Metrics](metrics.md): what is measured, queries and alerts
+- [Local Setup](local_setup.md): run Nimbus on your machine
+- [Testing](testing.md): unit tests, benchmarks, end-to-end suites
+- [Style Guide](style_guide.md): conventions for contributors
 
 The rest of this page explains how the server works.
 
@@ -26,7 +26,7 @@ client <── NATS ─────┴──────────────
 1. NATS delivers the message to the callback of its shard subscription. The callback notes the time, then checks headers and
    names. Invalid requests and collection operations are answered right there.
 2. The callback calculates the shard of the partition key, the same way the client did
-   ([XXH64 mod shardCount](/devdocs/api.md#how-to-calculate-the-shard), in `db/shard.go`). A request that arrived on another
+   ([XXH64 mod shardCount](api.md#how-to-calculate-the-shard), in `db/shard.go`). A request that arrived on another
    shard is answered with 400.
 3. The callback picks a worker by hashing the bucket and the file name (FNV-1a), and puts the request into the queue of that
    worker without ever waiting. This hash is internal and has nothing to do with the shard: the partition key plays no
@@ -43,7 +43,7 @@ A panic while a worker handles a request is logged with its stack and answered w
 
 - **Limited concurrency.** At most `db.workerCount` storage operations run at the same time.
 - **Order.** The same object always goes to the same worker, so two requests for one object never overlap and keep the
-  order in which their shard subscription received them. [Ordering](/devdocs/api.md#ordering) lists the limits.
+  order in which their shard subscription received them. [Ordering](api.md#ordering) lists the limits.
 
 ### Backpressure
 
@@ -61,13 +61,13 @@ Callbacks never block, so this should not happen. `nimbusdb_dropped_messages_tot
   checks atomically.
 - The MinIO library tries reads and plain writes up to three times, always within the deadline. A create-only write is
   sent once: a retry could find the object its own first attempt created and report a conflict that is none. See
-  [the API](/devdocs/api.md#409-on-a-create-only-write).
+  [the API](api.md#409-on-a-create-only-write).
 
 ## Startup
 
 In this order, and each failure ends the process with exit code 1:
 
-1. Read arguments and [configuration](/devdocs/config.md).
+1. Read arguments and [configuration](config.md).
 2. Connect to NATS.
 3. Check that the object store answers and accepts the key (at most 10 s).
 4. Start the workers and subscribe. NimbusDb waits for the NATS server to confirm, so a denied subscription is a failure.
@@ -98,7 +98,7 @@ The connection reconnects without limit, also after repeated login errors. An in
 which NATS refuses its credentials, and is back as soon as NATS accepts them again. NimbusDb reads its credentials once at
 startup: new credentials need a restart.
 Subscriptions are restored automatically. Requests sent during the outage never arrive, and replies can be lost, so clients
-need [timeouts and retries](/devdocs/api.md#status-codes).
+need [timeouts and retries](api.md#status-codes).
 
 If the connection is ever closed for good, the process shuts down and exits with code 1.
 
@@ -110,7 +110,7 @@ All on `healthPort`, for GET and HEAD:
 | --- | --- |
 | `/health` | 200 while the process is alive. Use it for liveness. |
 | `/ready` | 200 while NATS is connected and no shutdown is running, otherwise 503. Use it for readiness. |
-| `/metrics` | [Metrics](/devdocs/metrics.md) |
+| `/metrics` | [Metrics](metrics.md) |
 
 Every other path is answered with 404.
 
@@ -130,7 +130,7 @@ out at the same moment. The outage shows in 503 replies and in the metrics inste
 | `health` | The HTTP server |
 | `version` | Build information |
 | `internal/s3fake` | A small object store for unit tests |
-| `e2e` | [End-to-end tests](/e2e/README.md), a separate Go module |
+| `e2e` | [End-to-end tests](../e2e/README.md), a separate Go module |
 | `deploy/compose` | Files for the local stack in `compose.yaml` |
 
 `db` knows the object store only through the interface `db.Store`, and `app` is the only package that knows all the others.
@@ -143,7 +143,7 @@ out at the same moment. The outage shows in 503 replies and in the metrics inste
 The number of shards is fixed, and there are more shards than nodes. In distributed mode a Raft metadata cluster assigns
 each shard to exactly one data node, the **shard owner**. Only the owner subscribes to `{prefix}.shards.{shardId}.op`, so
 all requests of a shard are processed by one node, in the order in which they arrive. That closes the gap that several
-instances leave today: [order across instances](/devdocs/api.md#ordering).
+instances leave today: [order across instances](api.md#ordering).
 
 When nodes join, leave or fail, the metadata cluster assigns shards again. The list of shards a node serves therefore
 changes while it runs. It is runtime state, not configuration: it starts empty, is filled by the assignment, and is not
@@ -152,7 +152,7 @@ stored anywhere on the node.
 What is already in place for this:
 
 - Clients send every request to the subject of one shard, calculated from the
-  [partition key](/devdocs/api.md#shards-and-partition-keys), and the server checks it. Clients will not have to change.
+  [partition key](api.md#shards-and-partition-keys), and the server checks it. Clients will not have to change.
 - The server subscribes per shard, with the shard ids from `configurations.State`. In single mode that state holds all
   shards from the start and never changes.
 - The queue group of the shard subscriptions is already called `shard-owners`.
@@ -167,16 +167,16 @@ What is missing: the metadata cluster, the assignment, and subscribing and unsub
   other. Fixing this needs shard ownership, that is, distributed mode.
 - **One key per object is not enforced.** The server checks that a partition key belongs to its shard, but it cannot
   notice two clients that use different keys for the same object. See
-  [the API](/devdocs/api.md#what-the-server-checks-and-what-it-cannot-notice).
+  [the API](api.md#what-the-server-checks-and-what-it-cannot-notice).
 - **No collection operations.** Types 2 and 3 are answered with 501.
 - **No way to create buckets.** `CreateBucket` in `blob` sets up versioning and cleanup, but no request reaches it. The two
-  cleanup settings therefore have no effect. See [Buckets](/devdocs/config.md#buckets).
-- **Object size.** An object must fit into one NATS message. See [Sizes](/devdocs/api.md#sizes).
-- **No access control of its own.** See the [trust model](/devdocs/config.md#trust-model).
+  cleanup settings therefore have no effect. See [Buckets](config.md#buckets).
+- **Object size.** An object must fit into one NATS message. See [Sizes](api.md#sizes).
+- **No access control of its own.** See the [trust model](config.md#trust-model).
 - **Tested with MinIO only.** Another S3 compatible store must support `If-None-Match: *` on PUT.
 
 ## Releases
 
 A push to `main` runs all checks and then publishes `connectionloops/nimbusdb` to Docker Hub for amd64 and arm64, as
 `latest` and under a new version. The version comes from the commit messages, see the
-[Style Guide](/devdocs/style_guide.md#commit-messages).
+[Style Guide](style_guide.md#commit-messages).
