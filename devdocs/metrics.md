@@ -48,8 +48,8 @@ that must work for every implementation on them. Of the process metrics, every i
 
 ### Labels
 
-- `operation` of requests: `write`, `read`, `collection_write`, `collection_read`, `get_shard_count`, or `unknown` when the
-  `type` header is missing or invalid.
+- `operation` of requests: `write`, `read`, `collection_write` and `collection_read` for the
+  [four operations](api.md#the-four-operations), `get_shard_count`, or `unknown` when the `type` header is missing or invalid.
 - `status`: the [status codes](api.md#status-codes) of the API.
 - `operation` of storage calls: `read`, `write`, or `write_if_absent` for writes with `overwrite: false`.
 - `result` of storage calls: `ok`, `not_found`, `already_exists`, `too_large`, `access_denied` (the storage key may not

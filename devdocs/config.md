@@ -48,10 +48,24 @@ All instances that serve the same subject prefix must use the same `shardCount` 
 
 | YAML | Environment variable | Default | Rule | Meaning |
 | --- | --- | --- | --- | --- |
-| `shardCount` | `SHARD_COUNT` | `16` | 1 to 256 | Number of shards. Clients and server calculate the [shard of a file name](api.md#how-to-calculate-the-shard) from it. Decide it once: with another value most file names belong to another shard, and clients that still use the old one are [refused with 400](api.md#when-the-shard-count-changes). The planned [distributed mode](README.md#planned-shard-ownership) needs more shards than nodes. |
+| `shardCount` | `SHARD_COUNT` | `16` | 1 to 256 | Number of shards. Clients and server calculate the [shard of a file name](api.md#how-to-calculate-the-shard) from it. See [Choosing the shard count](#choosing-the-shard-count). |
 | `healthPort` | `HEALTH_PORT` | `8080` | 1 to 65535 | Port for `/health`, `/ready` and `/metrics`. In a container set it with `HEALTH_PORT`: the health check of the image reads only that variable, not the YAML file. |
 | `logLevel` | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn` or `error`, in any case | Logs go to stderr: readable text on a terminal, JSON otherwise |
 | `shutdownTimeout` | `SHUTDOWN_TIMEOUT` | `25s` | at least `1ms` | Limit for the whole [shutdown](README.md#shutdown) |
+
+#### Choosing the shard count
+
+The rule is: **more shards than nodes you will ever run.** A node is one running NimbusDb process. 16 is fine to start, and 256
+is the maximum. The rule matters for the planned [distributed mode](README.md#planned-shard-ownership), in which the nodes
+divide the shards among themselves. NimbusDb does not check it.
+
+You can change the shard count later:
+
+- The stored objects do not move, and nothing has to be converted.
+- Restart all instances with the new value. Do not let old and new values run side by side: an instance refuses
+  most requests that were calculated with the other value.
+- Clients that still use the old value get a 400 or "no responders", and then
+  [ask for the new one](api.md#when-the-shard-count-changes).
 
 ### Object store
 

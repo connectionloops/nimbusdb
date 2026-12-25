@@ -11,7 +11,7 @@ object in a bucket of your object store, such as MinIO.
 
 NimbusDb is young. Saving and reading single objects works and is tested, also under overload and during outages. Not there yet:
 
-- collections, for reading many objects in the order in which they were inserted (temporal streaming)
+- collections (temporal streaming), with the operations [line write and line read](devdocs/api.md#the-four-operations)
 - distributed mode, in which each [shard](devdocs/api.md#shard) has one owner, so that several instances
   keep the order of requests too
 - client libraries: until then you need a NATS library and [a few steps](devdocs/api.md#writing-a-client)
@@ -39,9 +39,9 @@ Nimbus is made for workloads matching these patterns:
 
    - People often underestimate this usecase. It is quite versatile and many workloads can be fit into this.
 
-2. **Temporal streaming** (planned): Stream objects from collections in insertion timestamp order. e.g. get all activities performed by a user.
+2. **Temporal streaming** (planned, as line write and line read): Stream objects from collections in insertion timestamp order. e.g. get all activities performed by a user.
 
-**Ideal use cases**: Event sourcing, audit trails, time-series logs, document stores, and any workload where data is append-heavy with lookups by a single Id. Where you need to read many objects in order, as event sourcing often does, you have to wait for temporal streaming.
+**Ideal use cases**: Event sourcing, audit trails, time-series logs, document stores, and any workload where data is append-heavy with lookups by a single Id.
 
 If you have a workload that can fit into these criteria, you can benefit by using Nimbus to achieve massive scale at extremely low cost.
 

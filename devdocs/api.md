@@ -62,7 +62,7 @@ the same name, so other S3 tools can find it too.
 
 ### Shard
 
-A shard is one of a fixed number of numbered lanes for requests, 16 by default. The file name decides which lane a request
+A shard is one of several numbered lanes for requests. There are 16 by default. The file name decides which lane a request
 takes, so all requests for one object use the same shard. The client calculates the number, because it has to send the request
 to the subject of that shard. See [How to calculate the shard](#how-to-calculate-the-shard).
 
@@ -72,20 +72,38 @@ to the subject of that shard. See [How to calculate the shard](#how-to-calculate
 - **What about hot spots?** All requests for one file name go to one shard, and in an instance to one
   [worker](README.md#why-workers), which handles one request at a time. A shard cannot be split. Different file names spread
   over the shards by themselves.
+- **How many do I need?** 16 is fine to start, and you can change it later. See [Choosing the shard count](config.md#choosing-the-shard-count).
 - **Where the comparison stops:** a partition holds data, a shard does not. All shards lead to the same buckets.
 
-### Operation
+### The four operations
 
-The header `type` says what to do, like the method of an HTTP request:
+An object is always one whole file. NimbusDb creates, replaces or reads whole files. It never changes a part of a file, and
+it never adds anything to a file.
 
-- `0` **saves** an object. By default this replaces an object that already exists, like an "upsert". With the header
-  `overwrite: false` it is a **create-only** write, like an SQL `INSERT`: it fails with 409 if the object exists. Use it when
-  an object must never change, such as an entry of an audit trail, or when only one of several clients may win.
-- `1` **reads** an object.
-- `2` and `3` are reserved for **collections**, which are planned and not available: groups of objects that you can stream
-  in the order in which they were inserted, for example all activities of one user.
+| `type` | Name | What it does | State |
+| --- | --- | --- | --- |
+| `0` | **Point write** | Creates one file, or replaces it as a whole | available |
+| `1` | **Point read** | Reads one file | available |
+| `2` | **Line write** | Saves the next object of a series as a new file of its own. The files written before are not touched. | planned |
+| `3` | **Line read** | Reads the files of a series one after another, in the order in which they were written | planned |
 
-The operations on a single object are also called *point write* and *point read*.
+"Line" means one object after another, like people waiting in a line. It does not mean a line of text in a file. In the
+laboratory, the result of a visit is a point, and the activities of a patient are a line:
+
+```
+Point   visit 42                    [file]                      one name, one file
+
+Line    activities of patient 7     [file 1] [file 2] [file 3]  a series of files
+                                                      [file 4]  the next line write adds a new file
+```
+
+- **Create-only:** a point write with the header `overwrite: false` never replaces a file. Like an SQL `INSERT`, it fails with
+  409 if the object exists. Use it when an object must never change, such as an entry of an audit trail, or when only one of
+  several clients may win.
+- **Collection:** the series of files that line operations work on. The code, the metrics and the text of the 501 reply call
+  the line operations "collection write" and "collection read".
+- **Planned, not built:** line write and line read are the next thing to be built. Today they are answered with 501. NimbusDb
+  will keep a list of the files of each collection, the *manifest*, so that a line read knows the files and their order.
 
 ### NATS: subject, reply and queue group
 
@@ -197,7 +215,7 @@ nimbusStatus: 400
 {"error":"wrong shard for this 'fileName' header: the shard id is XXH64 of the file name, without its leading slash, modulo the shard count, calculated with unsigned numbers","status":400}
 ```
 
-**Try a collection operation,** which does not exist yet:
+**Try a line read,** which does not exist yet:
 
 ```bash
 nimbus nimbus.shards.1.op -H type:3 ""
@@ -252,7 +270,7 @@ The answer is `{"shardCount":16}`, with the number of shards of the server.
 
 ### Shards
 
-There is a fixed number of shards, with shard ids from 0 to shardCount - 1. Each shard has its own subject. **The client
+The number of shards is a setting of the server, 16 by default, with shard ids from 0 to shardCount - 1. Each shard has its own subject. **The client
 chooses the shard**: for every point write and point read it calculates the shard of the file name, and publishes to the
 subject of that shard. The server repeats the calculation and refuses a request that arrives on the wrong shard.
 
@@ -331,10 +349,10 @@ A shard id outside the range has no subscriber. NATS answers "no responders".
 
 #### When the shard count changes
 
-The shard count is a setting of the server, and it should not change while clients are running: with another count most
-file names belong to another shard. The stored objects are not affected.
+The [shard count](config.md#choosing-the-shard-count) can be changed later. With another count most file names belong to
+another shard. The stored objects are not affected.
 
-If it does change, a client that still uses the old count gets a 400 for the names whose shard has moved, or "no responders"
+After a change, a client that still uses the old count gets a 400 for the names whose shard has moved, or "no responders"
 for a shard that no longer exists. So after a 400 or "no responders", ask for the [shard count](#get-shard-count) again. If it
 has changed, calculate the shard again and retry once. If it has not, the 400 has another cause and a retry will not help.
 
@@ -350,10 +368,10 @@ that happens.
 
 | `type` | Operation | State |
 | --- | --- | --- |
-| `0` | [Save an object (point write)](#0-save-an-object-point-write) | available |
-| `1` | [Read an object (point read)](#1-read-an-object-point-read) | available |
-| `2` | Collection write | [reserved](#2-and-3-collection-operations) |
-| `3` | Collection read | [reserved](#2-and-3-collection-operations) |
+| `0` | [Point write](#0-point-write): save one object | available |
+| `1` | [Point read](#1-point-read): read one object | available |
+| `2` | [Line write](#2-and-3-line-write-and-line-read) | reserved |
+| `3` | [Line read](#2-and-3-line-write-and-line-read) | reserved |
 
 #### Headers
 
@@ -417,24 +435,24 @@ directly, or after `max_payload` was lowered.
 **Requester**: NimbusDb client<br />
 **Responder**: Shard owner (today every instance owns all shards)
 
-[Trying it out](#trying-it-out) has an example of each.
+[The four operations](#the-four-operations) explains the idea, and [Trying it out](#trying-it-out) has examples.
 
-#### 0. Save an object (point write)
+#### 0. Point write
 
-This is a point write: only one object ever lives under this path, and no metadata is involved. The object can still be an
+Saves one object. Only one object ever lives under this path, and no metadata is involved. The object can still be an
 array. It just means that it is a single file on the object store.
 
 - The body is the data, typically the MsgPack value of the object. The server stores the bytes and never parses them.
   An empty body is valid and creates an empty object.
 - By default an existing object is replaced. With `overwrite: false` the write only succeeds if there is no object.
 
-#### 1. Read an object (point read)
+#### 1. Point read
 
 Returns the latest version of one object. The request body is ignored.
 
-#### 2. and 3. Collection operations
+#### 2. and 3. Line write and line read
 
-Reserved for writing to and streaming from collections. They are not implemented: every request with type 2 or 3 is
+Reserved for writing to and reading from collections. They are not implemented: every request with type 2 or 3 is
 answered with 501, whatever its other headers say. Those headers have no defined meaning yet, and the shard is
 not checked.
 
@@ -472,7 +490,7 @@ A message without a reply subject is processed like any other, but the result go
 | 409 | `overwrite` is `false` and the object exists | No, but see [below](#409-on-a-create-only-write) |
 | 413 | The object is too large for one reply | No |
 | 500 | Unexpected failure | At most a few times |
-| 501 | Collection operations are not implemented | No |
+| 501 | Line operations are not implemented | No |
 | 503 | The server is busy, the request took too long, or the object store is unreachable or too busy itself | Yes, with growing, randomised pauses |
 
 Two outcomes come from NATS and have no `nimbusStatus`:

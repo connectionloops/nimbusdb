@@ -28,7 +28,7 @@ client <── NATS ─────┴──────────────
 ## Request path
 
 1. NATS delivers the message to the callback of its shard subscription. The callback notes the time, then checks headers and
-   names. Invalid requests and collection operations are answered right there.
+   names. Invalid requests and line operations are answered right there.
 2. The callback calculates the shard of the file name, the same way the client did
    ([XXH64 mod shardCount](api.md#how-to-calculate-the-shard), in `db/shard.go`). A request that arrived on another
    shard is answered with 400.
@@ -145,8 +145,7 @@ out at the same moment. The outage shows in 503 replies and in the metrics inste
 > **Planned, not built.** This section describes the design NimbusDb is heading for, called *distributed mode*. Today
 > there is only *single mode*: every instance serves all shards, and `--mode distributed` is refused at startup.
 
-The number of shards is fixed, and there are more shards than nodes. A node is one running NimbusDb process. In
-distributed mode a metadata cluster, a group of processes that agree with each other by the
+There are always more shards than nodes. A node is one running NimbusDb process. In distributed mode a metadata cluster, a group of processes that agree with each other by the
 [Raft](https://raft.github.io) protocol, assigns each shard to exactly one data node, the **shard owner**. Only the
 owner subscribes to `{prefix}.shards.{shardId}.op`, so all requests of a shard are processed by one node, and those
 for one object in the order in which they arrive. That closes the gap that several instances leave today:
@@ -171,8 +170,8 @@ What is missing: the metadata cluster, the assignment, and subscribing and unsub
 - **No order across instances.** Several instances can share the load, but then requests for one object can overtake each
   other. Fixing this needs distributed mode, see [Planned: shard ownership](#planned-shard-ownership).
 - **No cache.** Every read goes to the object store.
-- **Only saving and reading single objects.** There is no request to delete, list or search files. Collection operations
-  (types 2 and 3) are planned and answered with 501.
+- **Only saving and reading single objects.** There is no request to delete, list or search files. [Line write and
+  line read](api.md#the-four-operations) (types 2 and 3) are the next thing to be built. Until then they are answered with 501.
 - **No way to create buckets.** `CreateBucket` in `blob` sets up versioning and cleanup, but no request reaches it. The two
   cleanup settings therefore have no effect. See [Buckets](config.md#buckets).
 - **Object size.** An object must fit into one NATS message. See [Sizes](api.md#sizes).
