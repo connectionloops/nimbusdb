@@ -346,6 +346,28 @@ func Repeat() Intercept {
 	}
 }
 
+// Stray is a treatment: the server gets an answer at once, and the storage gets the request a little later.
+//
+// params:
+//   - pause: How much later.
+//   - landed: Gets a call when the storage has dealt with the request.
+//   - respond: Answers the server, for example Answer, or breaks the connection.
+//
+// return:
+//   - Intercept: The treatment.
+func Stray(pause time.Duration, landed func(), respond Intercept) Intercept {
+	return func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
+		body, _ := io.ReadAll(request.Body)
+		again := request.Clone(context.Background())
+		again.Body = io.NopCloser(bytes.NewReader(body))
+		time.AfterFunc(pause, func() {
+			defer landed()
+			forward(httptest.NewRecorder(), again)
+		})
+		respond(answer, request, forward)
+	}
+}
+
 // LateRequest is a request that got stuck in the network. The server has long given up when it reaches the storage.
 type LateRequest struct {
 	// caught is closed when the request is here.
@@ -367,8 +389,8 @@ func (g *Gate) Postpone(method, bucket, key string) *LateRequest {
 	return g.catch(method, bucket, key, func(_ http.ResponseWriter, request *http.Request) { <-request.Context().Done() })
 }
 
-// Detour catches the next request for a key and breaks its connection at once, so that the server can try again while the
-// first request is still on its way.
+// Detour catches the next request for a key and breaks its connection at once. The request is still on its way, and a server
+// that sends it again must not take the second one for the only one.
 //
 // params:
 //   - t: The running test.

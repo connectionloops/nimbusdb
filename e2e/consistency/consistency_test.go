@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,6 +212,90 @@ func TestLastWriteWinsAcrossInstances(t *testing.T) {
 		first.Storage.Holds(bucket, harness.Point("object"), body)
 		reader.Read(bucket, "object").Returns(body)
 	}
+}
+
+// TestAcknowledgedWritesAreNeverUndone lets every fifth write get lost on the way: the connection breaks, or something answers
+// that is no storage. The write itself arrives later, often after the next one. Clients wait for each reply. A write that ended
+// with 503 or 500 may show up whenever it likes, but an acknowledged one must never give way to an older acknowledged one,
+// neither in a read nor in the storage. That needs a server that sends every write exactly once: if it tried again and said
+// 200, the first try could still replace what the client wrote afterwards.
+func TestAcknowledgedWritesAreNeverUndone(t *testing.T) {
+	t.Parallel()
+	const clients, objects, rounds = 16, 10, 15
+	lab := harness.CalmLab(t)
+	gate := lab.GateStorage()
+	db := lab.StartServer(nil).Connect()
+	bucket := db.NewBucket()
+	var writes, broken, strange atomic.Int32
+	var late sync.WaitGroup
+	gate.Treat("PUT", bucket, "*", harness.Always, func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
+		respond := harness.Answer(http.StatusTeapot, "E2EStrange")
+		switch writes.Add(1) % 10 {
+		case 0:
+			strange.Add(1)
+		case 5:
+			broken.Add(1)
+			respond = func(answer http.ResponseWriter, _ *http.Request, _ http.HandlerFunc) {
+				harness.DropConnection(t, answer)
+			}
+		default:
+			forward(answer, request)
+			return
+		}
+		late.Add(1)
+		harness.Stray(rand.N(30*time.Millisecond), late.Done, respond)(answer, request, forward)
+	})
+
+	// Without a time limit in the ledger, even a quick failure can be followed by a late write.
+	ledger := load.NewLedger(bucket, 200, 0)
+	var sent, busy, failed atomic.Int32
+	var running sync.WaitGroup
+	for client := range clients {
+		running.Go(func() {
+			for object := range objects {
+				// Each object starts anew with one that the server may cache.
+				file := fmt.Sprintf("client-%d-object-%d", client, object)
+				for range rounds {
+					body, answered := ledger.Write(file)
+					sent.Add(1)
+					reply := db.Write(bucket, file, body)
+					answered(reply.Status)
+					switch reply.Status {
+					case harness.OK:
+					case harness.Busy:
+						busy.Add(1)
+					case harness.InternalError:
+						failed.Add(1)
+					default:
+						t.Errorf("a write got status %d, want 200, 500 or 503", reply.Status)
+						return
+					}
+					for range 2 {
+						check := ledger.Read(file)
+						seen := db.Read(bucket, file)
+						if err := check(seen.Status, seen.Body); err != nil {
+							t.Error(err)
+							return
+						}
+					}
+				}
+			}
+		})
+	}
+	running.Wait()
+	late.Wait()
+	if t.Failed() {
+		return
+	}
+	ledger.Verify(t, db.Storage)
+	if arrived := writes.Load(); arrived != sent.Load() {
+		t.Errorf("%d writes of the clients became %d at the storage", sent.Load(), arrived)
+	}
+	if busy.Load() != broken.Load() || failed.Load() != strange.Load() {
+		t.Errorf("%d connections broke, but %d writes ended with 503; %d answers were strange, but %d writes ended with 500",
+			broken.Load(), busy.Load(), strange.Load(), failed.Load())
+	}
+	t.Logf("%d writes, %d of them late", sent.Load(), broken.Load()+strange.Load())
 }
 
 // TestReadsNeverSeeHalfAWrite lets readers and writers fight over one object. Every read must return one complete write.

@@ -116,7 +116,7 @@ the exit code. The server's own metrics count only where the metric itself is th
 | --- | --- |
 | Exactly one winner, also across instances, and its data stays | C `TestCreateOnlyRaceInOneInstance`, C `TestCreateOnlyRaceAcrossInstances` |
 | The storage decides in the same request, without a look before | `TestOneStorageRequestPerOperation` |
-| Sent to the storage once, never retried | `TestStorageErrors`, `TestShortStorageTroubleIsHidden`, R `TestLostAnswerToCreateIsNotAConflict` |
+| Sent to the storage once, never retried | `TestStorageErrors`, `TestShortStorageTroubleIsHiddenFromReads`, `TestBrokenConnectionDuringAWrite`, R `TestLostAnswerToCreateIsNotAConflict` |
 | The first reply is never a false 409: a lost answer is 503 | R `TestLostAnswerToCreateIsNotAConflict` |
 | The same when S3 reports overlapping conditional writes (`ConditionalRequestConflict`) | `TestCreateOnlyAnswersOfTheStorage` |
 
@@ -158,7 +158,7 @@ the exit code. The server's own metrics count only where the metric itself is th
 | One instance never works on two requests for one object at the same time, by either of its names | C `TestOneObjectIsNeverProcessedTwiceAtOnce` |
 | One instance keeps the order of requests for one object | C `TestOrderedRequestsForOneObject`; under overload, for every read and the final content: S `TestOverload`, S `TestHotKey`, S `TestManyShards` |
 | A write is acknowledged only when it is stored | C `TestNoWriteIsAcknowledgedBeforeItIsStored` |
-| A read after an acknowledged write sees it or a newer one, also across instances | C `TestReadYourWrite`, C `TestReadYourWriteAcrossInstances`, C `TestLastWriteWinsAcrossInstances` |
+| A read after an acknowledged write sees it or a newer one, also across instances | C `TestAcknowledgedWritesAreNeverUndone`, C `TestReadYourWrite`, C `TestReadYourWriteAcrossInstances`, C `TestLastWriteWinsAcrossInstances` |
 | No acknowledged write is lost or replaced by an older one | S all, R `TestServerCrash`, R `TestNATSRestartUnderLoad`, R `TestStorageRestartUnderLoad`, `TestShutdownUnderLoadAnswersEverything`: the ledger compares the storage with every write |
 | A read never returns half a write | C `TestReadsNeverSeeHalfAWrite` |
 | Several instances on one bucket need `db.pointCacheMb: 0` | C all tests with two servers run like that |
@@ -218,7 +218,8 @@ the exit code. The server's own metrics count only where the metric itself is th
 | Special characters in the login of `nats.url` are percent-encoded | `TestSpecialCharactersInTheNATSLogin` |
 | Storage keys, creds and NATS logins are never printed, not even by an error or at level `trace` | `TestLog`, `TestNATSCredentials`, `TestSpecialCharactersInTheNATSLogin` |
 | The documented NATS permissions are enough, also for a page of 1000 objects | `TestLeastNATSPermissions` |
-| With too few allowed responses the server says so in a metric and goes on | `TestTooFewAllowedResponses` |
+| A reply subject outside the inboxes gets nothing; the server says so in a metric and goes on | `TestReplySubjectOutsideTheInboxes` |
+| With the recommended permissions one inbox is good for any number of requests | `TestOneInboxForManyRequests` |
 | A denied subscription fails the start | `TestLeastNATSPermissions` |
 | `s3:GetObject` and `s3:PutObject` are enough, no right to list is needed | `TestLeastStoragePermissions`, and the key of the shared stack |
 | Without `s3:ListBucket` AWS answers 403 for a missing object | not testable here: MinIO answers 404 |
@@ -233,7 +234,7 @@ the exit code. The server's own metrics count only where the metric itself is th
 | The common series exist from the start at zero, also those of the histograms | `TestMetricsBeforeTheFirstRequest` |
 | Each request is counted once, with its operation and status, whether answered, refused or expired | `TestEveryRequestIsCounted`, `TestBusyServerAnswersAtOnce`, `TestExpiredRequestsAreNeverExecuted`, `TestStorageErrors` |
 | The request duration is in seconds and includes the wait in the queue | `TestDurationsAreSeconds`, `TestRequestDurationIncludesTheQueue` |
-| Each storage call is counted once, with its operation and result, retries included | `TestEveryRequestIsCounted`, `TestStorageErrors`, `TestLeastStoragePermissions` |
+| Each storage call is counted once, with its operation and result, the retries of a read included | `TestEveryRequestIsCounted`, `TestStorageErrors`, `TestLeastStoragePermissions` |
 | Payload sizes in bytes, of successful requests only, in the right bucket | `TestEveryRequestIsCounted` |
 | `nimbusdb_queued_requests`, `nimbusdb_in_flight_requests`, never more than `db.workerCount` | `TestBusyServerAnswersAtOnce`, `TestDefaults` |
 | Hits, misses, evictions and size of both caches | `TestCacheMetrics`, `TestPointCacheBudget`, `TestManyLinesInASmallManifestCache` |
@@ -258,7 +259,8 @@ the exit code. The server's own metrics count only where the metric itself is th
 | A read is one GET, a write one PUT, never a multipart upload | `TestOneStorageRequestPerOperation` |
 | Layout: a point is `<key>/0.bin`, a line `<key>/0000000001.bin` and so on, plus `<key>/manifest.json`; plain S3 objects, both ways | `TestWriteThenRead`, `TestObjectsWrittenDirectlyAreReadable`, `TestLineWriteThenRead`, `TestLineReadSeesFilesOfOthers` |
 | An object that is too large is refused without downloading it | `TestTooLargeObjectsAreNotDownloaded` |
-| Reads and plain writes are tried up to three times, within the deadline | `TestShortStorageTroubleIsHidden`, `TestStorageErrors`, R `TestStorageHangs` |
+| Reads are tried up to three times, within the deadline | `TestShortStorageTroubleIsHiddenFromReads`, `TestStorageErrors`, R `TestStorageHangs` |
+| Every write is sent once; without an answer it is a 503, and after one that nobody expects a 500 | `TestBrokenConnectionDuringAWrite`, `TestShortStorageTroubleIsHiddenFromReads`, `TestStorageErrors`, C `TestAcknowledgedWritesAreNeverUndone` |
 
 ### Manifest
 
@@ -279,7 +281,7 @@ the exit code. The server's own metrics count only where the metric itself is th
 | A read after an acknowledged write is never older | C `TestCachedReadYourWrite`, S `TestHotKey` |
 | Failures are not cached | `TestFailuresAreNotCached` |
 | After an unclear write the key is never cached again | `TestUnknownOutcomeEndsCaching`, `TestAnswersThatLeaveTheOutcomeOpen` |
-| The same after a write that needed a second try | `TestRetriedWriteEndsCaching` |
+| The same when the connection broke during the write | `TestBrokenConnectionDuringAWrite` |
 | A write that certainly failed does not have this effect | `TestWritesWithAKnownFailureKeepTheCacheRight` |
 | It stays in its budget, keeps what is in use, and takes nothing above an eighth of it | `TestPointCacheBudget`, S `TestPointCacheStaysInItsBudget` |
 | Nothing is put into it before `db.pointCacheDelay` is over, so a write from before a restart is seen | `TestPointCacheIsNotFilledRightAfterTheStart`, `TestWriteThatArrivesAfterARestart` |

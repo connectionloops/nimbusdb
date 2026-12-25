@@ -72,6 +72,10 @@ func TestBusyServerAnswersAtOnce(t *testing.T) {
 		db.Read(bucket, "file").FailsWith(harness.Busy).Within(atOnce)
 		db.Write(bucket, "refused", []byte("x")).FailsWith(harness.Busy).Within(atOnce)
 		db.Write(bucket, "refused", []byte("x"), harness.CreateOnly()).FailsWith(harness.Busy).Within(atOnce)
+		if t.Failed() {
+			// Without an answer each of the others would only wait for its timeout.
+			t.FailNow()
+		}
 	}
 	db.Read(bucket, "..").FailsWith(harness.BadRequest).Within(atOnce)
 	db.Write(bucket, "..", nil).FailsWith(harness.BadRequest).Within(atOnce)

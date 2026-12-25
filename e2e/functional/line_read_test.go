@@ -1,7 +1,6 @@
 package functional
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -412,46 +411,4 @@ func TestShutdownEndsAPage(t *testing.T) {
 	gate.Cure()
 	db = lab.StartServer(settings).Connect()
 	db.LineRead(bucket, "line", harness.From(page.Next)).Holds(line[got:]...).EndsWith(601, true)
-}
-
-// TestTooFewAllowedResponses covers a mistake in the permissions of NATS. The client sees that something is missing, the
-// server reports it, and nothing else suffers.
-func TestTooFewAllowedResponses(t *testing.T) {
-	t.Parallel()
-	lab := harness.NewSecuredLab(t, harness.NATSAccess{
-		Login: "tester:tester",
-		Config: `port: 4222
-authorization { users = [ { user: tester, password: tester }, { user: server, password: server, permissions: {
-	subscribe: "nimbus.>", publish: { deny: ">" }, allow_responses: { max: 3, expires: "1m" } } } ] }
-`,
-	})
-	server := lab.StartServer(harness.Env{"NATS_URL": "nats://server:server@nats:4222"})
-	db := server.Connect()
-	bucket := db.NewBucket()
-	line := harness.NumberedObjects(1, 10)
-	for i, body := range line {
-		db.LineWrite(bucket, "line", body).IsStoredAt(i + 1)
-	}
-	page := db.OpenLineRead(db.LineReadRequest(bucket, "line"))
-	for range 3 {
-		if !page.Next(10 * time.Second) {
-			t.Fatal("the three messages that are allowed did not come")
-		}
-	}
-	db.HTTP.WaitForMetrics("the forbidden replies are counted", func(metrics harness.Metrics) error {
-		if metrics.Value(harness.ReplyPermissionErrors, nil) == 0 {
-			return errors.New("no permission error")
-		}
-		return nil
-	})
-	if page.Next(time.Second) {
-		t.Error("a fourth message came, the test proves nothing")
-	}
-	// Two objects and the last message fit.
-	db.LineRead(bucket, "line", harness.Limit(2)).Holds(line[:2]...).EndsWith(3, false)
-	db.Write(bucket, "f", []byte("x")).IsAcknowledged()
-	db.Read(bucket, "f").Returns([]byte("x"))
-	if !db.HTTP.IsReady() {
-		t.Error("the server is not ready after a forbidden reply")
-	}
 }

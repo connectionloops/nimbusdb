@@ -162,21 +162,37 @@ func TestUnknownOutcomeEndsCaching(t *testing.T) {
 	}
 }
 
-// TestRetriedWriteEndsCaching covers a write that needed a second try. The client hears 200, but the first try may still be on
-// its way. When it arrives, even after a newer write, reads must show what the storage then holds.
-func TestRetriedWriteEndsCaching(t *testing.T) {
+// TestBrokenConnectionDuringAWrite breaks the connection to the storage while a point is written, and lets the write arrive
+// later. The server must not send it a second time: with a 200 for the second try nobody would know that the first one can
+// still replace a newer object. So the client gets a 503, and the server never caches the object again.
+func TestBrokenConnectionDuringAWrite(t *testing.T) {
 	t.Parallel()
-	gate, db := gatedServer(t, nil)
-	bucket := db.NewBucket()
-	late := gate.Detour(t, "PUT", bucket, harness.Point("f"))
-	db.Write(bucket, "f", []byte("first")).IsAcknowledged()
-	db.Read(bucket, "f").Returns([]byte("first"))
-	db.Write(bucket, "f", []byte("second")).IsAcknowledged()
-	asksTheStorage(t, gate, db, bucket, "f", []byte("second"), 3, 3)
-	if status := late.Land(t); status != http.StatusOK {
-		t.Fatalf("the storage answered the late write with %d, want 200", status)
+	for title, options := range map[string][]harness.Option{"write": nil, "create": {harness.CreateOnly()}} {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+			gate, db := gatedServer(t, nil)
+			bucket := db.NewBucket()
+			late := gate.Detour(t, "PUT", bucket, harness.Point("f"))
+			db.Write(bucket, "f", []byte("late"), options...).FailsWith(harness.Busy)
+			if puts := gate.Arrived("PUT", bucket, harness.Point("f")); puts != 1 {
+				t.Errorf("the server sent the write %d times, want once", puts)
+			}
+			db.Read(bucket, "f").FailsWith(harness.NotFound)
+			db.Write(bucket, "f", []byte("new")).IsAcknowledged()
+			asksTheStorage(t, gate, db, bucket, "f", []byte("new"), 3, 3)
+			if puts := gate.Arrived("PUT", bucket, harness.Point("f")); puts != 2 {
+				t.Errorf("two writes of the client became %d at the storage", puts)
+			}
+			want := []byte("late")
+			if status := late.Land(t); options == nil && status != http.StatusOK {
+				t.Fatalf("the storage answered the late write with %d, want 200", status)
+			} else if options != nil {
+				// The storage refuses it, because the object exists by now.
+				want = []byte("new")
+			}
+			asksTheStorage(t, gate, db, bucket, "f", want, 3, 3)
+		})
 	}
-	asksTheStorage(t, gate, db, bucket, "f", []byte("first"), 3, 3)
 }
 
 // TestAnswersThatLeaveTheOutcomeOpen does the same for outcomes that come at once but say nothing certain.
@@ -227,20 +243,20 @@ func TestPointCacheIsNotFilledRightAfterTheStart(t *testing.T) {
 	bucket := db.NewBucket()
 	db.Write(bucket, "f", []byte("x")).IsAcknowledged()
 	asksTheStorage(t, gate, db, bucket, "f", []byte("x"), 3, 3)
-	// A write whose first try is lost now still ends the caching of its object for good.
+	// A write with an unknown outcome ends the caching of its object for good, also now.
 	late := gate.Detour(t, "PUT", bucket, harness.Point("marked"))
-	db.Write(bucket, "marked", []byte("first")).IsAcknowledged()
-	db.Write(bucket, "marked", []byte("second")).IsAcknowledged()
+	db.Write(bucket, "marked", []byte("late")).FailsWith(harness.Busy)
+	db.Write(bucket, "marked", []byte("new")).IsAcknowledged()
 	waitUntilCached(t, gate, db, bucket, "f", []byte("x"), delay+10*time.Second)
 	if waited := time.Since(before); waited < delay {
 		t.Errorf("the cache was filled %v after the start, want at least %v", waited, delay)
 	}
 	asksTheStorage(t, gate, db, bucket, "f", []byte("x"), 3, 0)
-	asksTheStorage(t, gate, db, bucket, "marked", []byte("second"), 3, 3)
+	asksTheStorage(t, gate, db, bucket, "marked", []byte("new"), 3, 3)
 	if status := late.Land(t); status != http.StatusOK {
 		t.Fatalf("the storage answered the late write with %d, want 200", status)
 	}
-	asksTheStorage(t, gate, db, bucket, "marked", []byte("first"), 3, 3)
+	asksTheStorage(t, gate, db, bucket, "marked", []byte("late"), 3, 3)
 
 	// The default is a minute, which this test does not wait for.
 	gate, db = gatedServer(t, harness.Env{"DB_POINT_CACHE_DELAY": ""})

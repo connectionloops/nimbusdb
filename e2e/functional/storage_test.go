@@ -107,8 +107,8 @@ func TestStorageErrors(t *testing.T) {
 					}
 				}
 				reads, writes, creates := storage.count("GET", harness.Point(script+"read")), storage.count("PUT", harness.Point(script+"write")), storage.count("PUT", harness.Point(script+"create"))
-				if reads < 1 || reads > 3 || writes < 1 || writes > 3 || creates != 1 {
-					t.Errorf("the storage was asked %d times for the read, %d for the write and %d for the create-only write, want up to 3, up to 3 and 1",
+				if reads < 1 || reads > 3 || writes != 1 || creates != 1 {
+					t.Errorf("the storage was asked %d times for the read, %d for the write and %d for the create-only write, want up to 3, 1 and 1",
 						reads, writes, creates)
 				}
 			})
@@ -126,13 +126,8 @@ func TestStorageErrors(t *testing.T) {
 		for result, want := range results {
 			for _, operation := range []string{"read", "write", "write_if_absent"} {
 				labels := harness.Labels{"operation": operation, "result": result}
-				// The server itself repeats plain writes, and each try is a call.
-				most := want
-				if operation == "write" {
-					most = 3 * want
-				}
-				if got := metrics.Value(harness.StorageDuration, labels); got < want || got > most {
-					return fmt.Errorf("%v is counted %v times, want %v to %v", labels, got, want, most)
+				if got := metrics.Value(harness.StorageDuration, labels); got != want {
+					return fmt.Errorf("%v is counted %v times, want %v", labels, got, want)
 				}
 			}
 		}
@@ -146,9 +141,9 @@ func TestStorageErrors(t *testing.T) {
 	})
 }
 
-// TestShortStorageTroubleIsHidden lets the storage fail twice for each request. Reads and plain writes are tried up to
-// three times, so the client notices nothing. A create-only write is sent once, whatever happens.
-func TestShortStorageTroubleIsHidden(t *testing.T) {
+// TestShortStorageTroubleIsHiddenFromReads lets the storage fail twice for each request. Reads are tried up to three times,
+// so the client notices nothing. Every write is sent once, whatever happens, and only the client can send it again.
+func TestShortStorageTroubleIsHiddenFromReads(t *testing.T) {
 	t.Parallel()
 	storage := &scriptedStorage{attempts: map[string]int{}}
 	lab := harness.CalmLab(t)
@@ -159,10 +154,17 @@ func TestShortStorageTroubleIsHidden(t *testing.T) {
 	db.Storage.Put(bucket, harness.Point("answer/"+script+"read"), []byte("there"))
 
 	db.Read(bucket, "answer/"+script+"read").Returns([]byte("there"))
-	db.Write(bucket, "answer/"+script+"write", []byte("stored")).IsAcknowledged()
-	db.Storage.Holds(bucket, harness.Point("answer/"+script+"write"), []byte("stored"))
-	db.Write(bucket, "answer/"+script+"create", []byte("x"), harness.CreateOnly()).FailsWith(harness.Busy)
-	db.Storage.IsMissing(bucket, harness.Point("answer/"+script+"create"))
+	for file, options := range map[string][]harness.Option{"write": nil, "create": {harness.CreateOnly()}} {
+		for try := 1; try <= 2; try++ {
+			db.Write(bucket, "answer/"+script+file, []byte("stored"), options...).FailsWith(harness.Busy)
+			if arrived := storage.count("PUT", harness.Point(script+file)); arrived != try {
+				t.Errorf("%s: after %d requests of the client the storage has got %d writes", file, try, arrived)
+			}
+		}
+		db.Storage.IsMissing(bucket, harness.Point("answer/"+script+file))
+		db.Write(bucket, "answer/"+script+file, []byte("stored"), options...).IsAcknowledged()
+		db.Storage.Holds(bucket, harness.Point("answer/"+script+file), []byte("stored"))
+	}
 }
 
 // TestCreateOnlyAnswersOfTheStorage covers the two answers that only create-only writes can get. The first means that
