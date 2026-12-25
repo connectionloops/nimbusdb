@@ -150,6 +150,34 @@ func TestLayout(t *testing.T) {
 	}
 }
 
+// The names of NimbusDb's own files are refused as path segments, exactly and
+// case-sensitively, wherever they are in the name and for every operation.
+func TestReservedSegments(t *testing.T) {
+	reserved := []string{
+		"manifest.json", "0.bin", "7.bin", "0000000001.bin", "12345678901234567890.bin",
+		"a/0.bin", "0.bin/a", "a/manifest.json/b", "/manifest.json", "a/b/42.bin",
+	}
+	allowed := []string{
+		"x0.bin", "0.bin2", "0.BIN", "Manifest.json", ".bin", "0x.bin", "0.bin.bak", "-1.bin", "1 .bin",
+		"manifest.jso", "manifest.json2", "amanifest.json", "manifest", "0", "bin", "1.2.bin",
+		"\u0661.bin", "a/x0.bin/b", "0.binx/manifest.jsonx",
+	}
+	for _, operationType := range []string{"0", "1"} {
+		for _, name := range reserved {
+			msg := shardRequest("", "type", operationType, "bucketName", "my-bucket", "fileName", name)
+			if _, err := ExtractShardOperationHeaders(msg); !errors.Is(err, errFileReserved) {
+				t.Errorf("type %s, name %q: error = %v, want %v", operationType, name, err, errFileReserved)
+			}
+		}
+		for _, name := range allowed {
+			msg := shardRequest("", "type", operationType, "bucketName", "my-bucket", "fileName", name)
+			if _, err := ExtractShardOperationHeaders(msg); err != nil {
+				t.Errorf("type %s, name %q: error = %v, want none", operationType, name, err)
+			}
+		}
+	}
+}
+
 func TestExtractShardOperationHeaders_MessageWithoutHeaders(t *testing.T) {
 	_, err := ExtractShardOperationHeaders(&nats.Msg{Subject: "nimbus.shards.0.op"})
 	if !errors.Is(err, errMissingType) {

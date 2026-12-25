@@ -63,6 +63,7 @@ var (
 	errFileNotUTF8      = errors.New("invalid 'fileName' header: not valid UTF-8")
 	errFileCharacters   = errors.New("invalid 'fileName' header: contains a control character or a backslash")
 	errFileSegments     = errors.New("invalid 'fileName' header: contains an empty, '.' or '..' path segment")
+	errFileReserved     = errors.New("invalid 'fileName' header: 'manifest.json' and digits followed by '.bin' are reserved path segments")
 	errInvalidOverwrite = errors.New("invalid 'overwrite' header: must be true or false")
 	errWrongShard       = errors.New("wrong shard for this 'fileName' header: the shard id is XXH64 of the file name, " +
 		"without its leading slash, modulo the shard count, calculated with unsigned numbers")
@@ -178,7 +179,7 @@ func ExtractShardOperationHeaders(msg *nats.Msg) (ShardOperationHeaders, error) 
 // Names the object store would reject or silently change are refused here:
 // empty names, names of white space only, invalid UTF-8, more than 1000 bytes, control
 // characters, backslashes and empty, "." or ".." path segments (so also "a//b" and a
-// trailing slash).
+// trailing slash). Segments that are names of NimbusDb's own files are refused as well.
 //
 // params:
 //   - name: The value of the fileName header
@@ -212,6 +213,31 @@ func normaliseFileName(name string) (string, error) {
 		if segment == "" || segment == "." || segment == ".." {
 			return "", errFileSegments
 		}
+		if isReservedSegment(segment) {
+			return "", errFileReserved
+		}
 	}
 	return name, nil
+}
+
+// isReservedSegment reports whether a path segment is the name of one of the files
+// NimbusDb keeps under every key (see layout.go): "manifest.json", or one or more
+// ASCII digits followed by ".bin". The comparison is exact and case-sensitive.
+// With such a segment inside a key, the file of one key would also be a folder of
+// another one, for example "a/0.bin" and "a/0.bin/0.bin". The object store keeps both,
+// but its recursive listing shows only the first, so backups would miss files silently.
+func isReservedSegment(segment string) bool {
+	if segment == "manifest.json" {
+		return true
+	}
+	digits, isBin := strings.CutSuffix(segment, ".bin")
+	if !isBin || digits == "" {
+		return false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
