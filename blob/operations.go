@@ -3,8 +3,10 @@ package blob
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -217,4 +219,22 @@ func (c *Client) FileExists(ctx context.Context, bucketName, fileName string) (b
 	}
 
 	return true, nil
+}
+
+// IsMinIOBlobNotFoundErr checks if the error is a MinIO blob not found error.
+// Returns true if the error is a MinIO blob not found error, false otherwise.
+//
+// params:
+//   - err: The error to check
+//
+// return:
+//   - bool: True if the error is a MinIO blob not found error, false otherwise
+func IsMinIOBlobNotFoundError(err error) bool {
+	var minioErr minio.ErrorResponse
+	if errors.As(err, &minioErr) {
+		if minioErr.StatusCode == http.StatusNotFound || minioErr.Code == "NoSuchKey" {
+			return true
+		}
+	}
+	return false
 }

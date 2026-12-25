@@ -42,6 +42,12 @@ const (
 	// DefaultBlobOperationTimeout is the default timeout for blob operations
 	DefaultBlobOperationTimeout = 30 * time.Second
 
+	// DefaultManifestCacheMaxMemoryMb is the default maximum memory in MB for the manifest cache
+	DefaultManifestCacheMaxMemoryMb = 1024 // 1 GiB = 1024 MB
+
+	// DefaultDbMaxConcurrentReads is the default maximum number of concurrent file reads in line read operations
+	DefaultDbMaxConcurrentReads int = 4
+
 	AppName = "NimbusDb"
 
 	SystemHandlersQueueGroup = "common_config_qg"

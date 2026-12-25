@@ -3,14 +3,19 @@ package db
 import (
 	"NimbusDb/blob"
 	"NimbusDb/configurations"
+	"NimbusDb/db/manifest"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/dgraph-io/ristretto/v2"
 	"github.com/nats-io/nats.go"
+	"github.com/oklog/ulid/v2"
 )
 
 const (
@@ -18,6 +23,8 @@ const (
 	ErrorCodeBadRequest = 400
 	// ErrorCodeInternalServerError represents a server error (500)
 	ErrorCodeInternalServerError = 500
+	// ErrorCodeNotFound represents a not found error (404)
+	ErrorCodeNotFound = 404
 
 	SuccessCode = 200
 )
@@ -26,12 +33,22 @@ var (
 	// globalConfig holds the configuration for system handlers.
 	// It is set once during initialization and never modified.
 	globalConfig *configurations.Config
+
 	// globalNATSConn holds the NATS connection for system handlers.
 	// It is set once during initialization and never modified.
 	globalNATSConn *nats.Conn
+
 	// globalBlobClient holds the blob client for system handlers.
 	// It is set once during initialization and never modified.
 	globalBlobClient *blob.Client
+
+	// globalManifestCache holds the manifest cache for system handlers.
+	globalManifestCache *ristretto.Cache[string, *manifest.Manifest]
+
+	// globalULIDEntropy holds the ULID entropy source for generating unique IDs.
+	// It is created once during initialization and is thread-safe for concurrent use.
+	globalULIDEntropy io.Reader
+
 	// initOnce ensures InitializeGlobals can only be called once.
 	initOnce sync.Once
 )
@@ -48,6 +65,7 @@ type ShardOperationHeaders struct {
 	FileName      string
 	BucketName    string
 	Overwrite     bool
+	ResponseOn    string
 }
 
 type DbResponse struct {
@@ -68,6 +86,10 @@ func InitializeGlobals(cfg *configurations.Config, nc *nats.Conn, blobClient *bl
 		globalConfig = cfg
 		globalNATSConn = nc
 		globalBlobClient = blobClient
+		globalManifestCache = manifest.NewManifestCache(cfg)
+		// Initialize ULID entropy source once for the entire application
+		// MonotonicReader ensures uniqueness even when generating IDs at the same timestamp
+		globalULIDEntropy = ulid.DefaultEntropy()
 	})
 }
 
@@ -125,17 +147,50 @@ func RespondWithNatsError(msg *nats.Msg, status int, description string) {
 		Status: status,
 	}
 	b, _ := json.Marshal(resp)
-	msg.Respond(b)
+	respondToNats(msg, b)
 }
 
+// RespondWithNatsSuccess responds with a NATS success response using headers.
+// This provides a standardized, reusable success response format across all handlers.
+// params:
+//   - msg: The NATS message to respond to
+//
+// return:
+//   - nil
 func RespondWithNatsSuccess(msg *nats.Msg) {
 	resp := DbResponse{
 		Error:  "",
 		Status: SuccessCode,
 	}
 	b, _ := json.Marshal(resp)
-	msg.Respond(b)
+	respondToNats(msg, b)
 
+}
+
+// respondToNats is the indirection used to send responses back to callers.
+// This is used to send actual data back, rather than the DbResponse struct.
+// params:
+//   - msg: The NATS message to respond to
+//   - data: The data to send back to the caller
+//
+// return:
+//   - error: An error if the data could not be sent
+//
+// Tests override this to capture responses without requiring a live NATS connection.
+var respondToNats = func(msg *nats.Msg, data []byte) error {
+	if msg == nil {
+		return fmt.Errorf("nil NATS message")
+	}
+	return msg.Respond(data)
+}
+
+// publishToNats is the indirection used to publish messages to NATS subjects.
+// Tests override this to capture published messages without requiring a live NATS connection.
+var publishToNats = func(subject string, data []byte) error {
+	if globalNATSConn == nil {
+		return fmt.Errorf("NATS connection not initialized")
+	}
+	return globalNATSConn.Publish(subject, data)
 }
 
 // extractShardOperationHeaders extracts and validates required headers from a NATS message.
@@ -182,11 +237,38 @@ func ExtractShardOperationHeaders(msg *nats.Msg) (*ShardOperationHeaders, error)
 		}
 	}
 
+	// --- responseOn (required for LineRead operations) ---
+	responseOn := h.Get("responseOn")
+	if op == 3 { // LineRead = 3
+		if responseOn == "" {
+			return nil, errors.New("missing 'responseOn' header (required for line read operations)")
+		}
+	}
+
 	// return the struct pointer (single heap alloc)
 	return &ShardOperationHeaders{
 		OperationType: op,
 		FileName:      fn,
 		BucketName:    bn,
 		Overwrite:     ow,
+		ResponseOn:    responseOn,
 	}, nil
+}
+
+// GenerateULID generates a new ULID (Universally Unique Lexicographically Sortable Identifier).
+// ULIDs are unique across distributed systems and are chronologically sortable.
+// This function uses the global entropy source initialized in InitializeGlobals.
+//
+// return:
+//   - string: The ULID as a string (26 characters, base32 encoded)
+//   - error: An error if the ULID could not be generated
+func GenerateULID() (string, error) {
+	if globalULIDEntropy == nil {
+		return "", errors.New("ULID entropy not initialized, call InitializeGlobals first")
+	}
+	id, err := ulid.New(ulid.Timestamp(time.Now()), globalULIDEntropy)
+	if err != nil {
+		return "", fmt.Errorf("failed to generate ULID: %w", err)
+	}
+	return id.String(), nil
 }

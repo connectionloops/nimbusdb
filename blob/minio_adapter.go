@@ -68,7 +68,7 @@ func (a *minioClientAdapter) SetBucketLifecycle(ctx context.Context, bucketName 
 	return a.client.SetBucketLifecycle(ctx, bucketName, config)
 }
 
-// StatObject retrieves object metadata without reading the object.
+// StatObject retrieves object manifest without reading the object.
 func (a *minioClientAdapter) StatObject(ctx context.Context, bucketName, objectName string, opts minio.StatObjectOptions) (minio.ObjectInfo, error) {
 	return a.client.StatObject(ctx, bucketName, objectName, opts)
 }

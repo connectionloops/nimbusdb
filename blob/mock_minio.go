@@ -12,8 +12,9 @@ import (
 	"github.com/minio/minio-go/v7/pkg/lifecycle"
 )
 
-// mockMinioClient is a mock implementation of minioClientInterface for testing.
-type mockMinioClient struct {
+// MockMinioClient is a mock implementation of minioClientInterface for testing.
+// It can be used in tests via type assertion when test-specific methods are needed.
+type MockMinioClient struct {
 	mu                  sync.RWMutex
 	buckets             map[string]bool
 	objects             map[string]map[string][]byte            // bucket -> object -> latest data
@@ -34,8 +35,8 @@ type mockMinioClient struct {
 }
 
 // newMockMinioClient creates a new mock MinIO client.
-func newMockMinioClient() *mockMinioClient {
-	return &mockMinioClient{
+func newMockMinioClient() *MockMinioClient {
+	return &MockMinioClient{
 		buckets:             make(map[string]bool),
 		objects:             make(map[string]map[string][]byte),
 		objectVersions:      make(map[string]map[string]map[string][]byte),
@@ -53,8 +54,15 @@ func newMockMinioClient() *mockMinioClient {
 	}
 }
 
+// NewMockMinioClient exposes a mock MinIO client instance for tests in other packages.
+// Returns *MockMinioClient to allow access to test-specific methods like CreateBucketForTesting.
+// The mock implements minioClientInterface and can be passed to NewClientWithInterface.
+func NewMockMinioClient() *MockMinioClient {
+	return newMockMinioClient()
+}
+
 // ListBuckets lists all buckets.
-func (m *mockMinioClient) ListBuckets(ctx context.Context) ([]minio.BucketInfo, error) {
+func (m *MockMinioClient) ListBuckets(ctx context.Context) ([]minio.BucketInfo, error) {
 	if m.listBucketsErr != nil {
 		return nil, m.listBucketsErr
 	}
@@ -73,7 +81,7 @@ func (m *mockMinioClient) ListBuckets(ctx context.Context) ([]minio.BucketInfo, 
 }
 
 // GetObject retrieves an object from a bucket.
-func (m *mockMinioClient) GetObject(ctx context.Context, bucketName, objectName string, opts minio.GetObjectOptions) (io.ReadCloser, error) {
+func (m *MockMinioClient) GetObject(ctx context.Context, bucketName, objectName string, opts minio.GetObjectOptions) (io.ReadCloser, error) {
 	key := fmt.Sprintf("%s/%s", bucketName, objectName)
 	if err, ok := m.getObjectErr[key]; ok {
 		return nil, err
@@ -124,7 +132,7 @@ func (m *mockMinioClient) GetObject(ctx context.Context, bucketName, objectName 
 }
 
 // PutObject uploads an object to a bucket.
-func (m *mockMinioClient) PutObject(ctx context.Context, bucketName, objectName string, reader io.Reader, objectSize int64, opts minio.PutObjectOptions) (minio.UploadInfo, error) {
+func (m *MockMinioClient) PutObject(ctx context.Context, bucketName, objectName string, reader io.Reader, objectSize int64, opts minio.PutObjectOptions) (minio.UploadInfo, error) {
 	key := fmt.Sprintf("%s/%s", bucketName, objectName)
 	if err, ok := m.putObjectErr[key]; ok {
 		return minio.UploadInfo{}, err
@@ -178,7 +186,7 @@ func (m *mockMinioClient) PutObject(ctx context.Context, bucketName, objectName 
 }
 
 // BucketExists checks if a bucket exists.
-func (m *mockMinioClient) BucketExists(ctx context.Context, bucketName string) (bool, error) {
+func (m *MockMinioClient) BucketExists(ctx context.Context, bucketName string) (bool, error) {
 	if err, ok := m.bucketExistsErr[bucketName]; ok {
 		return false, err
 	}
@@ -190,7 +198,7 @@ func (m *mockMinioClient) BucketExists(ctx context.Context, bucketName string) (
 }
 
 // MakeBucket creates a new bucket.
-func (m *mockMinioClient) MakeBucket(ctx context.Context, bucketName string, opts minio.MakeBucketOptions) error {
+func (m *MockMinioClient) MakeBucket(ctx context.Context, bucketName string, opts minio.MakeBucketOptions) error {
 	if err, ok := m.makeBucketErr[bucketName]; ok {
 		return err
 	}
@@ -209,7 +217,7 @@ func (m *mockMinioClient) MakeBucket(ctx context.Context, bucketName string, opt
 }
 
 // EnableVersioning enables versioning on a bucket.
-func (m *mockMinioClient) EnableVersioning(ctx context.Context, bucketName string) error {
+func (m *MockMinioClient) EnableVersioning(ctx context.Context, bucketName string) error {
 	if err, ok := m.enableVersioningErr[bucketName]; ok {
 		return err
 	}
@@ -226,7 +234,7 @@ func (m *mockMinioClient) EnableVersioning(ctx context.Context, bucketName strin
 }
 
 // GetBucketVersioning gets the versioning configuration of a bucket.
-func (m *mockMinioClient) GetBucketVersioning(ctx context.Context, bucketName string) (minio.BucketVersioningConfiguration, error) {
+func (m *MockMinioClient) GetBucketVersioning(ctx context.Context, bucketName string) (minio.BucketVersioningConfiguration, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -245,7 +253,7 @@ func (m *mockMinioClient) GetBucketVersioning(ctx context.Context, bucketName st
 }
 
 // RemoveObject removes an object from a bucket.
-func (m *mockMinioClient) RemoveObject(ctx context.Context, bucketName, objectName string, opts minio.RemoveObjectOptions) error {
+func (m *MockMinioClient) RemoveObject(ctx context.Context, bucketName, objectName string, opts minio.RemoveObjectOptions) error {
 	key := fmt.Sprintf("%s/%s", bucketName, objectName)
 	if err, ok := m.removeObjectErr[key]; ok {
 		return err
@@ -264,7 +272,7 @@ func (m *mockMinioClient) RemoveObject(ctx context.Context, bucketName, objectNa
 }
 
 // RemoveBucket removes a bucket.
-func (m *mockMinioClient) RemoveBucket(ctx context.Context, bucketName string) error {
+func (m *MockMinioClient) RemoveBucket(ctx context.Context, bucketName string) error {
 	if err, ok := m.removeBucketErr[bucketName]; ok {
 		return err
 	}
@@ -287,7 +295,7 @@ func (m *mockMinioClient) RemoveBucket(ctx context.Context, bucketName string) e
 }
 
 // SetBucketLifecycle sets the lifecycle configuration for a bucket.
-func (m *mockMinioClient) SetBucketLifecycle(ctx context.Context, bucketName string, config *lifecycle.Configuration) error {
+func (m *MockMinioClient) SetBucketLifecycle(ctx context.Context, bucketName string, config *lifecycle.Configuration) error {
 	if err, ok := m.setLifecycleErr[bucketName]; ok {
 		return err
 	}
@@ -303,8 +311,8 @@ func (m *mockMinioClient) SetBucketLifecycle(ctx context.Context, bucketName str
 	return nil
 }
 
-// StatObject retrieves object metadata without reading the object.
-func (m *mockMinioClient) StatObject(ctx context.Context, bucketName, objectName string, opts minio.StatObjectOptions) (minio.ObjectInfo, error) {
+// StatObject retrieves object manifest without reading the object.
+func (m *MockMinioClient) StatObject(ctx context.Context, bucketName, objectName string, opts minio.StatObjectOptions) (minio.ObjectInfo, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -358,14 +366,14 @@ func (m *mockMinioClient) StatObject(ctx context.Context, bucketName, objectName
 // Helper methods for test setup
 
 // setListBucketsError sets an error to return from ListBuckets.
-func (m *mockMinioClient) setListBucketsError(err error) {
+func (m *MockMinioClient) setListBucketsError(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.listBucketsErr = err
 }
 
 // setGetObjectError sets an error to return from GetObject for a specific bucket/object.
-func (m *mockMinioClient) setGetObjectError(bucketName, objectName string, err error) {
+func (m *MockMinioClient) setGetObjectError(bucketName, objectName string, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := fmt.Sprintf("%s/%s", bucketName, objectName)
@@ -373,7 +381,7 @@ func (m *mockMinioClient) setGetObjectError(bucketName, objectName string, err e
 }
 
 // setPutObjectError sets an error to return from PutObject for a specific bucket/object.
-func (m *mockMinioClient) setPutObjectError(bucketName, objectName string, err error) {
+func (m *MockMinioClient) setPutObjectError(bucketName, objectName string, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := fmt.Sprintf("%s/%s", bucketName, objectName)
@@ -381,28 +389,28 @@ func (m *mockMinioClient) setPutObjectError(bucketName, objectName string, err e
 }
 
 // setBucketExistsError sets an error to return from BucketExists for a specific bucket.
-func (m *mockMinioClient) setBucketExistsError(bucketName string, err error) {
+func (m *MockMinioClient) setBucketExistsError(bucketName string, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.bucketExistsErr[bucketName] = err
 }
 
 // setMakeBucketError sets an error to return from MakeBucket for a specific bucket.
-func (m *mockMinioClient) setMakeBucketError(bucketName string, err error) {
+func (m *MockMinioClient) setMakeBucketError(bucketName string, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.makeBucketErr[bucketName] = err
 }
 
 // setEnableVersioningError sets an error to return from EnableVersioning for a specific bucket.
-func (m *mockMinioClient) setEnableVersioningError(bucketName string, err error) {
+func (m *MockMinioClient) setEnableVersioningError(bucketName string, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.enableVersioningErr[bucketName] = err
 }
 
 // createBucketForTesting creates a bucket for testing purposes.
-func (m *mockMinioClient) createBucketForTesting(bucketName string) {
+func (m *MockMinioClient) createBucketForTesting(bucketName string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.buckets[bucketName] = true
@@ -410,4 +418,9 @@ func (m *mockMinioClient) createBucketForTesting(bucketName string) {
 	m.versioning[bucketName] = true // Enable versioning by default for tests
 	m.objectVersions[bucketName] = make(map[string]map[string][]byte)
 	m.latestVersions[bucketName] = make(map[string]string)
+}
+
+// CreateBucketForTesting is the exported wrapper around createBucketForTesting for cross-package tests.
+func (m *MockMinioClient) CreateBucketForTesting(bucketName string) {
+	m.createBucketForTesting(bucketName)
 }

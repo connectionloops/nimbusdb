@@ -16,6 +16,12 @@ The configuration hierarchy works as follows:
 - Program Arguments are parsed from command-line flags
 - Runtime State is managed dynamically during node execution
 
+| Level                     | Scope         | Persistence           | Mutability                         | Source                             |
+| ------------------------- | ------------- | --------------------- | ---------------------------------- | ---------------------------------- |
+| **Cluster Configuration** | Cluster-wide  | Persistent (YAML/env) | Immutable (per node restart)       | YAML file or environment variables |
+| **Program Arguments**     | Node-specific | Command-line          | Immutable (per execution)          | Command-line flags                 |
+| **Runtime State**         | Node-specific | Volatile (in-memory)  | Mutable (changes during execution) | Managed internally by the node     |
+
 ---
 
 ## 1. Cluster Configuration
@@ -77,9 +83,11 @@ The `NATSConfig` struct contains settings for NATS messaging system integration.
 
 The `DbConfig` struct contains settings for database operations.
 
-| Parameter           | Type  | Environment Variable     | YAML Key               | Default | Description                                 | Constraints                |
-| ------------------- | ----- | ------------------------ | ---------------------- | ------- | ------------------------------------------- | -------------------------- |
-| `ChannelBufferSize` | `int` | `DB_CHANNEL_BUFFER_SIZE` | `db.channelBufferSize` | `256`   | Buffer size for database operation channels | Must be a positive integer |
+| Parameter                  | Type  | Environment Variable              | YAML Key                      | Default | Description                                                               | Constraints                |
+| -------------------------- | ----- | --------------------------------- | ----------------------------- | ------- | ------------------------------------------------------------------------- | -------------------------- |
+| `ChannelBufferSize`        | `int` | `DB_CHANNEL_BUFFER_SIZE`          | `db.channelBufferSize`        | `256`   | Buffer size for database operation channels. This controls back pressure. | Must be a positive integer |
+| `ManifestCacheMaxMemoryMb` | `int` | `DB_MANIFEST_CACHE_MAX_MEMORY_MB` | `db.manifestCacheMaxMemoryMb` | `1024`  | Maximum amount of memory to be allocated for manifest cache               | Must be a positive integer |
+| `MaxConcurrentReads`       | `int` | `DB_MAX_CONCURRENT_READS`         | `db.maxConcurrentReads`       | `4`     | Maximum number of concurrent file reads in line read operations           | Must be a positive integer |
 
 ### Example YAML Configuration
 
@@ -221,19 +229,9 @@ State{
 
 ---
 
-## Configuration Hierarchy Summary
-
-| Level                     | Scope         | Persistence           | Mutability                         | Source                             |
-| ------------------------- | ------------- | --------------------- | ---------------------------------- | ---------------------------------- |
-| **Cluster Configuration** | Cluster-wide  | Persistent (YAML/env) | Immutable (per node restart)       | YAML file or environment variables |
-| **Program Arguments**     | Node-specific | Command-line          | Immutable (per execution)          | Command-line flags                 |
-| **Runtime State**         | Node-specific | Volatile (in-memory)  | Mutable (changes during execution) | Managed internally by the node     |
-
----
-
 ## Best Practices
 
-1. **Cluster Configuration**: Store sensitive values (credentials, keys) in a secret store and load into env variables. Use yml only in dev and secured environments.
+1. **Sensentive values in Cluster Configuration**: Store sensitive values (credentials, keys) in a secret store and load into env variables. Use yml only in dev and secured environments.
 2. **Lease Privileged**:
    - For NATS use a credential that has access to only `{subjectPrefix}.*`
    - For MinIO use an account that only has access to:
@@ -244,3 +242,17 @@ State{
      - create policy
      - apply policy to bucket
        > For MinIO you can even remove the bucket and policy related permissions if you manually create the bucket. Please see `blob/operations.go` to know what permissions are needed.
+3. **DB_CHANNEL_BUFFER_SIZE**:
+   - Controls backpressure for incoming database requests.
+   - Each shard listener (nats subscriber) has a channel associated with it. This flag controls the max capacity of that channel.
+   - There are few reasons channels are used here
+     - To avoid unbounded go routine executions: blob operations are much more expensive, for every incoming command if we start a new go routine, then we will soon enough run into a hundreds or thousands of goroutines running parallely -> higher memory footprint and potential for OOM
+     - To provide backpressure in case of traffic burst
+     - To provide stable latencies.
+   - Please note: we currently have one channel per shard , and one processor per channel.
+     - This is great, but can cause hotspots. It is expected from the user that parition keys are well distributed to avoid hot partitions.
+     - In future we may introduce the concept of sub shard, where we can break down a shard and have multiple channels per shard. The processor is still one per channel for maintaining oerder.
+4. **ManifestCacheMaxMemoryMb**:
+   - The manifest is a list of files stored in a line partition.
+   - If you have a lot of line partitions, and a lot of re-uses (e.g. you write / read from same partition key multiple times), then having more memory allocated for the manifest cache will help.
+   - Controls the maximum amount of memory to be allocated for the manifest cache.

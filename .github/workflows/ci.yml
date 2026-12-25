@@ -146,9 +146,9 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Extract metadata
+      - name: Extract manifest
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/manifest-action@v5
         with:
           images: ${{ env.DOCKER_IMAGE }}
           tags: |

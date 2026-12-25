@@ -27,6 +27,8 @@ nats req nimbus.config.getShardCount
 
 ### 0. Save an object (point write)
 
+For more details on point partitions and point writes, see [Point Partition](./partition_types.md#1-point-partition).
+
 **Requester**: NimbusDb Client
 **Responder**: Shard Owner.
 **Description**:
@@ -67,6 +69,8 @@ nats req \
 
 ### 1. Read an object (point read)
 
+For more details on point partitions and point reads, see [Point Partition](./partition_types.md#1-point-partition).
+
 **Requester**: NimbusDb Client
 **Responder**: Shard Owner.
 **Description**:
@@ -93,3 +97,98 @@ nats req \
 **Server side implementation Notes**
 
 - Channel subscription and message processing techniques are same as point write or any other data operation.
+
+### 2. Append objects to a line partition (line write)
+
+For more details on line partitions, see [Line Partition](./partition_types.md#2-line-partition).
+
+**Requester**: NimbusDb Client  
+**Responder**: Shard Owner
+
+**Description**:
+
+- A line write stores a new object (or batch) under a partition that can contain many files.
+- The client sends raw MsgPack bytes (or any opaque payload) for the object(s) being appended.
+- Shard owner writes the payload to blob storage under `/{partitionKey}/{ULID}`.
+- After writing, shard owner records the file path + version ID in the partition manifest so future reads can find the file.
+- Overwrites are not allowed; each request always creates a new file.
+
+**Required Headers**
+
+- `type: 2` — identifies a line write operation.
+- `bucketName` — destination bucket.
+- `fileName` — logical partition key. The server appends a generated ULID file name under this path.
+
+**Example Request**
+
+```bash
+# write operation 1
+nats req \
+  -H "type: 2" \
+  -H "bucketName: gk-test" \
+  -H "fileName: /audits/users/123" \
+  nimbus.shards.7.op \
+  "opaque-msgpack-payload-1"
+
+# write operation 2
+nats req \
+  -H "type: 2" \
+  -H "bucketName: gk-test" \
+  -H "fileName: /audits/users/123" \
+  nimbus.shards.7.op \
+  "opaque-msgpack-payload-2"
+```
+
+**Server side implementation Notes**
+
+- Same channel-per-shard pattern as point writes to provide backpressure.
+- Handler generates a ULID, writes data to blob storage, then calls manifest helper to append the file entry.
+- On partial failures (blob write succeeds but manifest update fails), the handler returns an error so clients can retry with idempotency logic of their choice.
+
+### 3. Read objects from a line partition (line read)
+
+For more details on line partitions, see [Line Partition](./partition_types.md#2-line-partition).
+
+**Requester**: NimbusDb Client  
+**Responder**: Shard Owner
+
+**Description**:
+
+- A line read loads the manifest for a partition and then issues parallel reads for every file listed there.
+- The handler streams raw file bytes back verbatim; it never tries to interpret MsgPack or any higher-level schema.
+- Results are returned as a JSON document so metadata (path + version) can accompany each payload.
+
+**Response format**
+
+```json
+{
+  "status": 200,
+  "error": "",
+  "files": [
+    {
+      "path": "/audits/users/123/01J6RZQ4SS7J3S4Y4TZ9X5138E",
+      "versionId": "version-101",
+      "data": "YmFzZTY0LWVuY29kZWQtYnl0ZXM="
+    }
+  ]
+}
+```
+
+> `data` is the raw byte[] array that client had stored during write line operation.
+
+**Example Request**
+
+```bash
+nats req \
+  -H "type: 3" \
+  -H "bucketName: gk-test" \
+  -H "fileName: /audits/users/123" \
+  nimbus.shards.7.op \
+  | jq .
+```
+
+**Server side implementation Notes**
+
+- The shard handler uses the cached manifest (loading from blob on first access) to know which files to fetch.
+- Files are read concurrently and then marshalled into a JSON response once all reads finish.
+- Any failure to read a blob returns `{ "status": 500, "error": "..." }` so clients can retry or alert.

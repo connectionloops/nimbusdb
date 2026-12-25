@@ -125,6 +125,12 @@ func Load(path string) (*Config, error) {
 	if cfg.Db.ChannelBufferSize == 0 {
 		cfg.Db.ChannelBufferSize = DefaultDbChannelBufferSize
 	}
+	if cfg.Db.ManifestCacheMaxMemoryMb == 0 {
+		cfg.Db.ManifestCacheMaxMemoryMb = DefaultManifestCacheMaxMemoryMb
+	}
+	if cfg.Db.MaxConcurrentReads == 0 {
+		cfg.Db.MaxConcurrentReads = DefaultDbMaxConcurrentReads
+	}
 	if cfg.LogLevel == "" {
 		cfg.LogLevel = DefaultLogLevel
 	}
@@ -144,6 +150,8 @@ func Load(path string) (*Config, error) {
 	log.Info().Msgf("natsURL: %s", cfg.NATS.URL)
 	log.Info().Msgf("natsSubjectPrefix: %s", cfg.NATS.SubjectPrefix)
 	log.Info().Msgf("dbChannelBufferSize: %d", cfg.Db.ChannelBufferSize)
+	log.Info().Msgf("dbManifestCacheMaxMemoryMb: %d", cfg.Db.ManifestCacheMaxMemoryMb)
+	log.Info().Msgf("dbMaxConcurrentReads: %d", cfg.Db.MaxConcurrentReads)
 	log.Info().Msgf("logLevel: %s", cfg.LogLevel)
 
 	return cfg, nil
@@ -173,6 +181,11 @@ func validateConfig(cfg *Config) error {
 	// Validate NATS configuration
 	if err := validateNATSConfig(&cfg.NATS); err != nil {
 		return err
+	}
+
+	// Validate MaxConcurrentReads (must be positive)
+	if cfg.Db.MaxConcurrentReads <= 0 {
+		return fmt.Errorf("maxConcurrentReads must be greater than 0, got %d", cfg.Db.MaxConcurrentReads)
 	}
 
 	return nil
