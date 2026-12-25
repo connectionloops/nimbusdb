@@ -3,6 +3,7 @@ module nimbusdb-e2e
 go 1.27.5
 
 require (
+	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/minio/madmin-go/v4 v4.11.1
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/nats-io/jwt/v2 v2.9.1
@@ -13,7 +14,6 @@ require (
 )
 
 require (
-	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/ebitengine/purego v0.8.4 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect

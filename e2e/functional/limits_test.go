@@ -75,12 +75,14 @@ func TestBusyServerAnswersAtOnce(t *testing.T) {
 	}
 	db.Read(bucket, "..").FailsWith(harness.BadRequest).Within(atOnce)
 	db.Write(bucket, "..", nil).FailsWith(harness.BadRequest).Within(atOnce)
+	db.Read(bucket, "file", harness.OnWrongShard()).FailsWith(harness.BadRequest).Within(atOnce)
+	db.Write(bucket, "file", nil, harness.OnWrongShard()).FailsWith(harness.BadRequest).Within(atOnce)
 	db.Read(bucket, "file", harness.With("type", harness.TypeCollectionRead)).FailsWith(harness.NotImplemented).Within(atOnce)
 	if db.ShardCount() != db.Shards {
 		t.Error("getShardCount must keep working while the workers are busy")
 	}
 	countsRequests(t, db, before, map[string]float64{
-		"read 503": 5, "write 503": 10, "read 400": 1, "write 400": 1, "collection_read 501": 1, "get_shard_count 200": 1,
+		"read 503": 5, "write 503": 10, "read 400": 2, "write 400": 2, "collection_read 501": 1, "get_shard_count 200": 1,
 	})
 	if arrived := gate.Arrived("PUT", bucket, "refused"); arrived != 0 {
 		t.Errorf("%d refused writes went to the storage", arrived)

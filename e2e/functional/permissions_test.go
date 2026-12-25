@@ -38,8 +38,9 @@ func TestLeastNATSPermissions(t *testing.T) {
 	db := server.Connect()
 	bucket := db.NewBucket()
 	for shard := range db.Shards {
-		db.Write(bucket, "f", []byte("allowed"), harness.OnShard(shard)).IsAcknowledged()
-		db.Read(bucket, "f", harness.OnShard(shard)).Returns([]byte("allowed"))
+		file := db.FileOn(shard, "f")
+		db.Write(bucket, file, []byte("allowed")).IsAcknowledged()
+		db.Read(bucket, file).Returns([]byte("allowed"))
 	}
 	for _, user := range []string{"no-shards", "no-config", "two-only"} {
 		t.Run(user, func(t *testing.T) {

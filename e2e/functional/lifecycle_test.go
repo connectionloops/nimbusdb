@@ -206,7 +206,7 @@ func waitUntilNobodyListens(t *testing.T, audit *load.Audit, db *harness.DB, buc
 		before := audit.NoResponder()
 		audit.MustSubmit(t, &nats.Msg{Subject: db.SubjectPrefix + ".config.getShardCount"}, nil)
 		for shard := range db.Shards {
-			audit.MustSubmit(t, db.ReadRequest(bucket, fmt.Sprintf("late-%d", shard), harness.OnShard(shard)), nil)
+			audit.MustSubmit(t, db.ReadRequest(bucket, db.FileOn(shard, "late")), nil)
 		}
 		if err := db.Conn.Flush(); err != nil {
 			return err

@@ -92,6 +92,18 @@ func TestOneLeadingSlashIsIgnored(t *testing.T) {
 	db.Storage.Holds(bucket, "a/b", []byte("without slash"))
 }
 
+// refusedOnEveryShard sends reads and writes that must be answered with 400 to every shard. A server that accepts what it
+// must refuse, or repairs it first, would serve it on one of them. On a single shard the answer could be 400 only because
+// that is another shard than the server expects.
+func refusedOnEveryShard(db *harness.DB, bucket, file string, options ...harness.Option) {
+	for shard := range db.Shards {
+		change := append([]harness.Option{harness.OnShard(shard)}, options...)
+		db.Read(bucket, file, change...).FailsWith(harness.BadRequest)
+		db.Write(bucket, file, []byte("x"), change...).FailsWith(harness.BadRequest)
+		db.Write(bucket, file, []byte("x"), append(change, harness.CreateOnly())...).FailsWith(harness.BadRequest)
+	}
+}
+
 // TestInvalidFileNames proves that every forbidden name is refused for reads and writes.
 func TestInvalidFileNames(t *testing.T) {
 	t.Parallel()
@@ -133,11 +145,11 @@ func TestInvalidFileNames(t *testing.T) {
 		"slash and em space":         "/\u2003",
 	} {
 		t.Run(title, func(t *testing.T) {
-			db := db.For(t)
-			db.Write(bucket, name, []byte("x")).FailsWith(harness.BadRequest)
-			db.Write(bucket, name, []byte("x"), harness.CreateOnly()).FailsWith(harness.BadRequest)
-			db.Read(bucket, name).FailsWith(harness.BadRequest)
+			refusedOnEveryShard(db.For(t), bucket, name)
 		})
+	}
+	if stored := db.Storage.Versions(bucket); len(stored) != 0 {
+		t.Errorf("refused writes were stored: %v", stored)
 	}
 }
 
@@ -150,12 +162,12 @@ func TestEveryControlCharacterAndWhiteSpaceIsRefused(t *testing.T) {
 	for code := range rune(0xa0) {
 		// CR and LF end a header, so they never arrive.
 		if (code < 0x20 || code >= 0x7f) && code != '\r' && code != '\n' {
-			db.Read(bucket, "a"+string(code)+"b").FailsWith(harness.BadRequest)
+			refusedOnEveryShard(db, bucket, "a"+string(code)+"b")
 		}
 	}
 	for _, space := range " \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000" {
-		db.Read(bucket, string(space)).FailsWith(harness.BadRequest)
-		db.Read(bucket, "/"+string(space)+string(space)).FailsWith(harness.BadRequest)
+		refusedOnEveryShard(db, bucket, string(space))
+		refusedOnEveryShard(db, bucket, "/"+string(space)+string(space))
 	}
 }
 

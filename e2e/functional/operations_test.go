@@ -138,7 +138,7 @@ func TestDataIsNeverMistakenForAnError(t *testing.T) {
 	db.Read(bucket, "failure").Returns(failure.Body)
 }
 
-// TestCollectionOperationsAreNotImplemented covers 501.
+// TestCollectionOperationsAreNotImplemented covers 501, which comes on every shard and whatever the headers are.
 func TestCollectionOperationsAreNotImplemented(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
@@ -156,10 +156,13 @@ func TestCollectionOperationsAreNotImplemented(t *testing.T) {
 			"with a missing bucket":    {"bucketName": {"nimbus-e2e-does-not-exist"}, "fileName": {"f"}},
 			"with an invalid file":     {"bucketName": {bucket}, "fileName": {"../a//b"}},
 			"with an invalid override": {"bucketName": {bucket}, "fileName": {"f"}, "overwrite": {"maybe"}},
+			"with valid headers":       {"bucketName": {bucket}, "fileName": {"f"}},
 		} {
 			t.Run("type "+kind+" "+title, func(t *testing.T) {
 				headers["type"] = []string{kind}
-				db.For(t).Send(&nats.Msg{Subject: db.ShardSubject(0), Header: headers}).FailsWith(harness.NotImplemented)
+				for shard := range db.Shards {
+					db.For(t).Send(&nats.Msg{Subject: db.ShardSubject(shard), Header: headers}).FailsWith(harness.NotImplemented)
+				}
 			})
 		}
 	}
@@ -208,6 +211,8 @@ func TestUnneededPartsAreIgnored(t *testing.T) {
 	unknown := []harness.Option{
 		harness.With("Type", "9"), harness.With("OVERWRITE", "maybe"), harness.With("traceparent", "00-ab-cd-01"),
 		harness.With("nimbusStatus", "500"),
+		// These sound as if they could choose a shard. Only the file name does.
+		harness.With("partitionKey", "other"), harness.With("shardId", "0"), harness.With("Nats-Partition", "0"),
 	}
 	db.Write(bucket, "f", []byte("x"), unknown...).IsAcknowledged()
 	db.Read(bucket, "f", unknown...).Returns([]byte("x"))
@@ -234,6 +239,7 @@ func TestErrorTextsAreFixed(t *testing.T) {
 		"file for storage":  db.Read(bucket, marker+strings.Repeat("s", 255)).FailsWith(harness.BadRequest),
 		"missing file":      db.Read(bucket, "no-"+marker).FailsWith(harness.NotFound),
 		"existing file":     db.Write(bucket, marker, nil, harness.CreateOnly()).FailsWith(harness.Conflict),
+		"wrong shard":       db.Read(bucket, marker, harness.OnWrongShard()).FailsWith(harness.BadRequest),
 		"unneeded override": db.Read(bucket, "f", harness.With("type", "2"), harness.Overwrite(marker)).FailsWith(harness.NotImplemented),
 	} {
 		if strings.Contains(string(reply.Body), marker) {
@@ -287,14 +293,11 @@ func TestRequiredHeaders(t *testing.T) {
 	bucket := db.NewBucket()
 
 	for _, header := range []string{"type", "bucketName", "fileName"} {
-		t.Run("write without "+header, func(t *testing.T) {
-			db.For(t).Write(bucket, "f", nil, harness.Without(header)).FailsWith(harness.BadRequest)
-		})
-		t.Run("read without "+header, func(t *testing.T) {
-			db.For(t).Read(bucket, "f", harness.Without(header)).FailsWith(harness.BadRequest)
+		t.Run("without "+header, func(t *testing.T) {
+			refusedOnEveryShard(db.For(t), bucket, "f", harness.Without(header))
 		})
 		t.Run("empty "+header, func(t *testing.T) {
-			db.For(t).Read(bucket, "f", harness.With(header, "")).FailsWith(harness.BadRequest)
+			refusedOnEveryShard(db.For(t), bucket, "f", harness.With(header, ""))
 		})
 	}
 	for _, unknown := range []string{"4", "-1", "+1", "01", "00", "write", "1.0", "0x1", "1,0", "true", "١", "999999999999999999999"} {
@@ -305,7 +308,7 @@ func TestRequiredHeaders(t *testing.T) {
 	for right, wrong := range map[string]string{"type": "Type", "bucketName": "bucketname", "fileName": "FileName"} {
 		t.Run("header names are case-sensitive: "+wrong, func(t *testing.T) {
 			// The value stays valid, so only the name can be the reason.
-			db.For(t).Read(bucket, "f", harness.Renamed(right, wrong)).FailsWith(harness.BadRequest)
+			refusedOnEveryShard(db.For(t), bucket, "f", harness.Renamed(right, wrong))
 		})
 	}
 	t.Run("overwrite is case-sensitive too", func(t *testing.T) {
@@ -320,17 +323,16 @@ func TestRequiredHeaders(t *testing.T) {
 	db.Read(bucket, "f").FailsWith(harness.NotFound)
 }
 
-// TestShards proves that every shard answers, that all shards see the same data, and that there are no others.
+// TestShards proves that every shard answers, and that there are no others.
 func TestShards(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
 	bucket := db.NewBucket()
 
 	for shard := range db.Shards {
-		file := fmt.Sprintf("shard-%d", shard)
-		db.Write(bucket, file, []byte(file), harness.OnShard(shard)).IsAcknowledged()
-		db.Read(bucket, file, harness.OnShard(shard)).Returns([]byte(file))
-		db.Read(bucket, file, harness.OnShard(db.Shards-1-shard)).Returns([]byte(file))
+		file := db.FileOn(shard, "shard")
+		db.Write(bucket, file, []byte(file)).IsAcknowledged()
+		db.Read(bucket, file).Returns([]byte(file))
 	}
 	db.Read(bucket, "f", harness.OnShard(db.Shards)).HasNoResponder()
 	db.Read(bucket, "f", harness.OnShard(-1)).HasNoResponder()

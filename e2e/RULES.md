@@ -19,10 +19,22 @@ the exit code. The server's own metrics count only where the metric itself is th
 | It ignores headers and body | `TestGetShardCountIgnoresTheRequest` |
 | It works while all workers are busy | `TestBusyServerAnswersAtOnce` |
 | Shards 0 to shardCount - 1 have a subscriber, no other id has | `TestShards`, `TestShardCountSetting` |
-| Every shard subject reaches every object | `TestShards` |
 | Queue groups are `common_config_qg` and `shard-owners` | `TestLeastNATSPermissions`: NATS allows no other |
 | NATS gives each request to one instance | C `TestNothingIsProcessedTwice` |
-| How clients hash a partition key | not testable: not decided yet |
+
+### The shard of an object
+
+| Rule | Test |
+| --- | --- |
+| The shard is the XXH64 (seed 0, unsigned) of the file name modulo shardCount: the documented vectors with 10, 16 and 256 shards | `TestShardVectors`, by the numbers of the documentation. `TestShardOf` in `harness` checks the client of the tests |
+| One leading slash is not part of the name, so both names of an object have the same shard | `TestShardVectors` |
+| The name is hashed as it is: no normalisation, decoding or case folding | `TestNamesAreHashedAsTheyAre` |
+| The bucket is not part of the calculation | `TestShardVectors`: each name in two buckets |
+| A request on the wrong shard is 400, for reads and writes | `TestShardVectors`: every name on every shard |
+| Such a request touches neither the storage nor a worker | `TestRequestsOnTheWrongShardNeverReachTheStorage`, `TestBusyServerAnswersAtOnce` |
+| Types 2 and 3 are 501 on every shard | `TestCollectionOperationsAreNotImplemented` |
+| Only the file name decides, no other header | `TestUnneededPartsAreIgnored` |
+| After a change of shardCount, old shard ids give 400 or "no responders" | `TestAnotherShardCountAfterARestart` |
 
 ### Request headers
 
@@ -71,7 +83,7 @@ the exit code. The server's own metrics count only where the metric itself is th
 | Data that looks like an error is returned as data | `TestDataIsNeverMistakenForAnError` |
 | Error texts contain no address, URL or name of the infrastructure | every reply |
 | Error texts contain no words of the storage | `TestStorageErrors`: a marker in the storage's answer, and its error code |
-| Error texts do not repeat header values | `TestErrorTextsAreFixed`, and the bucket name in every reply |
+| Error texts are fixed and do not repeat header values | `TestErrorTextsAreFixed`, `TestRequestsOnTheWrongShardNeverReachTheStorage`, and the bucket name in every reply |
 | Error texts contain no words of the NATS library | not testable from outside: an error of NATS never leads to a reply |
 | A message without a reply subject is processed | `TestRequestsWithoutReplySubject` |
 
@@ -80,7 +92,7 @@ the exit code. The server's own metrics count only where the metric itself is th
 | Rule | Test |
 | --- | --- |
 | 200 | `TestWriteThenRead` |
-| 400 for a missing or invalid header | `TestRequiredHeaders`, `TestOverwrite`, `TestInvalidFileNames`, `TestInvalidBucketNames` |
+| 400 for a missing or invalid header, or the wrong shard | `TestRequiredHeaders`, `TestShardVectors`, `TestOverwrite`, `TestInvalidFileNames`, `TestInvalidBucketNames` |
 | 403 when the storage key may not do this, for reads, writes and create-only writes | `TestLeastStoragePermissions`, `TestStorageErrors` |
 | 404 for a missing object, and for a missing bucket also on writes | `TestMissingThings` |
 | 409 only when `overwrite` is `false` and the object exists | `TestOverwrite`, C `TestCreateOnlyRaceInOneInstance` |
@@ -108,13 +120,13 @@ the exit code. The server's own metrics count only where the metric itself is th
 
 | Rule | Test |
 | --- | --- |
-| One instance never works on two requests for one object at the same time, whatever the shard | C `TestOneObjectIsNeverProcessedTwiceAtOnce` |
-| One instance keeps the order of requests for one object on one shard subject | C `TestOrderedRequestsForOneObject`; under overload, for every read and the final content: S `TestOverload`, S `TestHotKey`, S `TestManyShards` |
+| One instance never works on two requests for one object at the same time, by either of its names | C `TestOneObjectIsNeverProcessedTwiceAtOnce` |
+| One instance keeps the order of requests for one object | C `TestOrderedRequestsForOneObject`; under overload, for every read and the final content: S `TestOverload`, S `TestHotKey`, S `TestManyShards` |
 | A write is acknowledged only when it is stored | C `TestNoWriteIsAcknowledgedBeforeItIsStored` |
 | A read after an acknowledged write sees it or a newer one, also across instances | C `TestReadYourWrite`, C `TestReadYourWriteAcrossInstances`, C `TestLastWriteWinsAcrossInstances` |
 | No acknowledged write is lost or replaced by an older one | S all, R `TestServerCrash`, R `TestNATSRestartUnderLoad`, R `TestStorageRestartUnderLoad`, `TestShutdownUnderLoadAnswersEverything`: the ledger compares the storage with every write |
 | A read never returns half a write | C `TestReadsNeverSeeHalfAWrite` |
-| What is *not* guaranteed: order across instances and shards, of refused requests, after a timeout | allowed by the ledger (`load.Ledger`), so no test demands it |
+| What is *not* guaranteed: order across instances, of refused requests, after a timeout | allowed by the ledger (`load.Ledger`), so no test demands it |
 
 ## [Configuration](/devdocs/config.md)
 
