@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,13 +59,15 @@ func commonSeries() []series {
 	for operation, statuses := range map[string][]string{
 		"read":            {"200", "400", "403", "404", "413", "500", "503"},
 		"write":           {"200", "400", "403", "404", "409", "500", "503"},
+		"line_write":      {"200", "400", "403", "404", "413", "500", "503"},
+		"line_read":       {"200", "400", "403", "404", "413", "500", "503"},
 		"get_shard_count": {"200"},
 	} {
 		for _, status := range statuses {
 			all = append(all, series{harness.RequestsTotal, harness.Labels{"operation": operation, "status": status}})
 		}
 	}
-	for _, operation := range []string{"read", "write", "collection_read", "collection_write", "get_shard_count", "unknown"} {
+	for _, operation := range []string{"read", "write", "line_read", "line_write", "get_shard_count", "unknown"} {
 		all = append(all, series{harness.RequestDuration, harness.Labels{"operation": operation}})
 	}
 	for operation, results := range map[string][]string{
@@ -75,6 +78,17 @@ func commonSeries() []series {
 		for _, result := range results {
 			all = append(all, series{harness.StorageDuration, harness.Labels{"operation": operation, "result": result}})
 		}
+	}
+	for _, cache := range []string{"point", "manifest"} {
+		for _, name := range []string{harness.CacheHits, harness.CacheMisses, harness.CacheEvictions, harness.CacheBytes} {
+			all = append(all, series{name, harness.Labels{"cache": cache}})
+		}
+	}
+	for _, name := range []string{
+		harness.UncacheableKeys, harness.ReplyPermissionErrors, harness.LineReadPages, harness.LineReadObjects,
+		harness.LineEndSearches, harness.ManifestWriteFailures,
+	} {
+		all = append(all, series{name, nil})
 	}
 	return append(all, series{harness.PayloadBytes, harness.Labels{"operation": "read"}},
 		series{harness.PayloadBytes, harness.Labels{"operation": "write"}})
@@ -143,8 +157,8 @@ func TestEveryRequestIsCounted(t *testing.T) {
 	t.Parallel()
 	db := harness.CalmLab(t).StartServer(nil).Connect()
 	bucket := db.NewBucket()
-	db.Storage.Put(bucket, "exists", harness.RandomBytes(300))
-	db.Storage.Put(bucket, "big", make([]byte, db.Conn.MaxPayload()+1))
+	db.Storage.Put(bucket, harness.Point("exists"), harness.RandomBytes(300))
+	db.Storage.Put(bucket, harness.Point("big"), make([]byte, db.Conn.MaxPayload()+1))
 	body := make([]byte, 60)
 
 	steps := []step{
@@ -176,7 +190,7 @@ func TestEveryRequestIsCounted(t *testing.T) {
 			operation: "read", status: harness.BadRequest},
 		{name: "write an invalid name", request: db.WriteRequest(bucket, "a//b", body), operation: "write", status: harness.BadRequest},
 		// The storage would refuse this name as well. That it is not asked proves that NimbusDb counts bytes.
-		{name: "write a name with too many bytes", request: db.WriteRequest(bucket, longMultiByteName(1025), body),
+		{name: "write a name with too many bytes", request: db.WriteRequest(bucket, longMultiByteName(1001), body),
 			operation: "write", status: harness.BadRequest},
 		{name: "write to an invalid bucket", request: db.WriteRequest("NO", "f", body), operation: "write", status: harness.BadRequest},
 		{name: "write with an invalid overwrite", request: db.WriteRequest(bucket, "f", body, harness.Overwrite("maybe")),
@@ -185,10 +199,12 @@ func TestEveryRequestIsCounted(t *testing.T) {
 			operation: "write", status: harness.BadRequest},
 		{name: "read on the wrong shard", request: db.ReadRequest(bucket, "f", harness.OnWrongShard()),
 			operation: "read", status: harness.BadRequest},
-		{name: "collection write", request: db.WriteRequest(bucket, "c", body, harness.With("type", harness.TypeCollectionWrite)),
-			operation: "collection_write", status: harness.NotImplemented},
-		{name: "collection read", request: db.ReadRequest(bucket, "c", harness.With("type", harness.TypeCollectionRead)),
-			operation: "collection_read", status: harness.NotImplemented},
+		{name: "line write on the wrong shard", request: db.LineWriteRequest(bucket, "f", body, harness.OnWrongShard()),
+			operation: "line_write", status: harness.BadRequest},
+		{name: "line write that is too large", request: db.LineWriteRequest(bucket, "f", make([]byte, db.LargestLineWrite()+1)),
+			operation: "line_write", status: harness.TooLarge},
+		{name: "line read with an invalid page", request: db.LineReadRequest(bucket, "f", harness.With("from", "0")),
+			operation: "line_read", status: harness.BadRequest},
 		{name: "unknown type", request: db.ReadRequest(bucket, "f", harness.With("type", "surprise")),
 			operation: "unknown", status: harness.BadRequest},
 		{name: "empty type", request: db.ReadRequest(bucket, "f", harness.With("type", "")),
@@ -225,22 +241,29 @@ func checkFamilies(t *testing.T, metrics harness.Metrics) {
 		harness.RequestDuration: "histogram", harness.StorageDuration: "histogram", harness.PayloadBytes: "histogram",
 		harness.QueuedRequests: "gauge", harness.InFlightRequests: "gauge", harness.NATSConnected: "gauge", harness.BuildInfo: "gauge",
 		harness.CPUSeconds: "counter", harness.ResidentMemory: "gauge",
+		harness.CacheHits: "counter", harness.CacheMisses: "counter", harness.CacheEvictions: "counter", harness.CacheBytes: "gauge",
+		harness.UncacheableKeys: "counter", harness.ReplyPermissionErrors: "counter", harness.LineReadPages: "counter",
+		harness.LineReadObjects: "counter", harness.LineEndSearches: "counter", harness.ManifestWriteFailures: "counter",
 	} {
 		if got := metrics.Type(name); got != want {
 			t.Errorf("%s has the type %q, want %q", name, got, want)
 		}
 	}
-	for _, name := range []string{harness.QueuedRequests, harness.InFlightRequests, harness.NATSConnected, harness.DroppedMessages, harness.NATSReconnects} {
+	for _, name := range []string{
+		harness.QueuedRequests, harness.InFlightRequests, harness.NATSConnected, harness.DroppedMessages, harness.NATSReconnects,
+		harness.UncacheableKeys, harness.ReplyPermissionErrors, harness.LineReadPages, harness.LineReadObjects,
+		harness.LineEndSearches, harness.ManifestWriteFailures,
+	} {
 		if labels := metrics.LabelNames(name); len(labels) > 0 {
 			t.Errorf("%s has the labels %v, want none", name, labels)
 		}
 	}
 	allowed := map[string]map[string][]string{
-		harness.RequestsTotal: {"operation": {"write", "read", "collection_write", "collection_read", "get_shard_count", "unknown"},
-			"status": {"200", "400", "403", "404", "409", "413", "500", "501", "503"}},
-		harness.RequestDuration: {"operation": {"write", "read", "collection_write", "collection_read", "get_shard_count", "unknown"}},
-		harness.PayloadBytes:    {"operation": {"write", "read"}},
-		harness.StorageDuration: {"operation": {"read", "write", "write_if_absent"},
+		harness.RequestsTotal: {"operation": {"write", "read", "line_write", "line_read", "get_shard_count", "unknown"},
+			"status": {"200", "400", "403", "404", "409", "413", "500", "503"}},
+		harness.RequestDuration: {"operation": {"write", "read", "line_write", "line_read", "get_shard_count", "unknown"}},
+		harness.PayloadBytes:    {"operation": {"write", "read", "line_write", "line_read"}},
+		harness.StorageDuration: {"operation": {"read", "write", "write_if_absent", "head", "create", "replace"},
 			"result": {"ok", "not_found", "already_exists", "too_large", "access_denied", "invalid_name", "unavailable", "error"}},
 	}
 	for name, labels := range allowed {
@@ -306,6 +329,32 @@ func TestRequestDurationIncludesTheQueue(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// TestLineMetrics counts what only lines have: pages, objects, searches for the end, and manifests that were not written.
+func TestLineMetrics(t *testing.T) {
+	t.Parallel()
+	gate, db := gatedServer(t, nil)
+	bucket := db.NewBucket()
+	line := harness.NumberedObjects(1, 64)
+	db.Storage.PutLine(bucket, "line", 1, line[:63]...)
+	gate.Treat("PUT", bucket, harness.Manifest("line"), harness.Always, harness.Answer(http.StatusForbidden, "AccessDenied"))
+	db.LineWrite(bucket, "line", line[63]).IsStoredAt(64)
+	db.LineRead(bucket, "line").Holds(line...).EndsWith(65, true)
+	db.LineRead(bucket, "line", harness.From(10), harness.Limit(5)).Holds(line[9:14]...).EndsWith(15, false)
+	db.HTTP.WaitForMetrics("everything about the line is counted", func(metrics harness.Metrics) error {
+		var problems []error
+		for name, want := range map[string]float64{
+			harness.LineReadPages: 2, harness.LineReadObjects: 69, harness.LineEndSearches: 1, harness.ManifestWriteFailures: 1,
+			harness.ReplyPermissionErrors: 0, harness.UncacheableKeys: 0,
+		} {
+			if got := metrics.Value(name, nil); got != want {
+				problems = append(problems, fmt.Errorf("%s is %v, want %v", name, got, want))
+			}
+		}
+		return errors.Join(problems...)
+	})
+	checkFamilies(t, db.HTTP.Metrics())
 }
 
 // TestHostileHeadersStayOutOfMetrics sends names that would explode or break the metrics if they became labels.

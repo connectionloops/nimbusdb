@@ -77,15 +77,19 @@ func TestBusyServerAnswersAtOnce(t *testing.T) {
 	db.Write(bucket, "..", nil).FailsWith(harness.BadRequest).Within(atOnce)
 	db.Read(bucket, "file", harness.OnWrongShard()).FailsWith(harness.BadRequest).Within(atOnce)
 	db.Write(bucket, "file", nil, harness.OnWrongShard()).FailsWith(harness.BadRequest).Within(atOnce)
-	db.Read(bucket, "file", harness.With("type", harness.TypeCollectionRead)).FailsWith(harness.NotImplemented).Within(atOnce)
+	db.LineWrite(bucket, "file", nil, harness.OnWrongShard()).FailsWith(harness.BadRequest).Within(atOnce)
+	db.LineRead(bucket, "file", harness.With("limit", "0")).FailsWith(harness.BadRequest, 0).Within(atOnce)
+	db.LineWrite(bucket, "refused", []byte("x")).FailsWith(harness.Busy).Within(atOnce)
+	db.LineRead(bucket, "file").FailsWith(harness.Busy, 0).Within(atOnce)
 	if db.ShardCount() != db.Shards {
 		t.Error("getShardCount must keep working while the workers are busy")
 	}
 	countsRequests(t, db, before, map[string]float64{
-		"read 503": 5, "write 503": 10, "read 400": 2, "write 400": 2, "collection_read 501": 1, "get_shard_count 200": 1,
+		"read 503": 5, "write 503": 10, "read 400": 2, "write 400": 2, "get_shard_count 200": 1,
+		"line_write 400": 1, "line_write 503": 1, "line_read 400": 1, "line_read 503": 1,
 	})
-	if arrived := gate.Arrived("PUT", bucket, "refused"); arrived != 0 {
-		t.Errorf("%d refused writes went to the storage", arrived)
+	if arrived := gate.Requests(bucket, "refused/*"); len(arrived) != 0 {
+		t.Errorf("the refused writes led to %v at the storage", arrived)
 	}
 
 	gate.Open()
@@ -95,7 +99,8 @@ func TestBusyServerAnswersAtOnce(t *testing.T) {
 		t.Errorf("%d of %d waiting requests were served after all", result.ByStatus[harness.OK], queueSize)
 	}
 	waitForQueues(t, db, 0, 0)
-	db.Storage.IsMissing(bucket, "refused")
+	db.Storage.IsMissing(bucket, harness.Point("refused"))
+	db.Storage.HoldsLine(bucket, "refused")
 	db.Write(bucket, "file", []byte("after")).IsAcknowledged()
 	db.Read(bucket, "file").Returns([]byte("after"))
 }
@@ -120,9 +125,10 @@ func TestExpiredRequestsAreNeverExecuted(t *testing.T) {
 	before := db.HTTP.Metrics()
 
 	audit := holdOneRequest(t, gate, db, bucket, waiting)
+	// Each request asks the storage for something of its own object. A line write begins with a look for the manifest.
 	files := map[string]string{}
 	for i := range waiting {
-		switch file := fmt.Sprintf("expired-%d", i); i % 3 {
+		switch file := fmt.Sprintf("expired-%d", i); i % 4 {
 		case 0:
 			files[file] = "GET"
 			audit.MustSubmit(t, db.ReadRequest(bucket, file), nil)
@@ -132,6 +138,9 @@ func TestExpiredRequestsAreNeverExecuted(t *testing.T) {
 		case 2:
 			files[file] = "PUT"
 			audit.MustSubmit(t, db.WriteRequest(bucket, file, []byte("x"), harness.CreateOnly()), nil)
+		case 3:
+			files[file] = "GET"
+			audit.MustSubmit(t, db.LineWriteRequest(bucket, file, []byte("x")), nil)
 		}
 	}
 	result := audit.Finish(requestTimeout + 20*time.Second)
@@ -142,7 +151,7 @@ func TestExpiredRequestsAreNeverExecuted(t *testing.T) {
 	if fastest, slowest := latencies.Percentile(0), latencies.Percentile(100); fastest < requestTimeout/2 || slowest >= 2*requestTimeout {
 		t.Errorf("requests with a deadline of %v were answered after %v to %v", requestTimeout, fastest, slowest)
 	}
-	countsRequests(t, db, before, map[string]float64{"read 503": 1 + 7, "write 503": 13})
+	countsRequests(t, db, before, map[string]float64{"read 503": 1 + 5, "write 503": 10, "line_write 503": 5})
 
 	harness.Eventually(t, requestTimeout+5*time.Second, "no expired request is at the storage", func() error {
 		if held := gate.Waiting(); held > 0 {
@@ -159,11 +168,12 @@ func TestExpiredRequestsAreNeverExecuted(t *testing.T) {
 	}
 	arrived := 0
 	for file, method := range files {
-		arrived += min(1, gate.Arrived(method, bucket, file))
-		if gate.Passed(method, bucket, file) > 0 {
+		arrived += min(1, len(gate.Requests(bucket, file+"/*")))
+		if gate.Passed(method, bucket, harness.Point(file))+gate.Passed(method, bucket, harness.Manifest(file)) > 0 {
 			t.Errorf("%s %s was executed after its 503", method, file)
 		}
-		db.Storage.IsMissing(bucket, file)
+		db.Storage.IsMissing(bucket, harness.Point(file))
+		db.Storage.HoldsLine(bucket, file)
 	}
 	// The stuck request came a little earlier than the others and gave up a little earlier. In that moment the worker may
 	// start some of them.

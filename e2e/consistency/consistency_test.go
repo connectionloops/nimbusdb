@@ -36,9 +36,18 @@ func TestReadYourWrite(t *testing.T) {
 func TestReadYourWriteAcrossInstances(t *testing.T) {
 	t.Parallel()
 	lab := harness.CalmLab(t)
-	both := harness.Env{"NATS_SUBJECT_PREFIX": "read-your-write"}
+	both := sharing("read-your-write")
 	lab.StartServer(both)
 	readYourWrite(t, lab.StartServer(both).Connect())
+}
+
+// noPointCache is for servers that work on the same bucket. The point cache only knows the writes of its own server, so it
+// has to be off. The manifest cache stays on, because lines must be right with several servers as well.
+var noPointCache = harness.Env{"DB_POINT_CACHE_MB": "0"}
+
+// sharing returns the settings of servers that also share their subjects, so that NATS spreads the requests over them.
+func sharing(prefix string) harness.Env {
+	return harness.Env{"DB_POINT_CACHE_MB": "0", "NATS_SUBJECT_PREFIX": prefix}
 }
 
 // readYourWrite runs the read-your-write check with 16 clients.
@@ -91,7 +100,7 @@ func TestOrderedRequestsForOneObject(t *testing.T) {
 	t.Log(result)
 	result.EveryRequestAnsweredOnce(t)
 	for object := range objects {
-		db.Storage.Holds(bucket, fmt.Sprintf("object-%d", object), content(object, rounds-1))
+		db.Storage.Holds(bucket, harness.Point(fmt.Sprintf("object-%d", object)), content(object, rounds-1))
 	}
 }
 
@@ -101,7 +110,7 @@ func TestOrderedRequestsForOneObject(t *testing.T) {
 // messages of a shard one by one, or all at once, does not pass.
 func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 	t.Parallel()
-	const requests = 16
+	const requests = 15
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(nil).Connect()
@@ -117,7 +126,8 @@ func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 			db.ReadRequest(bucket, "/one"),
 			db.WriteRequest(bucket, "one", []byte("x")),
 			db.WriteRequest(bucket, "/one", []byte("x"), harness.CreateOnly()),
-		}[i%4]
+			db.LineWriteRequest(bucket, "one", []byte("x")),
+		}[i%5]
 		audit.MustSubmit(t, request, nil)
 	}
 	// Waiting for the sum first means that no request is still on its way when the split is judged.
@@ -144,7 +154,7 @@ func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 		}
 		return nil
 	})
-	if arrived := len(gate.Requests(bucket, "one")); arrived != 1 {
+	if arrived := len(gate.Requests(bucket, "one/*")); arrived != 1 {
 		t.Errorf("%d requests for one object are at the storage at the same time, want 1", arrived)
 	}
 	gate.Open()
@@ -180,7 +190,7 @@ func TestNoWriteIsAcknowledgedBeforeItIsStored(t *testing.T) {
 		}
 		gate.Open()
 		audit.Finish(10 * time.Second).EveryRequestAnsweredOnce(t)
-		db.Storage.Holds(bucket, file, []byte("x"))
+		db.Storage.Holds(bucket, harness.Point(file), []byte("x"))
 	}
 }
 
@@ -197,7 +207,7 @@ func TestLastWriteWinsAcrossInstances(t *testing.T) {
 			writer, reader = second, first
 		}
 		writer.Write(bucket, "object", body).IsAcknowledged()
-		first.Storage.Holds(bucket, "object", body)
+		first.Storage.Holds(bucket, harness.Point("object"), body)
 		reader.Read(bucket, "object").Returns(body)
 	}
 }
@@ -291,7 +301,8 @@ func TestNothingIsProcessedTwice(t *testing.T) {
 	t.Parallel()
 	const writes = 2000
 	lab := harness.CalmLab(t)
-	both := harness.Env{"DB_WORKER_QUEUE_SIZE": "4096", "NATS_SUBJECT_PREFIX": "not-twice"}
+	both := sharing("not-twice")
+	both["DB_WORKER_QUEUE_SIZE"] = "4096"
 	servers := []*harness.Server{lab.StartServer(both), lab.StartServer(both)}
 	db := servers[0].Connect()
 	bucket := db.Storage.NewVersionedBucket()
@@ -365,7 +376,7 @@ func TestRepliesNeverGetMixedUp(t *testing.T) {
 func twoInstances(t *testing.T) (first, second *harness.DB) {
 	t.Helper()
 	lab := harness.CalmLab(t)
-	return lab.StartServer(nil).Connect(), lab.StartServer(nil).Connect()
+	return lab.StartServer(noPointCache).Connect(), lab.StartServer(noPointCache).Connect()
 }
 
 // acknowledged checks that a write succeeded.

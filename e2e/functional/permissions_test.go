@@ -13,7 +13,7 @@ import (
 )
 
 // TestLeastNATSPermissions proves that NimbusDb needs exactly its documented subjects and queue groups, and publishes
-// one reply per request and nothing else. NATS itself enforces this. A server that could not hear all of its requests
+// nothing but replies: one per request, and up to 1001 for a line read. NATS itself enforces this. A server that could not hear all of its requests
 // must not pretend to work, so with fewer permissions it does not start.
 func TestLeastNATSPermissions(t *testing.T) {
 	t.Parallel()
@@ -27,7 +27,7 @@ func TestLeastNATSPermissions(t *testing.T) {
 	users := "{ user: tester, password: tester }\n"
 	for user, subscribe := range allowed {
 		users += fmt.Sprintf(`{ user: %s, password: %s, permissions: {
-			subscribe: { allow: [%s] }, publish: { deny: ">" }, allow_responses: { max: 1, ttl: "1m" } } }`+"\n", user, user, subscribe)
+			subscribe: { allow: [%s] }, publish: { deny: ">" }, allow_responses: { max: 1001, expires: "1m" } } }`+"\n", user, user, subscribe)
 	}
 	lab := harness.NewSecuredLab(t, harness.NATSAccess{
 		Login: "tester:tester", Config: "port: 4222\nauthorization { users = [\n" + users + "] }\n",
@@ -41,7 +41,11 @@ func TestLeastNATSPermissions(t *testing.T) {
 		file := db.FileOn(shard, "f")
 		db.Write(bucket, file, []byte("allowed")).IsAcknowledged()
 		db.Read(bucket, file).Returns([]byte("allowed"))
+		db.LineWrite(bucket, file, []byte("allowed")).IsStoredAt(1)
 	}
+	line := harness.NumberedObjects(1, harness.MaxPageObjects)
+	db.Storage.PutLine(bucket, "longest-page", 1, line...)
+	db.LineRead(bucket, "longest-page").Holds(line...)
 	for _, user := range []string{"no-shards", "no-config", "two-only"} {
 		t.Run(user, func(t *testing.T) {
 			server.Refuses(t, harness.Launch{Env: harness.Env{"NATS_URL": login(user), "NATS_SUBJECT_PREFIX": "nimbus"}})
@@ -247,7 +251,7 @@ func TestLeastStoragePermissions(t *testing.T) {
 		{"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::nimbus-*/*"]}]}`)
 	db := lab.StartServer(harness.Env{"BLOB_ACCESS_KEY_ID": "reader", "BLOB_SECRET_ACCESS_KEY": "reader-secret"}).Connect()
 	bucket := db.NewBucket()
-	db.Storage.Put(bucket, "f", []byte("readable"))
+	db.Storage.Put(bucket, harness.Point("f"), []byte("readable"))
 	before := db.HTTP.Metrics()
 
 	db.Read(bucket, "f").Returns([]byte("readable"))
@@ -255,8 +259,6 @@ func TestLeastStoragePermissions(t *testing.T) {
 	db.Write(bucket, "f", []byte("x")).FailsWith(harness.Forbidden)
 	db.Write(bucket, "g", []byte("x"), harness.CreateOnly()).FailsWith(harness.Forbidden)
 	db.Read("other-bucket", "f").FailsWith(harness.Forbidden)
-	db.Storage.Holds(bucket, "f", []byte("readable"))
-	countsRequests(t, db, before, map[string]float64{"read 200": 1, "read 404": 1, "read 403": 1, "write 403": 2})
 	db.HTTP.WaitForMetrics("the storage results are counted", func(metrics harness.Metrics) error {
 		denied := func(operation string) float64 {
 			return metrics.Value(harness.StorageDuration, harness.Labels{"operation": operation, "result": "access_denied"})
@@ -266,4 +268,14 @@ func TestLeastStoragePermissions(t *testing.T) {
 		}
 		return nil
 	})
+
+	db.Storage.PutLine(bucket, "f", 1, []byte("readable"))
+	db.LineRead(bucket, "f").Holds([]byte("readable")).EndsWith(2, true)
+	db.LineRead("other-bucket", "f").FailsWith(harness.Forbidden, 0)
+	db.LineWrite(bucket, "f", []byte("x")).FailsWith(harness.Forbidden)
+	db.LineWrite("other-bucket", "f", []byte("x")).FailsWith(harness.Forbidden)
+	db.Storage.HoldsLine(bucket, "f", []byte("readable"))
+	db.Storage.Holds(bucket, harness.Point("f"), []byte("readable"))
+	countsRequests(t, db, before, map[string]float64{"read 200": 1, "read 404": 1, "read 403": 1, "write 403": 2,
+		"line_read 200": 1, "line_read 403": 1, "line_write 403": 2})
 }
