@@ -7,8 +7,6 @@ import (
 	"io"
 
 	"github.com/minio/minio-go/v7"
-	"github.com/minio/minio-go/v7/pkg/lifecycle"
-	"github.com/minio/minio-go/v7/pkg/s3utils"
 )
 
 // Read reads the latest version of a file from MinIO in one round trip.
@@ -91,80 +89,4 @@ func putObject(ctx context.Context, client *minio.Core, bucketName, fileName str
 		return fmt.Errorf("failed to put object %s: %w", fileName, mapError(err))
 	}
 	return nil
-}
-
-// CreateBucket creates a new bucket in MinIO with versioning enabled and the
-// lifecycle rules from the configuration. Calling it for an existing bucket
-// applies versioning and the rules to that bucket.
-//
-// params:
-//   - ctx: Context for the operation
-//   - bucketName: The name of the bucket to create
-//
-// return:
-//   - error: An error if the name is invalid, or the bucket could not be created or configured
-func (c *Client) CreateBucket(ctx context.Context, bucketName string) error {
-	if err := s3utils.CheckValidBucketNameStrict(bucketName); err != nil {
-		return fmt.Errorf("invalid bucket name: %w", err)
-	}
-
-	// Check if bucket already exists
-	exists, err := c.minioClient.BucketExists(ctx, bucketName)
-	if err != nil {
-		return fmt.Errorf("failed to check if bucket exists: %w", err)
-	}
-
-	if !exists {
-		// Create the bucket
-		err = c.minioClient.MakeBucket(ctx, bucketName, minio.MakeBucketOptions{})
-		if err != nil {
-			return fmt.Errorf("failed to create bucket %s: %w", bucketName, err)
-		}
-	}
-
-	// Enable versioning on the bucket
-	err = c.minioClient.EnableVersioning(ctx, bucketName)
-	if err != nil {
-		return fmt.Errorf("failed to enable versioning on bucket %s: %w", bucketName, err)
-	}
-
-	// Use context with timeout for lifecycle operations to prevent hanging
-	lifecycleCtx, cancel := context.WithTimeout(ctx, lifecycleTimeout)
-	defer cancel()
-	err = c.applyLifecycleRules(lifecycleCtx, bucketName)
-	if err != nil {
-		return fmt.Errorf("failed to apply lifecycle rules to bucket %s: %w", bucketName, err)
-	}
-
-	return nil
-}
-
-// applyLifecycleRules applies lifecycle management rules to a bucket.
-// It configures deletion of delete markers and non-current versions based on config settings.
-func (c *Client) applyLifecycleRules(ctx context.Context, bucketName string) error {
-	// Get days from config (already in days, no conversion needed)
-	deleteMarkerDays := c.config.Blob.DeleteMarkerCleanupDelayDays
-	nonCurrentVersionDays := c.config.Blob.NonCurrentVersionCleanupDelayDays
-
-	// Build lifecycle configuration
-	lifecycleConfig := &lifecycle.Configuration{
-		Rules: []lifecycle.Rule{
-			{
-				ID:     "CleanDeleteMarkers",
-				Status: "Enabled",
-				DelMarkerExpiration: lifecycle.DelMarkerExpiration{
-					Days: deleteMarkerDays,
-				},
-			},
-			{
-				ID:     "CleanOldVersions",
-				Status: "Enabled",
-				NoncurrentVersionExpiration: lifecycle.NoncurrentVersionExpiration{
-					NoncurrentDays: lifecycle.ExpirationDays(nonCurrentVersionDays),
-				},
-			},
-		},
-	}
-
-	return c.minioClient.SetBucketLifecycle(ctx, bucketName, lifecycleConfig)
 }

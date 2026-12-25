@@ -151,7 +151,7 @@ func (s *Server) handle(ctx context.Context, req request) response {
 // return:
 //   - response: Success, or the failure reported by storage
 func (s *Server) handleWriteOperation(ctx context.Context, req request) response {
-	bucketName, fileName, data := req.headers.BucketName, req.headers.FileName, req.msg.Data
+	bucketName, fileName, data := req.headers.BucketName, pointObject(req.headers.FileName), req.msg.Data
 
 	// Write data directly to blob without parsing (as per API spec)
 	var err error
@@ -193,7 +193,7 @@ func (s *Server) handleReadOperation(ctx context.Context, req request) response 
 
 	// Read data directly from blob without parsing (as per API spec)
 	started := s.now()
-	data, err := s.store.Read(ctx, req.headers.BucketName, req.headers.FileName, maxSize)
+	data, err := s.store.Read(ctx, req.headers.BucketName, pointObject(req.headers.FileName), maxSize)
 
 	result, status, description := classifyStorageError(err)
 	s.metrics.ObserveStorage(metrics.StorageRead, result, s.now().Sub(started))

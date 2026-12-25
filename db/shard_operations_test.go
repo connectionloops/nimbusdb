@@ -20,7 +20,7 @@ func TestWriteThenRead(t *testing.T) {
 	assertReply(t, h.request(writeRequest("dir/file", "some bytes")), SuccessCode, okBody)
 	assertReply(t, h.request(readRequest("dir/file")), SuccessCode, "some bytes")
 
-	if calls := h.store.callList(); len(calls) != 2 || calls[0] != "write bucket/dir/file" || calls[1] != "read bucket/dir/file" {
+	if calls := h.store.callList(); len(calls) != 2 || calls[0] != "write bucket/dir/file/0.bin" || calls[1] != "read bucket/dir/file/0.bin" {
 		t.Errorf("store calls = %v", calls)
 	}
 }
@@ -227,7 +227,7 @@ func TestFullQueue_Gives503Immediately(t *testing.T) {
 	for _, await := range queued {
 		assertReply(t, await(), SuccessCode, okBody)
 	}
-	if _, exists := h.store.object("bucket/d"); exists {
+	if _, exists := h.store.object("bucket/d/0.bin"); exists {
 		t.Error("the refused write reached storage")
 	}
 
@@ -256,8 +256,8 @@ func TestSameObject_WithAndWithoutLeadingSlashNeverOverlaps(t *testing.T) {
 	assertReply(t, first(), SuccessCode, okBody)
 	assertReply(t, second(), SuccessCode, okBody)
 
-	if calls := h.store.callList(); len(calls) != 2 || calls[0] != "write bucket/dir/a" || calls[1] != "write bucket/dir/a" {
-		t.Errorf("store calls = %v, want two writes of bucket/dir/a", calls)
+	if calls := h.store.callList(); len(calls) != 2 || calls[0] != "write bucket/dir/a/0.bin" || calls[1] != "write bucket/dir/a/0.bin" {
+		t.Errorf("store calls = %v, want two writes of bucket/dir/a/0.bin", calls)
 	}
 	if h.store.overlaps != 0 {
 		t.Errorf("%d storage calls for the same object overlapped", h.store.overlaps)
@@ -282,7 +282,7 @@ func TestSameObject_RequestsRunInArrivalOrder(t *testing.T) {
 		replies = append(replies, h.send(writeRequest(name, fmt.Sprint(i))))
 		// Traffic for other objects keeps the other workers busy at the same time.
 		replies = append(replies, h.send(writeRequest(fmt.Sprintf("other-%d", i%16), "x")))
-		want = append(want, "bucket/obj="+fmt.Sprint(i))
+		want = append(want, "bucket/obj/0.bin="+fmt.Sprint(i))
 	}
 	for _, await := range replies {
 		assertReply(t, await(), SuccessCode, okBody)
@@ -290,7 +290,7 @@ func TestSameObject_RequestsRunInArrivalOrder(t *testing.T) {
 
 	var got []string
 	for _, write := range h.store.writeList() {
-		if strings.HasPrefix(write, "bucket/obj=") {
+		if strings.HasPrefix(write, "bucket/obj/0.bin=") {
 			got = append(got, write)
 		}
 	}
@@ -398,7 +398,7 @@ func TestExpiredRequest_Gives503WithoutTouchingStorage(t *testing.T) {
 	assertReply(t, lateRead(), ErrorCodeUnavailable, "")
 	assertReply(t, onTime(), SuccessCode, okBody)
 
-	if calls := strings.Join(h.store.callList(), ","); calls != "write bucket/a,write bucket/c" {
+	if calls := strings.Join(h.store.callList(), ","); calls != "write bucket/a/0.bin,write bucket/c/0.bin" {
 		t.Errorf("store calls = %q, want only the requests that were on time", calls)
 	}
 	// The duration of a request counts from its receipt, so the late ones took a minute.
@@ -429,7 +429,7 @@ func TestRequestTimeout_LimitsStorageCalls(t *testing.T) {
 func TestPanic_Gives500AndWorkerSurvives(t *testing.T) {
 	h := startHarness(t, func(cfg *configurations.Config) { cfg.Db.WorkerCount = 1 })
 	h.store.setHook(func(_ context.Context, _, _, fileName string) error {
-		if fileName == "boom" {
+		if fileName == "boom/0.bin" {
 			panic("secret panic text")
 		}
 		return nil
@@ -489,8 +489,8 @@ func TestRead_SizeLimitIsMaxPayloadMinusReplyHeader(t *testing.T) {
 	h := newHarnessOn(t, natsURL, nil).start()
 
 	largest := strings.Repeat("x", maxPayload-replyHeaderSize)
-	h.store.objects["bucket/largest"] = []byte(largest)
-	h.store.objects["bucket/too-large"] = []byte(largest + "x")
+	h.store.objects["bucket/largest/0.bin"] = []byte(largest)
+	h.store.objects["bucket/too-large/0.bin"] = []byte(largest + "x")
 
 	assertReply(t, h.request(readRequest("largest")), SuccessCode, largest)
 	if h.store.lastMaxSize != maxPayload-int64(replyHeaderSize) {

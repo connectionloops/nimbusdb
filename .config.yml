@@ -13,8 +13,6 @@ blob:
   accessKeyID: nimbusdb
   secretAccessKey: throwaway-nimbusdb-secret
   useSSL: false
-  deleteMarkerCleanupDelayDays: 1
-  nonCurrentVersionCleanupDelayDays: 1
 nats:
   url: nats://nimbusdb-server:throwaway-server-password@localhost:14222
   # creds: the content of a creds file, only needed when the server asks for one

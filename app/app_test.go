@@ -29,8 +29,8 @@ func TestApp_ServesRequestsHealthAndMetrics(t *testing.T) {
 	if status, body := env.read("/dir/file"); status != "200" || body != "hello" {
 		t.Fatalf("read = %s %q", status, body)
 	}
-	if bucket, _ := env.s3.Bucket("bucket"); string(bucket.Objects["dir/file"]) != "hello" {
-		t.Errorf("object store has %q, want the written data", bucket.Objects["dir/file"])
+	if bucket, _ := env.s3.Bucket("bucket"); string(bucket.Objects["dir/file/0.bin"]) != "hello" {
+		t.Errorf("object store has %q, want the written data", bucket.Objects["dir/file/0.bin"])
 	}
 	reply, err := env.client.Request("nimbus.config.getShardCount", nil, testWait)
 	if err != nil || string(reply.Data) != `{"shardCount":1}` {
@@ -291,7 +291,7 @@ func TestApp_ObjectSizeLimits(t *testing.T) {
 	const maxPayload = 8192
 	env := startApp(t, &natsserver.Options{MaxPayload: maxPayload}, nil, Options{})
 
-	env.s3.Put("bucket", "too-large", make([]byte, maxPayload))
+	env.s3.Put("bucket", "too-large/0.bin", make([]byte, maxPayload))
 	if status, body := env.read("too-large"); status != "413" || len(body) > 200 {
 		t.Errorf("read of an oversize object = %s with %d bytes, want 413", status, len(body))
 	}

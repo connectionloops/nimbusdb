@@ -21,8 +21,6 @@ blob:
   accessKeyID: yaml-key
   secretAccessKey: yaml-secret
   useSSL: true
-  deleteMarkerCleanupDelayDays: 2
-  nonCurrentVersionCleanupDelayDays: 3
 nats:
   url: nats://yaml-nats:4222
   creds: "BEGIN NATS USER JWT yaml"
@@ -41,12 +39,10 @@ func fullYAMLConfig() Config {
 		LogLevel:        "warn",
 		ShutdownTimeout: 5 * time.Second,
 		Blob: BlobConfig{
-			Endpoint:                          "yaml-store:9000",
-			AccessKeyID:                       "yaml-key",
-			SecretAccessKey:                   "yaml-secret",
-			UseSSL:                            true,
-			DeleteMarkerCleanupDelayDays:      2,
-			NonCurrentVersionCleanupDelayDays: 3,
+			Endpoint:        "yaml-store:9000",
+			AccessKeyID:     "yaml-key",
+			SecretAccessKey: "yaml-secret",
+			UseSSL:          true,
 		},
 		NATS: NATSConfig{
 			URL:           "nats://yaml-nats:4222",
@@ -72,11 +68,9 @@ func TestLoad_Defaults(t *testing.T) {
 		LogLevel:        "info",
 		ShutdownTimeout: 25 * time.Second,
 		Blob: BlobConfig{
-			Endpoint:                          "store:9000",
-			AccessKeyID:                       "key-id",
-			SecretAccessKey:                   "blob-secret",
-			DeleteMarkerCleanupDelayDays:      1,
-			NonCurrentVersionCleanupDelayDays: 1,
+			Endpoint:        "store:9000",
+			AccessKeyID:     "key-id",
+			SecretAccessKey: "blob-secret",
 		},
 		NATS: NATSConfig{
 			URL:           "nats://localhost:4222",
@@ -117,8 +111,6 @@ func TestLoad_EnvOverridesYAML(t *testing.T) {
 		{"BLOB_ACCESS_KEY_ID", "env", func(c *Config) { c.Blob.AccessKeyID = "env" }},
 		{"BLOB_SECRET_ACCESS_KEY", "env", func(c *Config) { c.Blob.SecretAccessKey = "env" }},
 		{"BLOB_USE_SSL", "false", func(c *Config) { c.Blob.UseSSL = false }},
-		{"BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS", "7", func(c *Config) { c.Blob.DeleteMarkerCleanupDelayDays = 7 }},
-		{"BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS", "7", func(c *Config) { c.Blob.NonCurrentVersionCleanupDelayDays = 7 }},
 		{"NATS_URL", "nats://env:1", func(c *Config) { c.NATS.URL = "nats://env:1" }},
 		{"NATS_CREDS", testCreds, func(c *Config) { c.NATS.Creds = testCreds }},
 		{"NATS_SUBJECT_PREFIX", "env", func(c *Config) { c.NATS.SubjectPrefix = "env" }},
@@ -178,10 +170,6 @@ func TestLoad_Limits(t *testing.T) {
 			[]string{"fatal", "panic", "verbose", "1", "disabled", " "}},
 		{"BLOB_ENDPOINT", "blob.endpoint", []string{"store", "store:9000", "[::1]:9000"},
 			[]string{"http://store:9000", "store:9000/bucket", "user@store"}},
-		{"BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS", "blob.deleteMarkerCleanupDelayDays",
-			[]string{"1", "365"}, []string{"0", "366", "-1"}},
-		{"BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS", "blob.nonCurrentVersionCleanupDelayDays",
-			[]string{"1", "365"}, []string{"0", "366", "-1"}},
 		{"NATS_URL", "nats.url",
 			[]string{"nats://a:1,nats://b:2", "a:1, b", "tls://user:p%40ss@a", "ws://a:80",
 				"nats://user:1%2C2@a", "user:1@a,nats://user:2@b", "nats://user:1@a,b"},
@@ -232,8 +220,6 @@ func TestLoad_UnparsableEnv(t *testing.T) {
 		{"SHARD_COUNT", "a whole number", []string{"abc", "1.5", "99999999999999999999"}},
 		{"HEALTH_PORT", "a whole number", []string{"http"}},
 		{"BLOB_USE_SSL", "true or false", []string{"maybe"}},
-		{"BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS", "a whole number", []string{"1d"}},
-		{"BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS", "a whole number", []string{"1d"}},
 		{"SHUTDOWN_TIMEOUT", "a duration such as 1500ms", []string{"25", "soon"}},
 		{"DB_WORKER_COUNT", "a whole number", []string{"many"}},
 		{"DB_WORKER_QUEUE_SIZE", "a whole number", []string{"many"}},
@@ -327,8 +313,6 @@ func TestLoad_DecimalsInYAML(t *testing.T) {
 		"\nshardCount: 16.0",
 		"\nshardCount: 1.6e1",
 		"\nhealthPort: 80.9",
-		"blob:\n  deleteMarkerCleanupDelayDays: 2.9",
-		"blob:\n  nonCurrentVersionCleanupDelayDays: 2.9",
 		"db:\n  workerCount: 3.9",
 		"db:\n  workerQueueSize: 3.9",
 		"db:\n  requestTimeout: 1.5",
@@ -534,7 +518,6 @@ func TestLoad_Logging(t *testing.T) {
 	for _, want := range []string{
 		`"shardCount":16`, `"healthPort":8080`, `"logLevel":"info"`,
 		`"blob.endpoint":"store:9000"`, `"blob.useSSL":false`,
-		`"blob.deleteMarkerCleanupDelayDays":1`, `"blob.nonCurrentVersionCleanupDelayDays":1`,
 		`"nats.url":"nats://xxxxx@a:1,nats://xxxxx@b:2"`, `"nats.credsProvided":true`,
 		`"nats.subjectPrefix":"nimbus"`, `"shutdownTimeout":"25s"`,
 		`"db.workerCount":64`, `"db.workerQueueSize":16`, `"db.requestTimeout":"10s"`,

@@ -61,14 +61,6 @@ type BlobConfig struct {
 
 	// UseSSL selects https for the object store connection. Env: BLOB_USE_SSL.
 	UseSSL bool `yaml:"useSSL"`
-
-	// DeleteMarkerCleanupDelayDays is how long delete markers are kept.
-	// Must be between 1 and MaxCleanupDelayDays. Env: BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS.
-	DeleteMarkerCleanupDelayDays int `yaml:"deleteMarkerCleanupDelayDays"`
-
-	// NonCurrentVersionCleanupDelayDays is how long overwritten versions are kept.
-	// Must be between 1 and MaxCleanupDelayDays. Env: BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS.
-	NonCurrentVersionCleanupDelayDays int `yaml:"nonCurrentVersionCleanupDelayDays"`
 }
 
 // DbConfig holds the configuration for request processing.

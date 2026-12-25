@@ -36,8 +36,8 @@ func TestExtractShardOperationHeaders_Valid(t *testing.T) {
 			ShardOperationHeaders{PointRead, "a.b/..c/d../.e", "my.bucket", true}},
 		{"white space around a name", []string{"type", "1", "bucketName", "my-bucket", "fileName", " a "},
 			ShardOperationHeaders{PointRead, " a ", "my-bucket", true}},
-		{"longest name", []string{"type", "1", "bucketName", "my-bucket", "fileName", "/" + strings.Repeat("a", 1024)},
-			ShardOperationHeaders{PointRead, strings.Repeat("a", 1024), "my-bucket", true}},
+		{"longest name", []string{"type", "1", "bucketName", "my-bucket", "fileName", "/" + strings.Repeat("a", 1000)},
+			ShardOperationHeaders{PointRead, strings.Repeat("a", 1000), "my-bucket", true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -93,7 +93,7 @@ func TestExtractShardOperationHeaders_Invalid(t *testing.T) {
 		{"file is a slash and a space", valid("fileName", "/ "), errFileBlank, PointWrite},
 		{"file is a no-break space", valid("fileName", "\u00a0"), errFileBlank, PointWrite},
 		{"file is Unicode white space", valid("fileName", "\u2003\u3000 \u2028"), errFileBlank, PointWrite},
-		{"file too long", valid("fileName", strings.Repeat("a", 1025)), errFileTooLong, PointWrite},
+		{"file too long", valid("fileName", strings.Repeat("a", 1001)), errFileTooLong, PointWrite},
 		{"file not UTF-8", valid("fileName", "a\xffb"), errFileNotUTF8, PointWrite},
 		{"file with newline", valid("fileName", "a\nb"), errFileCharacters, PointWrite},
 		{"file with NUL", valid("fileName", "a\x00b"), errFileCharacters, PointWrite},
@@ -125,6 +125,28 @@ func TestExtractShardOperationHeaders_Invalid(t *testing.T) {
 				t.Errorf("OperationType = %d, want %d", got.OperationType, tt.wantType)
 			}
 		})
+	}
+}
+
+// The paths under a key are fixed by the layout, and the longest key with the longest
+// file of ours must fit into the 1024 bytes that S3 allows for a path.
+func TestLayout(t *testing.T) {
+	paths := map[string]string{
+		pointObject("visits/42"):         "visits/42/0.bin",
+		lineObject("visits/42", 1):       "visits/42/0000000001.bin",
+		lineObject("visits/42", 1234567): "visits/42/0001234567.bin",
+		manifestObject("visits/42"):      "visits/42/manifest.json",
+	}
+	for got, want := range paths {
+		if got != want {
+			t.Errorf("path = %q, want %q", got, want)
+		}
+	}
+	longest := strings.Repeat("k", maxFileNameLength)
+	for _, path := range []string{pointObject(longest), lineObject(longest, 9999999999), manifestObject(longest)} {
+		if len(path) > 1024 {
+			t.Errorf("a path of the longest key has %d bytes, S3 allows 1024", len(path))
+		}
 	}
 }
 

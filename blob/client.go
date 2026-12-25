@@ -21,8 +21,6 @@ const (
 	noRetries = 1
 	// startupCheckTimeout limits the connection test in NewClient.
 	startupCheckTimeout = 10 * time.Second
-	// lifecycleTimeout limits setting the lifecycle rules in CreateBucket.
-	lifecycleTimeout = 30 * time.Second
 )
 
 // Client wraps the MinIO client and provides blob storage operations.
@@ -36,8 +34,6 @@ type Client struct {
 	// the object it has just created and report "already exists" for a create that
 	// succeeded. Without retries the lost answer is reported as what it is: unknown.
 	createOnlyClient *minio.Core
-	// config is the application configuration, read for the lifecycle settings.
-	config *configurations.Config
 }
 
 // NewClient creates a new MinIO client with the provided configuration and checks
@@ -61,7 +57,7 @@ func NewClient(ctx context.Context, cfg *configurations.Config) (*Client, error)
 		return nil, fmt.Errorf("failed to create MinIO client: %w", err)
 	}
 
-	client := &Client{minioClient: minioClient, createOnlyClient: createOnlyClient, config: cfg}
+	client := &Client{minioClient: minioClient, createOnlyClient: createOnlyClient}
 	if err := client.checkConnection(ctx, startupCheckTimeout); err != nil {
 		return nil, fmt.Errorf("failed to connect to MinIO: %w", err)
 	}

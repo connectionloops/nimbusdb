@@ -35,12 +35,6 @@ const (
 	// It stays below the 30s Kubernetes waits by default before it kills a pod.
 	DefaultShutdownTimeout = 25 * time.Second
 
-	// DefaultDeleteMarkerCleanupDelayDays is the default delay in days before delete markers are cleaned up
-	DefaultDeleteMarkerCleanupDelayDays = 1
-
-	// DefaultNonCurrentVersionCleanupDelayDays is the default delay in days before non-current versions are cleaned up
-	DefaultNonCurrentVersionCleanupDelayDays = 1
-
 	// DefaultNATSURL is the default NATS server URL
 	DefaultNATSURL = "nats://localhost:4222"
 
@@ -67,9 +61,6 @@ const (
 
 	// MaxPort is the highest TCP port
 	MaxPort = 65535
-
-	// MaxCleanupDelayDays is the longest allowed lifecycle cleanup delay (one year)
-	MaxCleanupDelayDays = 365
 
 	// MaxDbWorkerCount is the maximum allowed number of workers
 	MaxDbWorkerCount = 4096

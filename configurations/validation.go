@@ -28,8 +28,6 @@ func validate(cfg *Config) error {
 		checkBlobEndpoint(cfg.Blob.Endpoint),
 		checkRequired("blob.accessKeyID", cfg.Blob.AccessKeyID),
 		checkRequired("blob.secretAccessKey", cfg.Blob.SecretAccessKey),
-		checkRange("blob.deleteMarkerCleanupDelayDays", cfg.Blob.DeleteMarkerCleanupDelayDays, 1, MaxCleanupDelayDays),
-		checkRange("blob.nonCurrentVersionCleanupDelayDays", cfg.Blob.NonCurrentVersionCleanupDelayDays, 1, MaxCleanupDelayDays),
 
 		natsURLError,
 		checkNATSCreds(cfg.NATS.Creds),

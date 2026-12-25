@@ -41,8 +41,9 @@ const (
 	// It lets a client tell a failure from object data without looking at the body.
 	StatusHeader = "nimbusStatus"
 
-	// maxFileNameLength is the longest object name in bytes that S3 accepts.
-	maxFileNameLength = 1024
+	// maxFileNameLength is the longest file name in bytes. S3 accepts paths of 1024
+	// bytes, and NimbusDb appends a segment of its own to the name, see layout.go.
+	maxFileNameLength = 1000
 
 	// unknownOperationType marks a request whose type header is missing or not known.
 	unknownOperationType = -1
@@ -58,7 +59,7 @@ var (
 	errInvalidBucket    = errors.New("invalid 'bucketName' header: not a valid S3 bucket name")
 	errMissingFile      = errors.New("missing 'fileName' header")
 	errFileBlank        = errors.New("invalid 'fileName' header: consists of white space only")
-	errFileTooLong      = errors.New("invalid 'fileName' header: longer than 1024 bytes")
+	errFileTooLong      = errors.New("invalid 'fileName' header: longer than 1000 bytes")
 	errFileNotUTF8      = errors.New("invalid 'fileName' header: not valid UTF-8")
 	errFileCharacters   = errors.New("invalid 'fileName' header: contains a control character or a backslash")
 	errFileSegments     = errors.New("invalid 'fileName' header: contains an empty, '.' or '..' path segment")
@@ -175,7 +176,7 @@ func ExtractShardOperationHeaders(msg *nats.Msg) (ShardOperationHeaders, error) 
 // One leading slash is removed, because the object store treats "/a" and "a" as the
 // same object and NimbusDb must agree with it when it orders requests per object.
 // Names the object store would reject or silently change are refused here:
-// empty names, names of white space only, invalid UTF-8, more than 1024 bytes, control
+// empty names, names of white space only, invalid UTF-8, more than 1000 bytes, control
 // characters, backslashes and empty, "." or ".." path segments (so also "a//b" and a
 // trailing slash).
 //

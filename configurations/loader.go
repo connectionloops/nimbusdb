@@ -51,10 +51,6 @@ func defaultConfig() *Config {
 		HealthPort:      DefaultHealthPort,
 		LogLevel:        DefaultLogLevel,
 		ShutdownTimeout: DefaultShutdownTimeout,
-		Blob: BlobConfig{
-			DeleteMarkerCleanupDelayDays:      DefaultDeleteMarkerCleanupDelayDays,
-			NonCurrentVersionCleanupDelayDays: DefaultNonCurrentVersionCleanupDelayDays,
-		},
 		NATS: NATSConfig{
 			URL:           DefaultNATSURL,
 			SubjectPrefix: DefaultNATSSubjectPrefix,
@@ -154,8 +150,6 @@ func applyEnv(cfg *Config) error {
 		override(&cfg.Blob.AccessKeyID, "BLOB_ACCESS_KEY_ID", text, asString),
 		override(&cfg.Blob.SecretAccessKey, "BLOB_SECRET_ACCESS_KEY", text, asString),
 		override(&cfg.Blob.UseSSL, "BLOB_USE_SSL", boolean, strconv.ParseBool),
-		override(&cfg.Blob.DeleteMarkerCleanupDelayDays, "BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS", wholeNumber, strconv.Atoi),
-		override(&cfg.Blob.NonCurrentVersionCleanupDelayDays, "BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS", wholeNumber, strconv.Atoi),
 
 		override(&cfg.NATS.URL, "NATS_URL", text, asString),
 		override(&cfg.NATS.Creds, "NATS_CREDS", text, asString),
@@ -216,8 +210,6 @@ func logConfig(cfg *Config) {
 		Str("shutdownTimeout", cfg.ShutdownTimeout.String()).
 		Str("blob.endpoint", cfg.Blob.Endpoint).
 		Bool("blob.useSSL", cfg.Blob.UseSSL).
-		Int("blob.deleteMarkerCleanupDelayDays", cfg.Blob.DeleteMarkerCleanupDelayDays).
-		Int("blob.nonCurrentVersionCleanupDelayDays", cfg.Blob.NonCurrentVersionCleanupDelayDays).
 		Str("nats.url", RedactNATSURL(cfg.NATS.URL)).
 		Bool("nats.credsProvided", cfg.NATS.Creds != "").
 		Str("nats.subjectPrefix", cfg.NATS.SubjectPrefix).

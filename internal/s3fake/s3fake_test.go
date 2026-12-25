@@ -44,18 +44,14 @@ func TestBuckets(t *testing.T) {
 	}
 	expect(t, fake, 404, "", http.MethodHead, "/made/", "")
 	expect(t, fake, 404, "NoSuchBucket", http.MethodGet, "/made/?location=", "")
-	expect(t, fake, 404, "NoSuchBucket", http.MethodPut, "/made/?versioning=", "v")
 
 	expect(t, fake, 200, "", http.MethodPut, "/made/", "")
 	expect(t, fake, 200, "", http.MethodHead, "/made/", "")
 	expect(t, fake, 200, "LocationConstraint", http.MethodGet, "/made/?location=", "")
-	expect(t, fake, 200, "", http.MethodPut, "/made/?versioning=", "the versioning")
-	expect(t, fake, 200, "", http.MethodPut, "/made/?lifecycle=", "the lifecycle")
 	expect(t, fake, 200, "<Bucket><Name>made</Name></Bucket>", http.MethodGet, "/", "")
 
-	bucket, exists := fake.Bucket("made")
-	if !exists || bucket.Versioning != "the versioning" || bucket.Lifecycle != "the lifecycle" {
-		t.Errorf("bucket = %+v (exists %t), want the configurations that were sent", bucket, exists)
+	if _, exists := fake.Bucket("made"); !exists {
+		t.Error("the bucket that was made does not exist")
 	}
 }
 

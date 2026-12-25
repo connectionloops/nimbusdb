@@ -1,6 +1,6 @@
 // Package s3fake is a small in-memory S3 server for tests.
 // It speaks just enough of the S3 protocol for what NimbusDb does through minio-go:
-// list buckets, create and configure a bucket, and get and put objects, including
+// list buckets, create a bucket, and get and put objects, including
 // create-only puts. Tests of several packages share it, which is why it is not a _test file.
 // It does not check request signatures.
 package s3fake
@@ -16,14 +16,10 @@ import (
 	"sync"
 )
 
-// Bucket is the content and configuration of one bucket.
+// Bucket is the content of one bucket.
 type Bucket struct {
 	// Objects maps object names to their content.
 	Objects map[string][]byte
-	// Versioning is the last versioning configuration sent for the bucket (XML), or empty.
-	Versioning string
-	// Lifecycle is the last lifecycle configuration sent for the bucket (XML), or empty.
-	Lifecycle string
 }
 
 // Server is a fake S3 server listening on a local port.
@@ -100,7 +96,7 @@ func (s *Server) Bucket(name string) (Bucket, bool) {
 	if !ok {
 		return Bucket{}, false
 	}
-	snapshot := Bucket{Objects: make(map[string][]byte), Versioning: bucket.Versioning, Lifecycle: bucket.Lifecycle}
+	snapshot := Bucket{Objects: make(map[string][]byte)}
 	for key, data := range bucket.Objects {
 		snapshot.Objects[key] = data
 	}
@@ -173,7 +169,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case bucketName == "":
 		s.listBuckets(w)
 	case key == "":
-		s.serveBucket(w, r, bucketName, body)
+		s.serveBucket(w, r, bucketName)
 	case bucket == nil:
 		WriteError(w, http.StatusNotFound, "NoSuchBucket")
 	case r.Method == http.MethodPut:
@@ -192,8 +188,8 @@ func (s *Server) listBuckets(w http.ResponseWriter) {
 	_, _ = fmt.Fprintf(w, `<ListAllMyBucketsResult><Buckets>%s</Buckets></ListAllMyBucketsResult>`, names.String())
 }
 
-// serveBucket answers bucket operations: create, exists, location, versioning and lifecycle.
-func (s *Server) serveBucket(w http.ResponseWriter, r *http.Request, name string, body []byte) {
+// serveBucket answers bucket operations: create, exists and location.
+func (s *Server) serveBucket(w http.ResponseWriter, r *http.Request, name string) {
 	bucket := s.buckets[name]
 	query := r.URL.Query()
 	switch {
@@ -201,10 +197,6 @@ func (s *Server) serveBucket(w http.ResponseWriter, r *http.Request, name string
 		s.buckets[name] = &Bucket{Objects: make(map[string][]byte)}
 	case bucket == nil:
 		WriteError(w, http.StatusNotFound, "NoSuchBucket")
-	case r.Method == http.MethodPut && query.Has("versioning"):
-		bucket.Versioning = string(body)
-	case r.Method == http.MethodPut && query.Has("lifecycle"):
-		bucket.Lifecycle = string(body)
 	case query.Has("location"):
 		_, _ = io.WriteString(w, `<LocationConstraint></LocationConstraint>`)
 	}

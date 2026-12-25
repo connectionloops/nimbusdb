@@ -13,8 +13,6 @@ func testConfig(fake *s3fake.Server) *configurations.Config {
 	cfg.Blob.Endpoint = fake.Endpoint()
 	cfg.Blob.AccessKeyID = "test-key"
 	cfg.Blob.SecretAccessKey = "test-secret"
-	cfg.Blob.DeleteMarkerCleanupDelayDays = 3
-	cfg.Blob.NonCurrentVersionCleanupDelayDays = 7
 	cfg.Db.WorkerCount = 4
 	return cfg
 }
