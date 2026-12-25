@@ -53,6 +53,10 @@ type result struct {
 	Succeeded int `json:"succeeded"`
 	// Failed is the number of other requests.
 	Failed int `json:"failed"`
+	// RefusedPercent is the share of all requests that were answered with 503. They are part of Failed.
+	RefusedPercent float64 `json:"refusedPercent"`
+	// MayRefuse says that a 503 is a finding of this scenario and no failure of the run.
+	MayRefuse bool `json:"mayRefuse,omitempty"`
 	// Errors counts the failures by reason.
 	Errors map[string]int `json:"errors,omitempty"`
 	// Throughput is successful requests per second.
@@ -82,9 +86,12 @@ func newResult(scenario, target string, m load.Measurement) result {
 	milliseconds := func(percent float64) float64 {
 		return float64(m.Succeeded.Percentile(percent).Microseconds()) / 1000
 	}
+	// A run without any request has no share.
+	requests := max(1, len(m.Succeeded)+m.Failed())
 	return result{
 		Scenario: scenario, Target: target, Succeeded: len(m.Succeeded), Failed: m.Failed(), Errors: m.Errors,
-		Throughput: m.Throughput(), P50: milliseconds(50), P95: milliseconds(95), P99: milliseconds(99), Max: milliseconds(100),
+		RefusedPercent: 100 * float64(m.Errors[refusal]) / float64(requests),
+		Throughput:     m.Throughput(), P50: milliseconds(50), P95: milliseconds(95), P99: milliseconds(99), Max: milliseconds(100),
 	}
 }
 
@@ -133,16 +140,16 @@ func publish(t *testing.T, started time.Time, s settings, results []result) {
 	var table strings.Builder
 	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', tabwriter.AlignRight)
 	line := func(format string, values ...any) { _, _ = fmt.Fprintf(writer, format+"\t\n", values...) }
-	line("scenario\ttarget\treq/s\tp50 ms\tp95 ms\tp99 ms\tfailed\tmax ms")
+	line("scenario\ttarget\treq/s\tp50 ms\tp95 ms\tp99 ms\tfailed\t503 %%\tmax ms")
 	for _, r := range results {
-		line("%s\t%s\t%.0f\t%.2f\t%.2f\t%.2f\t%d\t%.2f", r.Scenario, r.Target, r.Throughput, r.P50, r.P95, r.P99, r.Failed, r.Max)
+		line("%s\t%s\t%.0f\t%.2f\t%.2f\t%.2f\t%d\t%.1f\t%.2f", r.Scenario, r.Target, r.Throughput, r.P50, r.P95, r.P99, r.Failed, r.RefusedPercent, r.Max)
 	}
 	for _, o := range full.Overhead {
 		ratio := ""
 		if o.ThroughputRatio > 0 {
 			ratio = fmt.Sprintf("×%.2f", o.ThroughputRatio)
 		}
-		line("%s\toverhead\t%s\t%+.2f\t\t%+.2f\t\t", o.Scenario, ratio, o.AddedP50, o.AddedP99)
+		line("%s\toverhead\t%s\t%+.2f\t\t%+.2f\t\t\t", o.Scenario, ratio, o.AddedP50, o.AddedP99)
 	}
 	_ = writer.Flush()
 	absolute, _ := filepath.Abs(path)

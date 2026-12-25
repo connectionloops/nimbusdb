@@ -14,7 +14,7 @@ outside. It is also the checklist for another implementation.
 | `consistency` | Reads see earlier writes, ordered requests stay ordered, create-only writes have one winner and lines no gap even across instances, nothing is processed twice | stack, image | 30 s |
 | `resilience` | Outages of NATS, storage or a server give honest answers and heal without a manual step; no acknowledged write is lost | image | 4 min |
 | `stress` | Overload gives quick 503s; no reply is lost, doubled or mixed up; memory stays bounded; service is normal again right after | stack, image | 1.5 min |
-| `performance` | Nothing by itself: it measures throughput and latency, with the storage alone as a baseline | stack, image | 3 min |
+| `performance` | Nothing by itself: it measures throughput and latency, with the storage alone as a baseline | stack, image | 5 min |
 
 "Stack" is the shared stack from `compose.yaml`. "Image" is the server image, from which tests start private copies when
 they need special settings or have to break something. Private copies run in their own network with their own NATS and
@@ -115,7 +115,7 @@ Performance:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `E2E_PERF_DURATION` | `10s` | length of each of the twenty runs; short warm-ups come before them |
+| `E2E_PERF_DURATION` | `10s` | length of each of the 24 runs; short warm-ups come before them |
 | `E2E_PERF_CLIENTS` | `32` | concurrent clients in closed-loop runs |
 | `E2E_PERF_CONNECTIONS` | `4` | NATS connections they share |
 | `E2E_PERF_RATE` | `500` | requests per second in open-loop runs |
@@ -131,7 +131,13 @@ The hot reads come from the point cache. A server fills it only some time after 
 the suite waits until then. The reads without a cache and the cold starts use a server and a storage of their own, so
 compare the reads only with the baseline next to them. In a cold start the server finds the end of a line it knows
 nothing about and returns the last object, for one client at a time. Line operations have no baseline, because one
-request of theirs is several to the storage. Line reads use at most 8 clients, as many as the server has readers.
+request of theirs is several to the storage. The reads of long pages use at most 8 clients, as many as the server has
+readers.
+
+`line read, 1 object, N clients` shows what happens when more clients come than `db.lineReaders` has room for: by default 8
+line reads run, 8 wait, and further ones get a 503. The column `503 %` is the share of the requests that were refused.
+In these four runs a refusal does not count for `E2E_PERF_MAX_ERROR_PERCENT`. A refused client asks again at once, so the
+share is higher than with clients that wait a little. Look at the pages per second as well.
 
 Baseline and server take turns in going first, so that neither profits from what the machine did before.
 

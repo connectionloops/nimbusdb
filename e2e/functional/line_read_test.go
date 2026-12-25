@@ -119,7 +119,7 @@ func TestPagesEndByTheirSize(t *testing.T) {
 		page := db.LineRead(bucket, "large", harness.From(from))
 		got := len(page.Objects)
 		if got == 0 {
-			t.Fatalf("no object from position %d on: status %d, error %v", from, page.Status, page.Err)
+			t.Fatalf("no object from position %d on: %s", from, page.Outcome())
 		}
 		page.Holds(line[from-1:from-1+got]...).EndsWith(from+got, page.End)
 		// PageRules has checked that a page does not go on after 8 MiB.
@@ -251,7 +251,7 @@ func TestPagesEndBeforeTheDeadline(t *testing.T) {
 	page := db.LineRead(bucket, "slow").Within(requestTimeout + time.Second)
 	got := len(page.Objects)
 	if got == 0 || got == len(line) {
-		t.Fatalf("%d of %d objects came, the test proves nothing (status %d, error %v)", got, len(line), page.Status, page.Err)
+		t.Fatalf("not a part of the %d objects came, the test proves nothing: %s", len(line), page.Outcome())
 	}
 	page.Holds(line[:got]...).EndsWith(got+1, false)
 

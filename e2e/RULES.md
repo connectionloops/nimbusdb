@@ -9,6 +9,9 @@ Tests without a prefix are in `functional`. C = `consistency`, R = `resilience`,
 A test must judge from the outside: by the reply, by what is in the storage, by what arrives at the storage (`Gate`), by
 the exit code. The server's own metrics count only where the metric itself is the promise, or to know when to go on.
 
+A 503 of a busy server is no defect. A test that has more line reads open at one server than `db.lineReaders` must either
+accept 503 or start a server with more readers. The same goes for requests for one object and `db.workerQueueSize`.
+
 ## [API](../devdocs/api.md)
 
 ### Subjects and shards

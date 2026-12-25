@@ -426,6 +426,15 @@ func (s *PageStream) Finish() *Page {
 // Stop ends the subscription in the middle of the page, like a client that disappears.
 func (s *PageStream) Stop() { _ = s.messages.Unsubscribe() }
 
+// Outcome describes how the page ended, for failure messages. The body of the last message is in it, because it says why the
+// server refused something.
+//
+// return:
+//   - string: For example `status 503 after 0 objects, last message "...", error <nil>`.
+func (p *Page) Outcome() string {
+	return fmt.Sprintf("status %d after %d objects, last message %s, error %v", p.Status, len(p.Objects), Preview(p.LastBody), p.Err)
+}
+
 // hasStatus reports whether a valid page with this status came, and fails the test otherwise.
 func (p *Page) hasStatus(want int) bool {
 	p.t.Helper()
@@ -434,7 +443,7 @@ func (p *Page) hasStatus(want int) bool {
 		return false
 	}
 	if p.Status != want {
-		p.t.Errorf("%s: got status %d after %d objects with the last message %s, want %d", p.about, p.Status, len(p.Objects), Preview(p.LastBody), want)
+		p.t.Errorf("%s: got %s, want status %d", p.about, p.Outcome(), want)
 		return false
 	}
 	return true
@@ -450,7 +459,7 @@ func (p *Page) hasStatus(want int) bool {
 func (p *Page) Holds(want ...[]byte) *Page {
 	p.t.Helper()
 	if len(p.Objects) != len(want) {
-		p.t.Errorf("%s: got %d objects, want %d (status %d, error %v)", p.about, len(p.Objects), len(want), p.Status, p.Err)
+		p.t.Errorf("%s: got %s, want %d objects", p.about, p.Outcome(), len(want))
 	}
 	for i := range min(len(want), len(p.Objects)) {
 		if !bytes.Equal(p.Objects[i], want[i]) {
@@ -512,7 +521,7 @@ func (p *Page) Within(limit time.Duration) *Page {
 func (p *Page) HasNoResponder() {
 	p.t.Helper()
 	if !errors.Is(p.Err, nats.ErrNoResponders) {
-		p.t.Errorf("%s: got status %d, error %v; want no responder", p.about, p.Status, p.Err)
+		p.t.Errorf("%s: got %s, want no responder", p.about, p.Outcome())
 	}
 }
 

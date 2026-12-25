@@ -12,10 +12,14 @@ import (
 	"nimbusdb-e2e/load"
 )
 
+// roomyLines leaves room for all line requests of appendTogether. It has up to 19 line reads open at one server, and by
+// default 8 run, 8 wait and the next one gets a 503. With 32 readers there is one for each.
+var roomyLines = harness.Env{"DB_WORKER_QUEUE_SIZE": "4096", "DB_LINE_READERS": "32"}
+
 // TestLineWritersOfOneServer lets many clients append to a few lines at once.
 func TestLineWritersOfOneServer(t *testing.T) {
 	t.Parallel()
-	db := harness.CalmLab(t).StartServer(roomyQueue).Connect()
+	db := harness.CalmLab(t).StartServer(roomyLines).Connect()
 	appendTogether(t, db.NewBucket(), 3, db)
 }
 
@@ -23,7 +27,8 @@ func TestLineWritersOfOneServer(t *testing.T) {
 // all the time, and only the storage decides who gets a position.
 func TestLineWritersOfTwoServers(t *testing.T) {
 	t.Parallel()
-	first, second := twoInstances(t)
+	lab := harness.CalmLab(t)
+	first, second := lab.StartServer(roomyLines).Connect(), lab.StartServer(roomyLines).Connect()
 	appendTogether(t, first.NewBucket(), 2, first, second)
 }
 
@@ -58,7 +63,7 @@ func appendTogether(t *testing.T, bucket string, lines int, servers ...*harness.
 				// Whoever has an answer must find the object, through any server.
 				reader := servers[(client+1)%len(servers)]
 				if page := reader.LineRead(bucket, name(client/len(servers)), harness.From(position), harness.Limit(1)); len(page.Objects) != 1 || !bytes.Equal(page.Objects[0], body) {
-					t.Errorf("position %d does not hold what was just acknowledged there: %d objects, status %d, error %v", position, len(page.Objects), page.Status, page.Err)
+					t.Errorf("position %d does not hold what was just acknowledged there: %s", position, page.Outcome())
 				}
 			}
 		})
@@ -139,7 +144,7 @@ func TestOrderedLineWrites(t *testing.T) {
 	for i, stream := range pages {
 		page := stream.Finish()
 		if page.Status != harness.OK || page.Err != nil || page.Next <= least[i] {
-			t.Errorf("a read after write %d has status %d, error %v and goes on at %d, so it missed writes before it", least[i], page.Status, page.Err, page.Next)
+			t.Errorf("a read after write %d goes on at %d, so it missed writes before it: %s", least[i], page.Next, page.Outcome())
 			continue
 		}
 		page.Holds(line[least[i]-5 : page.Next-1]...)

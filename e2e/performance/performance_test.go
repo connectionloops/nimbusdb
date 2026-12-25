@@ -30,6 +30,9 @@ const openLoop = "mixed, open loop"
 // requestLimit bounds every single request.
 const requestLimit = 15 * time.Second
 
+// refusal is the error of a request that was answered with 503.
+const refusal = "status 503"
+
 // TestMain refuses to start without a stack and a server image.
 func TestMain(m *testing.M) {
 	harness.RunSuite(m, harness.SharedStackIsUp, harness.ServerImageExists)
@@ -275,6 +278,7 @@ func TestPerformance(t *testing.T) {
 	}
 	results = append(results, withoutCache(t, s, body, reads, closed)...)
 	results = append(results, lines(t, nimbus, s, body, closed)...)
+	results = append(results, crowds(t, nimbus, s)...)
 	// The shard count needs no storage, so this is the cost of NATS and of NimbusDb's messaging alone.
 	results = append(results, newResult("shard count, closed loop", "nimbusdb", closed(func(int) error {
 		_, err := nimbus.send(&nats.Msg{Subject: db.SubjectPrefix + ".config.getShardCount"})
@@ -337,6 +341,27 @@ func lines(t *testing.T, nimbus viaNimbus, s settings, body []byte, closed func(
 		// The server has 8 readers by default. More clients would be refused.
 		read := func(int) error { return nimbus.readPage(db.LineReadRequest(nimbus.bucket, scenario), page.objects) }
 		results = append(results, newResult(scenario, "nimbusdb", load.Closed(read, min(s.Clients, 8), s.Duration)))
+	}
+	return results
+}
+
+// crowds reads one object of a line at a time, with more and more clients. By default 8 line reads run and 8 wait, so the
+// larger crowds see refusals. They are what this measures, and no failure. A client that is refused asks again at once, so
+// the share of refusals is higher than with clients that wait a little.
+func crowds(t *testing.T, nimbus viaNimbus, s settings) []result {
+	t.Helper()
+	const line, length = "crowded", harness.MaxPageObjects
+	nimbus.db.Storage.PutLine(nimbus.bucket, line, 1, slices.Repeat([][]byte{harness.RandomBytes(s.ObjectSize)}, length)...)
+	read := func(int) error {
+		from := harness.From(1 + rand.IntN(length))
+		return nimbus.readPage(nimbus.db.LineReadRequest(nimbus.bucket, line, from, harness.Limit(1)), 1)
+	}
+	var results []result
+	for _, clients := range []int{1, 16, 32, 64} {
+		scenario := fmt.Sprintf("line read, 1 object, %d clients", clients)
+		measured := newResult(scenario, "nimbusdb", load.Closed(read, clients, s.Duration))
+		measured.MayRefuse = true
+		results = append(results, measured)
 	}
 	return results
 }
@@ -417,7 +442,7 @@ func prepare(t *testing.T, storage direct, s settings, body []byte) {
 
 // checkThresholds compares the results with the limits from the environment. Throughput and latency limits concern
 // NimbusDb only and are off by default, because they say more about the machine than about the code. Failures count for
-// the storage too: a baseline that failed is no baseline.
+// the storage too: a baseline that failed is no baseline. A 503 is no failure where the scenario is about refusals.
 func checkThresholds(t *testing.T, results []result) {
 	t.Helper()
 	minThroughput := harness.Number(t, "E2E_PERF_MIN_THROUGHPUT", 0)
@@ -428,7 +453,11 @@ func checkThresholds(t *testing.T, results []result) {
 			t.Errorf("%s on %s: no request succeeded", r.Scenario, r.Target)
 			continue
 		}
-		if failed := 100 * float64(r.Failed) / float64(r.Failed+r.Succeeded); failed > maxErrors {
+		failures := r.Failed
+		if r.MayRefuse {
+			failures -= r.Errors[refusal]
+		}
+		if failed := 100 * float64(failures) / float64(r.Failed+r.Succeeded); failed > maxErrors {
 			t.Errorf("%s on %s: %.2f%% of the requests failed, want at most %.2f%%", r.Scenario, r.Target, failed, maxErrors)
 		}
 		if r.Target != "nimbusdb" {
