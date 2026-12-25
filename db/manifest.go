@@ -155,6 +155,29 @@ func (s *Server) saveManifest(req request, last int64) {
 	s.lines.Set(cacheKey, state)
 }
 
+// manifestIsAhead reports whether the manifest in the object store is at least as
+// good a hint as the one this server is about to write.
+// A manifest that names a higher position is the better hint when another server is
+// ahead of this one. It is a useless hint when the file it names does not exist, as
+// after a restore of files that are older than the manifest: every cold start then
+// searches the end from the beginning. Left alone it would stay that way for as long
+// as this server does not know its etag, so the file is looked for, and a manifest
+// that names a missing file is replaced.
+//
+// params:
+//   - hint: The position the manifest names
+//   - last: The position this server wants to write
+//
+// return:
+//   - bool: True if the manifest must be left as it is
+//   - error: Why the file the manifest names could not be looked for
+func (s *Server) manifestIsAhead(ctx context.Context, bucketName, key string, hint, last int64) (bool, error) {
+	if hint <= last {
+		return hint == last, nil
+	}
+	return s.lineObjectExists(ctx, bucketName, key, hint)
+}
+
 // writeManifest stores a manifest that names last, and updates what state says about the file.
 //
 // return:
@@ -166,9 +189,8 @@ func (s *Server) writeManifest(ctx context.Context, bucketName, key string, last
 			return err
 		}
 		state.manifest, state.etag = current.manifest, current.etag
-		// Another server is ahead of this one. Its hint is the better one.
-		if current.last >= last {
-			return nil
+		if ahead, err := s.manifestIsAhead(ctx, bucketName, key, current.last, last); ahead || err != nil {
+			return err
 		}
 	}
 

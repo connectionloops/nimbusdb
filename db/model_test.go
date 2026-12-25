@@ -35,6 +35,9 @@ import (
 //     stronger than "not older than the last acknowledged write": it also holds after
 //     a write that arrived late has replaced a newer one.
 //
+//   - A manifest that names a file that does not exist, as after a restore of files
+//     that are older than the manifest, is put right by later writes.
+//
 // Requests are sent one after the other, except for bursts of line writes to several
 // servers at once, so a failure can be reproduced from the seed that is printed.
 //
@@ -77,6 +80,8 @@ type model struct {
 	// on only the object store says what the value is.
 	pointValue map[string]string
 	pointKnown map[string]bool
+	// restored holds the keys whose manifest was made newer than their files.
+	restored map[int]bool
 	// counts tells how often each kind of step ran, for the log.
 	counts map[string]int
 }
@@ -129,7 +134,7 @@ func newModel(t *testing.T, seed uint64) *model {
 	m := &model{
 		t: t, random: rand.New(rand.NewPCG(seed, 0)), fake: s3fake.New(),
 		acknowledged: make(map[string]int64), sent: make(map[string]bool),
-		pointValue: make(map[string]string), pointKnown: make(map[string]bool), counts: make(map[string]int),
+		pointValue: make(map[string]string), pointKnown: make(map[string]bool), restored: make(map[int]bool), counts: make(map[string]int),
 	}
 	t.Cleanup(m.fake.Close)
 	m.fake.CreateBucket(modelBucket)
@@ -411,6 +416,45 @@ func (m *model) lineLength(key string) int64 {
 	}
 }
 
+// restore leaves a key as a restore does that brings back files older than the
+// manifest: the manifest names a position far behind the end of the line.
+func (m *model) restore(keyIndex int) {
+	key := modelKey(keyIndex)
+	ahead := m.lineLength(key) + 1 + m.random.Int64N(5000)
+	m.fake.Put(modelBucket, manifestObject(key), jsonBody(manifest{Format: manifestFormat, Last: ahead}))
+	m.restored[keyIndex] = true
+}
+
+// checkManifestHeals writes to the line of a restored key until a manifest was due
+// twice, and checks that the manifest names the end of the line again. Twice, because
+// the server may still hold the etag of the manifest from before the restore: its
+// first write is then refused, and the second one looks first.
+func (m *model) checkManifestHeals(keyIndex int) {
+	key := modelKey(keyIndex)
+	slot := m.servers[0]
+	due := 0
+	for due < 2 {
+		status, reply, body := m.sendLineWrite(slot, key)
+		if status != SuccessCode {
+			m.t.Fatalf("line write to %s = %d %s", key, status, reply)
+		}
+		m.acknowledge(key, body, reply)
+		if m.acknowledged[body]%manifestInterval == 0 {
+			due++
+		}
+	}
+	// The manifest is written after the reply; the next request of the key waits for it
+	status, reply, body := m.sendLineWrite(slot, key)
+	if status != SuccessCode {
+		m.t.Fatalf("line write to %s = %d %s", key, status, reply)
+	}
+	m.acknowledge(key, body, reply)
+	want := string(jsonBody(manifest{Format: manifestFormat, Last: m.acknowledged[body] - 1}))
+	if stored, _ := m.fake.Object(modelBucket, manifestObject(key)); string(stored) != want {
+		m.t.Fatalf("manifest of the restored %s = %s, want %s", key, stored, want)
+	}
+}
+
 // checkEverything compares all lines in the object store with what was acknowledged.
 func (m *model) checkEverything() {
 	m.t.Helper()
@@ -453,11 +497,11 @@ func (m *model) step() {
 	keyIndex := m.random.IntN(modelKeys)
 	kind := []string{
 		"line write", "line write", "line write", "line write", "line read", "line read", "burst",
-		"point write", "point write", "point read", "point read", "point read", "release", "restart",
-	}[m.random.IntN(14)]
+		"point write", "point write", "point read", "point read", "point read", "release", "restart", "restore",
+	}[m.random.IntN(15)]
 	// Restarts are rare: a server that has just started knows nothing, and most
 	// trouble needs a server that knows something that is no longer true.
-	if kind == "restart" && m.random.IntN(4) > 0 {
+	if (kind == "restart" || kind == "restore") && m.random.IntN(4) > 0 {
 		kind = "line write"
 	}
 	m.counts[kind]++
@@ -474,6 +518,8 @@ func (m *model) step() {
 		m.pointRead(keyIndex)
 	case "release":
 		m.fake.ReleaseHeld()
+	case "restore":
+		m.restore(keyIndex)
 	case "restart":
 		slot := m.anyServer()
 		m.stop(slot)
@@ -505,5 +551,11 @@ func TestModel(t *testing.T) {
 		m.pointRead(keyIndex)
 		m.lineRead(keyIndex)
 	}
+	for keyIndex := range modelKeys {
+		if m.restored[keyIndex] {
+			m.checkManifestHeals(keyIndex)
+		}
+	}
+	m.checkEverything()
 	t.Logf("%d steps in %s: %v, %d line objects acknowledged", steps, time.Since(started).Round(time.Millisecond), m.counts, len(m.acknowledged))
 }

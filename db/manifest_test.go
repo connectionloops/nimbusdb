@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -159,8 +160,9 @@ func TestManifest_ChangedBySomebodyElseIsNotOverwrittenBlindly(t *testing.T) {
 	h.addMany("k", 64)
 	h.settled("k")
 
-	// Another server is far ahead with its manifest
+	// Another server is far ahead with its manifest, and the file it names exists
 	h.store.put(manifestPath("k"), `{"format":1,"last":640}`)
+	h.store.put(linePath("k", 640), "of the other server")
 	h.addMany("k", 64)
 	h.settled("k")
 	h.assertManifest("k", `{"format":1,"last":640}`)
@@ -170,7 +172,7 @@ func TestManifest_ChangedBySomebodyElseIsNotOverwrittenBlindly(t *testing.T) {
 	h.addMany("k", 64)
 	h.settled("k")
 	h.assertManifest("k", `{"format":1,"last":640}`)
-	if calls := h.lineCalls("k"); !strings.HasSuffix(calls, "create 192, read manifest, read point") {
+	if calls := h.lineCalls("k"); !strings.HasSuffix(calls, "create 192, read manifest, head 640, read point") {
 		t.Errorf("store calls = %s, want the manifest to be read and left alone", calls)
 	}
 
@@ -182,6 +184,68 @@ func TestManifest_ChangedBySomebodyElseIsNotOverwrittenBlindly(t *testing.T) {
 	h.addMany("k", 64)
 	h.settled("k")
 	h.assertManifest("k", `{"format":1,"last":320}`)
+}
+
+// After a restore the manifest can be newer than the files. It names a file that
+// does not exist, so every cold start searches the end from the beginning. A server
+// that does not know the etag of the manifest must not take it for the hint of a
+// server that is ahead, or it would never be put right.
+func TestManifest_ThatNamesAMissingFileIsReplaced(t *testing.T) {
+	h := startHarness(t, func(cfg *configurations.Config) { cfg.Db.ManifestCacheMb = 0 })
+	h.fill("k", 1, 190)
+	h.store.put(manifestPath("k"), `{"format":1,"last":100000}`)
+	h.addMany("k", 1)
+	h.store.clearCalls()
+	if got := h.add("k", "x"); got != 192 {
+		t.Fatalf("position = %d, want 192", got)
+	}
+	h.settled("k")
+	h.assertManifest("k", `{"format":1,"last":192}`)
+	if calls := h.lineCalls("k"); !strings.HasSuffix(calls, "create 192, read manifest, head 100000, replace manifest, read point") {
+		t.Errorf("store calls = %s, want one HEAD of the file the manifest names before it is replaced", calls)
+	}
+	assertMetric(t, h.metrics, `nimbusdb_manifest_write_failures_total 0`)
+}
+
+// When the file a manifest names cannot be looked for, the manifest is left alone:
+// it may be the hint of a server that is ahead.
+func TestManifest_ThatMayBeAheadIsKeptWhenItsFileCannotBeChecked(t *testing.T) {
+	captureLog(t)
+	h := startHarness(t, func(cfg *configurations.Config) { cfg.Db.ManifestCacheMb = 0 })
+	h.fill("k", 1, 63)
+	h.store.put(manifestPath("k"), `{"format":1,"last":100000}`)
+	// The cold start looks for the same file; only the look after the write fails
+	var written atomic.Bool
+	h.store.setHook(func(_ context.Context, operation, _, file string) error {
+		if operation == "create" {
+			written.Store(true)
+		}
+		if operation == "head" && strings.HasSuffix(file, lineObject("k", 100000)) && written.Load() {
+			return blob.ErrUnavailable
+		}
+		return nil
+	})
+	if got := h.add("k", "x"); got != 64 {
+		t.Fatalf("position = %d, want 64", got)
+	}
+	h.settled("k")
+	h.assertManifest("k", `{"format":1,"last":100000}`)
+	assertMetric(t, h.metrics, `nimbusdb_manifest_write_failures_total 1`)
+}
+
+// A manifest that names the same position needs no write.
+func TestManifest_ThatIsUpToDateIsNotWrittenAgain(t *testing.T) {
+	h := startHarness(t, func(cfg *configurations.Config) { cfg.Db.ManifestCacheMb = 0 })
+	h.fill("k", 1, 63)
+	h.store.put(manifestPath("k"), `{"format":1,"last":64}`)
+	h.store.clearCalls()
+	if got := h.add("k", "x"); got != 64 {
+		t.Fatalf("position = %d, want 64", got)
+	}
+	h.settled("k")
+	if calls := h.lineCalls("k"); !strings.HasSuffix(calls, "create 64, read manifest, read point") {
+		t.Errorf("store calls = %s, want the manifest to be read and left alone", calls)
+	}
 }
 
 // A manifest of another format can also appear while the line is in use.
