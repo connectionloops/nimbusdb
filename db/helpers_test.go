@@ -286,6 +286,9 @@ func startHarness(t testing.TB, change func(cfg *configurations.Config)) *harnes
 	return newHarness(t, change).start()
 }
 
+// shard0Key is a partition key of shard 0 with the 4 shards of testConfig, and with 2 shards.
+const shard0Key = "tenant-8"
+
 // shardRequest builds a request message for shard 0. headers are name, value pairs.
 func shardRequest(body string, headers ...string) *nats.Msg {
 	msg := nats.NewMsg("nimbus.shards.0.op")
@@ -298,12 +301,13 @@ func shardRequest(body string, headers ...string) *nats.Msg {
 
 // writeRequest builds a point write for shard 0.
 func writeRequest(fileName, body string, headers ...string) *nats.Msg {
-	return shardRequest(body, append([]string{"type", "0", "bucketName", "bucket", "fileName", fileName}, headers...)...)
+	return shardRequest(body, append([]string{"type", "0", "bucketName", "bucket", "fileName", fileName,
+		"partitionKey", shard0Key}, headers...)...)
 }
 
 // readRequest builds a point read for shard 0.
 func readRequest(fileName string) *nats.Msg {
-	return shardRequest("", "type", "1", "bucketName", "bucket", "fileName", fileName)
+	return shardRequest("", "type", "1", "bucketName", "bucket", "fileName", fileName, "partitionKey", shard0Key)
 }
 
 // request sends a message and waits for the reply.

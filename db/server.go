@@ -64,6 +64,8 @@ type Server struct {
 	metrics *metrics.Metrics
 	// state tells which shards this node serves.
 	state *configurations.State
+	// shardCount is the number of shards, the divisor of ShardOf.
+	shardCount uint64
 	// now returns the current time. Tests replace it to let a request expire without waiting.
 	now func() time.Time
 
@@ -101,6 +103,10 @@ func NewServer(cfg *configurations.Config, nc *nats.Conn, store Store, m *metric
 	if cfg == nil || nc == nil || store == nil || m == nil || state == nil {
 		return nil, errors.New("db server needs a configuration, a NATS connection, a store, metrics and a state")
 	}
+	// The shard of a request is a remainder of a division by the shard count
+	if cfg.ShardCount < 1 {
+		return nil, errors.New("db server needs a shard count of at least 1")
+	}
 
 	queues := make([]chan request, cfg.Db.WorkerCount)
 	for i := range queues {
@@ -112,6 +118,7 @@ func NewServer(cfg *configurations.Config, nc *nats.Conn, store Store, m *metric
 		store:          store,
 		metrics:        m,
 		state:          state,
+		shardCount:     uint64(cfg.ShardCount),
 		now:            time.Now,
 		queues:         queues,
 		okBody:         jsonBody(StatusResponse{Status: SuccessCode}),
@@ -157,7 +164,8 @@ func (s *Server) subscribeAll() error {
 	shardIDs := s.state.GetShardIDs()
 	for i := 0; i < len(shardIDs) && err == nil; i++ {
 		subject := fmt.Sprintf("%s.shards.%d.op", prefix, shardIDs[i])
-		err = s.subscribe(subject, ShardOwnersQueueGroup, s.handleShardOperation)
+		shardID := uint64(shardIDs[i])
+		err = s.subscribe(subject, ShardOwnersQueueGroup, func(msg *nats.Msg) { s.handleShardOperation(shardID, msg) })
 	}
 	if err != nil {
 		return err

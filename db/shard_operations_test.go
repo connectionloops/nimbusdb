@@ -45,8 +45,9 @@ func TestWriteThenRead_EmptyAndBinaryBodies(t *testing.T) {
 
 func TestEveryShardSubjectIsServed(t *testing.T) {
 	h := startHarness(t, nil)
-	for shard := 0; shard < h.cfg.ShardCount; shard++ {
-		msg := writeRequest(fmt.Sprintf("file-%d", shard), "x")
+	// One partition key for each of the 4 shards
+	for shard, key := range []string{"tenant-8", "42", "3f2a9c1e-5b7d-4e8a-9c21-7d4e5f6a8b90", "a"} {
+		msg := writeRequest(fmt.Sprintf("file-%d", shard), "x", "partitionKey", key)
 		msg.Subject = fmt.Sprintf("nimbus.shards.%d.op", shard)
 		assertReply(t, h.request(msg), SuccessCode, okBody)
 	}
@@ -74,11 +75,14 @@ func TestInvalidRequest_Gives400WithoutTouchingStorage(t *testing.T) {
 
 	requests := map[string]*nats.Msg{
 		"no headers":     shardRequest("data"),
-		"unknown type":   shardRequest("", "type", "9", "bucketName", "bucket", "fileName", "f"),
-		"bad bucket":     shardRequest("", "type", "0", "bucketName", "BAD", "fileName", "f"),
+		"unknown type":   shardRequest("", "type", "9", "bucketName", "bucket", "fileName", "f", "partitionKey", shard0Key),
+		"bad bucket":     shardRequest("", "type", "0", "bucketName", "BAD", "fileName", "f", "partitionKey", shard0Key),
 		"bad file":       writeRequest("a/../b", "data"),
 		"trailing slash": readRequest("a/"),
 		"bad overwrite":  writeRequest("f", "data", "overwrite", "perhaps"),
+		"no key":         shardRequest("", "type", "1", "bucketName", "bucket", "fileName", "f"),
+		"bad key":        writeRequest("f", "data", "partitionKey", "a\x7fb"),
+		"wrong shard":    writeRequest("f", "data", "partitionKey", "a"),
 	}
 	for name, msg := range requests {
 		t.Run(name, func(t *testing.T) {
@@ -89,8 +93,8 @@ func TestInvalidRequest_Gives400WithoutTouchingStorage(t *testing.T) {
 		t.Errorf("storage was called for invalid requests: %v", calls)
 	}
 	assertMetric(t, h.metrics, `nimbusdb_requests_total{operation="unknown",status="400"} 2`)
-	assertMetric(t, h.metrics, `nimbusdb_requests_total{operation="write",status="400"} 3`)
-	assertMetric(t, h.metrics, `nimbusdb_requests_total{operation="read",status="400"} 1`)
+	assertMetric(t, h.metrics, `nimbusdb_requests_total{operation="write",status="400"} 5`)
+	assertMetric(t, h.metrics, `nimbusdb_requests_total{operation="read",status="400"} 2`)
 }
 
 func TestCollectionOperations_Give501(t *testing.T) {

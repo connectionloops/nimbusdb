@@ -30,6 +30,9 @@ func TestNewServer_RequiresEveryDependency(t *testing.T) {
 		"metrics":    func() (*Server, error) { return NewServer(cfg, nc, store, nil, state) },
 		"state":      func() (*Server, error) { return NewServer(cfg, nc, store, m, nil) },
 	}
+	withoutShards := *cfg
+	withoutShards.ShardCount = 0
+	attempts["shards"] = func() (*Server, error) { return NewServer(&withoutShards, nc, store, m, state) }
 	for missing, attempt := range attempts {
 		if server, err := attempt(); err == nil || server != nil {
 			t.Errorf("NewServer without %s: server %v, error %v; want an error", missing, server, err)
@@ -328,7 +331,7 @@ func TestShutdown_DoesNotCloseQueuesWhileACallbackRuns(t *testing.T) {
 	err := h.server.subscribe("test.slow", "group", func(msg *nats.Msg) {
 		close(entered)
 		<-release
-		h.server.handleShardOperation(msg) // sends to a queue after Shutdown has given up
+		h.server.handleShardOperation(0, msg) // sends to a queue after Shutdown has given up
 	})
 	if err != nil {
 		t.Fatalf("subscribe failed: %v", err)

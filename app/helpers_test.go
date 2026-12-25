@@ -136,12 +136,14 @@ func stopAtEnd(t *testing.T, app *App) {
 	})
 }
 
-// shardRequest builds a request for shard 0 of bucket "bucket".
+// shardRequest builds a request for shard 0 of bucket "bucket". Its partition key
+// belongs to shard 0 of the 2 shards of testConfig.
 func shardRequest(operationType, fileName, body string) *nats.Msg {
 	msg := nats.NewMsg("nimbus.shards.0.op")
 	msg.Header.Set("type", operationType)
 	msg.Header.Set("bucketName", "bucket")
 	msg.Header.Set("fileName", fileName)
+	msg.Header.Set("partitionKey", "tenant-8")
 	msg.Data = []byte(body)
 	return msg
 }

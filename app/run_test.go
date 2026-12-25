@@ -153,6 +153,7 @@ func TestRun_ServesUntilCancelled(t *testing.T) {
 	})
 	msg := shardRequest("0", "file", "data")
 	msg.Subject = "fromfile.shards.1.op"
+	msg.Header.Set("partitionKey", "a") // shard 1 of 2
 	reply, err := connect(t, natsServer.ClientURL()).RequestMsg(msg, testWait)
 	if err != nil || reply.Header.Get("nimbusStatus") != "200" {
 		t.Fatalf("write: reply %v, error %v", reply, err)
