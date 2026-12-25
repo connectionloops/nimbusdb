@@ -73,6 +73,8 @@ var (
 type response struct {
 	// status is the status code for the nimbusStatus header.
 	status int
+	// position is the place a successful line write gave its object, 0 for everything else.
+	position int64
 	// body is the reply body: object data for a successful read, JSON otherwise.
 	body []byte
 }
@@ -113,8 +115,6 @@ func newStatusHeaders() map[int]nats.Header {
 
 // ExtractShardOperationHeaders extracts and validates the headers of a shard operation request.
 // Names are validated here, once, and the returned names are the ones to use from then on.
-// For collection operations only the type is extracted, because they are not implemented
-// and their other headers have no defined meaning yet.
 // Header names are case-sensitive.
 //
 // params:
@@ -134,14 +134,11 @@ func ExtractShardOperationHeaders(msg *nats.Msg) (ShardOperationHeaders, error) 
 	}
 	// Exactly one digit: other spellings of the same number, such as "+1" or "01",
 	// are refused, so that every implementation of the API accepts the same values
-	if len(opStr) != 1 || opStr[0] < '0'+PointWrite || opStr[0] > '0'+CollectionRead {
+	if len(opStr) != 1 || opStr[0] < '0'+PointWrite || opStr[0] > '0'+LineRead {
 		return headers, errInvalidType
 	}
 	op := int(opStr[0] - '0')
 	headers.OperationType = op
-	if op == CollectionWrite || op == CollectionRead {
-		return headers, nil
-	}
 
 	// --- bucketName ---
 	bn := h.Get("bucketName")
@@ -160,7 +157,7 @@ func ExtractShardOperationHeaders(msg *nats.Msg) (ShardOperationHeaders, error) 
 		return headers, err
 	}
 
-	// --- overwrite (default true, writes only) ---
+	// --- overwrite (default true, point writes only; ignored by every other operation) ---
 	// Exactly "true" or "false", for the same reason as the exact type values
 	owStr := h.Get("overwrite")
 	if op == PointWrite && owStr != "" {

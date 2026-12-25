@@ -16,10 +16,20 @@ type StatusResponse struct {
 	Status int `json:"status"`
 }
 
+// LineWriteResponse is the JSON body of the reply to a successful line write.
+type LineWriteResponse struct {
+	// Error is always empty. It is there so that every JSON reply has the same first fields.
+	Error string `json:"error"`
+	// Status is the status code, the same value as in the nimbusStatus header.
+	Status int `json:"status"`
+	// Position is the place of the written object in its line, counted from 1.
+	Position int64 `json:"position"`
+}
+
 // ShardOperationHeaders contains the extracted headers from a shard operation request.
 type ShardOperationHeaders struct {
 	// OperationType is the value of the "type" header: PointWrite, PointRead,
-	// CollectionWrite or CollectionRead. It is unknownOperationType when the header
+	// LineWrite or LineRead. It is unknownOperationType when the header
 	// is missing or not one of these.
 	OperationType int
 	// FileName is the normalised object name: the "fileName" header without its

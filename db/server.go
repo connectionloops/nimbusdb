@@ -31,6 +31,20 @@ type Store interface {
 	Write(ctx context.Context, bucketName, fileName string, data []byte) error
 	// WriteIfAbsent creates an object, or returns blob.ErrAlreadyExists when it exists.
 	WriteIfAbsent(ctx context.Context, bucketName, fileName string, data []byte) error
+
+	// Create is WriteIfAbsent that also stores an attempt id with the object. It must
+	// send the request once and never again on its own.
+	Create(ctx context.Context, bucketName, fileName string, data []byte, attempt string) error
+	// Head returns the attempt id an object was created with, empty if it has none,
+	// or blob.ErrNotFound when the object does not exist. It downloads nothing.
+	Head(ctx context.Context, bucketName, fileName string) (attempt string, err error)
+	// ReadWithETag is Read that also returns the etag of the object, which changes
+	// whenever the object is written.
+	ReadWithETag(ctx context.Context, bucketName, fileName string, maxSize int64) (data []byte, etag string, err error)
+	// Replace writes an object only if it still has the given etag, or, with an empty
+	// etag, only if it does not exist. It returns the new etag. Every other state of
+	// the object is an error.
+	Replace(ctx context.Context, bucketName, fileName string, data []byte, etag string) (newETag string, err error)
 }
 
 // request is one shard operation on its way from the NATS callback to a worker.
@@ -74,6 +88,8 @@ type Server struct {
 	points *cache.Cache[[]byte]
 	// uncacheable holds the keys whose point object must not be cached any more.
 	uncacheable *uncacheableKeys
+	// lines caches what is known about the ends of lines, see line.go.
+	lines *cache.Cache[lineState]
 
 	// queues has one queue per worker. Only NATS callbacks send to them, and they are
 	// closed only after every subscription has finished its last callback.
@@ -128,6 +144,7 @@ func NewServer(cfg *configurations.Config, nc *nats.Conn, store Store, m *metric
 		now:            time.Now,
 		points:         cache.New(mebibytes(cfg.Db.PointCacheMb), func(object []byte) int { return len(object) }),
 		uncacheable:    newUncacheableKeys(),
+		lines:          cache.New(mebibytes(cfg.Db.ManifestCacheMb), sizeOfLineState),
 		queues:         queues,
 		okBody:         jsonBody(StatusResponse{Status: SuccessCode}),
 		shardCountBody: jsonBody(ShardsResponse{ShardCount: cfg.ShardCount}),
@@ -320,7 +337,12 @@ func (s *Server) runWorker(queue <-chan request) {
 	for req := range queue {
 		s.metrics.Queued.Dec()
 		s.metrics.InFlight.Inc()
-		s.reply(req, s.process(req))
+		resp := s.process(req)
+		s.reply(req, resp)
+		// The client has its answer. Now there is time for the hint of the next cold start.
+		if resp.position > 0 && resp.position%manifestInterval == 0 {
+			s.saveManifest(req, resp.position)
+		}
 		s.metrics.InFlight.Dec()
 	}
 }

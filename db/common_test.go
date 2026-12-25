@@ -26,10 +26,12 @@ func TestExtractShardOperationHeaders_Valid(t *testing.T) {
 			ShardOperationHeaders{PointRead, "f", "my-bucket", true}},
 		{"read ignores overwrite", []string{"type", "1", "bucketName", "my-bucket", "fileName", "f", "overwrite", "nonsense"},
 			ShardOperationHeaders{PointRead, "f", "my-bucket", true}},
-		{"collection write needs only the type", []string{"type", "2"},
-			ShardOperationHeaders{CollectionWrite, "", "", true}},
-		{"collection read needs only the type", []string{"type", "3", "fileName", "//"},
-			ShardOperationHeaders{CollectionRead, "", "", true}},
+		{"line write", []string{"type", "2", "bucketName", "my-bucket", "fileName", "/visits/42"},
+			ShardOperationHeaders{LineWrite, "visits/42", "my-bucket", true}},
+		{"line write ignores overwrite", []string{"type", "2", "bucketName", "my-bucket", "fileName", "f", "overwrite", "maybe"},
+			ShardOperationHeaders{LineWrite, "f", "my-bucket", true}},
+		{"line read", []string{"type", "3", "bucketName", "my-bucket", "fileName", "f"},
+			ShardOperationHeaders{LineRead, "f", "my-bucket", true}},
 		{"unicode name", []string{"type", "1", "bucketName", "my-bucket", "fileName", "dir/日本語 file.txt"},
 			ShardOperationHeaders{PointRead, "dir/日本語 file.txt", "my-bucket", true}},
 		{"dots inside segments", []string{"type", "1", "bucketName", "my.bucket", "fileName", "a.b/..c/d../.e"},
@@ -162,7 +164,7 @@ func TestReservedSegments(t *testing.T) {
 		"manifest.jso", "manifest.json2", "amanifest.json", "manifest", "0", "bin", "1.2.bin",
 		"\u0661.bin", "a/x0.bin/b", "0.binx/manifest.jsonx",
 	}
-	for _, operationType := range []string{"0", "1"} {
+	for _, operationType := range []string{"0", "1", "2", "3"} {
 		for _, name := range reserved {
 			msg := shardRequest("", "type", operationType, "bucketName", "my-bucket", "fileName", name)
 			if _, err := ExtractShardOperationHeaders(msg); !errors.Is(err, errFileReserved) {

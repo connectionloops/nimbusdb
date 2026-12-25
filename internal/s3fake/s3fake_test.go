@@ -133,3 +133,118 @@ func TestIntercept(t *testing.T) {
 	fake.Intercept(nil)
 	expect(t, fake, 200, "data", http.MethodGet, "/b/key", "")
 }
+
+// head sends a HEAD or GET request and returns the status and the headers of the answer.
+func head(t *testing.T, fake *Server, method, path string) (int, http.Header, string) {
+	t.Helper()
+	request, _ := http.NewRequest(method, "http://"+fake.Endpoint()+path, nil)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("%s %s failed: %v", method, path, err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	content, _ := io.ReadAll(response.Body)
+	return response.StatusCode, response.Header, string(content)
+}
+
+func TestHeadAndMetadata(t *testing.T) {
+	fake := New()
+	defer fake.Close()
+	fake.CreateBucket("b")
+
+	expect(t, fake, 404, "NoSuchBucket", http.MethodPut, "/other/key", "data")
+	expect(t, fake, 200, "", http.MethodPut, "/b/key", "data", "X-Amz-Meta-Nimbus-Attempt", "abc", "X-Other", "ignored")
+
+	for _, method := range []string{http.MethodHead, http.MethodGet} {
+		status, headers, body := head(t, fake, method, "/b/key")
+		if status != 200 || headers.Get("X-Amz-Meta-Nimbus-Attempt") != "abc" || headers.Get("ETag") != `"etag-1"` || headers.Get("Content-Length") != "4" {
+			t.Errorf("%s = %d with headers %v, want the metadata, the etag and the length", method, status, headers)
+		}
+		if wantBody := map[string]string{http.MethodHead: "", http.MethodGet: "data"}[method]; body != wantBody {
+			t.Errorf("%s body = %q, want %q", method, body, wantBody)
+		}
+	}
+	// The answer to HEAD never has a body, so a missing object and a missing bucket look the same
+	for _, path := range []string{"/b/missing", "/other/key"} {
+		if status, _, body := head(t, fake, http.MethodHead, path); status != 404 || body != "" {
+			t.Errorf("HEAD %s = %d %q, want 404 without a body", path, status, body)
+		}
+	}
+
+	bucket, _ := fake.Bucket("b")
+	if got := bucket.Metadata["key"]; len(got) != 1 || got["Nimbus-Attempt"] != "abc" {
+		t.Errorf("metadata = %v, want only Nimbus-Attempt", got)
+	}
+
+	fake.Delete("b", "key")
+	expect(t, fake, 404, "NoSuchKey", http.MethodGet, "/b/key", "")
+}
+
+// If-Match stores only when the object still has the given etag, and every put gives a new one.
+func TestIfMatch(t *testing.T) {
+	fake := New()
+	defer fake.Close()
+	fake.CreateBucket("b")
+
+	expect(t, fake, 404, "NoSuchKey", http.MethodPut, "/b/key", "no object yet", "If-Match", `"etag-1"`)
+	expect(t, fake, 200, "", http.MethodPut, "/b/key", "one")
+	expect(t, fake, 412, "PreconditionFailed", http.MethodPut, "/b/key", "wrong etag", "If-Match", `"etag-7"`)
+	expect(t, fake, 200, "", http.MethodPut, "/b/key", "two", "If-Match", `"etag-1"`)
+	expect(t, fake, 412, "PreconditionFailed", http.MethodPut, "/b/key", "old etag", "If-Match", `"etag-1"`)
+	expect(t, fake, 200, "two", http.MethodGet, "/b/key", "")
+
+	if _, headers, _ := head(t, fake, http.MethodHead, "/b/key"); headers.Get("ETag") != `"etag-2"` {
+		t.Errorf("etag after the second put = %s, want \"etag-2\"", headers.Get("ETag"))
+	}
+}
+
+// A held put is not answered and not stored. When it is released it is carried out
+// against what is stored then, so a create-only put that comes too late changes nothing.
+func TestHoldPuts(t *testing.T) {
+	fake := New()
+	defer fake.Close()
+	fake.CreateBucket("b")
+	fake.HoldPuts(func(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/b/late") })
+
+	for _, path := range []string{"/b/late-create", "/b/late-replace", "/b/late-loser"} {
+		request, _ := http.NewRequest(http.MethodPut, "http://"+fake.Endpoint()+path, strings.NewReader("late"))
+		if path != "/b/late-replace" {
+			request.Header.Set("If-None-Match", "*")
+		}
+		if response, err := http.DefaultClient.Do(request); err == nil {
+			t.Errorf("held PUT got the answer %d, want a broken connection", response.StatusCode)
+		}
+		expect(t, fake, 404, "NoSuchKey", http.MethodGet, path, "")
+	}
+	fake.HoldPuts(nil)
+	expect(t, fake, 200, "", http.MethodPut, "/b/late-replace", "newer")
+	expect(t, fake, 200, "", http.MethodPut, "/b/late-loser", "newer")
+
+	if stored := fake.ReleaseHeld(); stored != 2 {
+		t.Errorf("ReleaseHeld stored %d puts, want 2", stored)
+	}
+	expect(t, fake, 200, "late", http.MethodGet, "/b/late-create", "")
+	expect(t, fake, 200, "late", http.MethodGet, "/b/late-replace", "")
+	expect(t, fake, 200, "newer", http.MethodGet, "/b/late-loser", "")
+	if stored := fake.ReleaseHeld(); stored != 0 {
+		t.Errorf("a second ReleaseHeld stored %d puts, want none", stored)
+	}
+}
+
+// A repeated create-only put stores the object and then fails on its own object.
+func TestRepeatPuts(t *testing.T) {
+	fake := New()
+	defer fake.Close()
+	fake.CreateBucket("b")
+	fake.RepeatPuts(func(*http.Request) bool { return true })
+
+	expect(t, fake, 412, "PreconditionFailed", http.MethodPut, "/b/created", "mine", "If-None-Match", "*")
+	expect(t, fake, 200, "mine", http.MethodGet, "/b/created", "")
+	expect(t, fake, 200, "", http.MethodPut, "/b/replaced", "twice")
+	if _, headers, _ := head(t, fake, http.MethodHead, "/b/replaced"); headers.Get("ETag") != `"etag-3"` {
+		t.Errorf("etag = %s, want the one of the third stored put", headers.Get("ETag"))
+	}
+
+	fake.RepeatPuts(nil)
+	expect(t, fake, 200, "", http.MethodPut, "/b/once", "once", "If-None-Match", "*")
+}

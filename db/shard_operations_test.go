@@ -94,19 +94,6 @@ func TestInvalidRequest_Gives400WithoutTouchingStorage(t *testing.T) {
 	assertMetric(t, h.metrics, `nimbusdb_requests_total{operation="read",status="400"} 1`)
 }
 
-func TestCollectionOperations_Give501(t *testing.T) {
-	h := startHarness(t, nil)
-
-	assertReply(t, h.request(shardRequest("data", "type", "2", "bucketName", "bucket", "fileName", "f")), ErrorCodeNotImplemented, "")
-	assertReply(t, h.request(shardRequest("", "type", "3")), ErrorCodeNotImplemented, "")
-
-	if calls := h.store.callList(); len(calls) != 0 {
-		t.Errorf("storage was called for collection operations: %v", calls)
-	}
-	assertMetric(t, h.metrics, `nimbusdb_requests_total{operation="collection_write",status="501"} 1`)
-	assertMetric(t, h.metrics, `nimbusdb_requests_total{operation="collection_read",status="501"} 1`)
-}
-
 func TestOverwriteFalse_CreatesOnlyOnce(t *testing.T) {
 	h := startHarness(t, nil)
 
@@ -541,7 +528,7 @@ func TestPayloadMetric(t *testing.T) {
 
 func TestOperationName(t *testing.T) {
 	for operationType, want := range map[int]string{
-		PointWrite: "write", PointRead: "read", CollectionWrite: "collection_write", CollectionRead: "collection_read",
+		PointWrite: "write", PointRead: "read", LineWrite: "line_write", LineRead: "line_read",
 		unknownOperationType: "unknown", 17: "unknown",
 	} {
 		if got := operationName(operationType); got != want {

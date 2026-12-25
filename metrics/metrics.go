@@ -21,10 +21,10 @@ const (
 	OperationWrite = "write"
 	// OperationRead labels point reads (type 1).
 	OperationRead = "read"
-	// OperationCollectionWrite labels collection writes (type 2).
-	OperationCollectionWrite = "collection_write"
-	// OperationCollectionRead labels collection reads (type 3).
-	OperationCollectionRead = "collection_read"
+	// OperationLineWrite labels line writes (type 2).
+	OperationLineWrite = "line_write"
+	// OperationLineRead labels line reads (type 3).
+	OperationLineRead = "line_read"
 	// OperationGetShardCount labels shard count requests.
 	OperationGetShardCount = "get_shard_count"
 	// OperationUnknown labels requests whose type header is missing or not known.
@@ -39,6 +39,13 @@ const (
 	StorageWrite = "write"
 	// StorageWriteIfAbsent labels a create-only write.
 	StorageWriteIfAbsent = "write_if_absent"
+	// StorageHead labels a request that only asks whether an object exists.
+	StorageHead = "head"
+	// StorageCreate labels the create-only write of a line object.
+	StorageCreate = "create"
+	// StorageReplace labels the write of a manifest, which is stored only if the
+	// manifest is still the one that was read before.
+	StorageReplace = "replace"
 )
 
 // Values of the "result" label on the storage metric.
@@ -180,13 +187,13 @@ func New(info BuildInfo) *Metrics {
 // so dashboards and alerts find them at zero instead of finding nothing.
 func (m *Metrics) createCommonSeries() {
 	operations := []string{
-		OperationWrite, OperationRead, OperationCollectionWrite, OperationCollectionRead,
+		OperationWrite, OperationRead, OperationLineWrite, OperationLineRead,
 		OperationGetShardCount, OperationUnknown,
 	}
 	for _, operation := range operations {
 		m.requestDuration.WithLabelValues(operation)
 	}
-	for _, operation := range []string{OperationWrite, OperationRead} {
+	for _, operation := range []string{OperationWrite, OperationRead, OperationLineWrite, OperationLineRead} {
 		m.payloadBytes.WithLabelValues(operation)
 		for _, status := range []int{200, 400, 403, 404, 409, 413, 500, 503} {
 			m.requests.WithLabelValues(operation, statusLabel(status))
@@ -198,7 +205,7 @@ func (m *Metrics) createCommonSeries() {
 		ResultOK, ResultNotFound, ResultAlreadyExists, ResultTooLarge,
 		ResultAccessDenied, ResultInvalidName, ResultUnavailable, ResultError,
 	}
-	for _, operation := range []string{StorageRead, StorageWrite, StorageWriteIfAbsent} {
+	for _, operation := range []string{StorageRead, StorageWrite, StorageWriteIfAbsent, StorageHead, StorageCreate, StorageReplace} {
 		for _, result := range results {
 			m.storageDuration.WithLabelValues(operation, result)
 		}

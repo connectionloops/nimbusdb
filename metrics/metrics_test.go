@@ -49,8 +49,8 @@ func TestNew_CommonSeriesExistAtZero(t *testing.T) {
 		`nimbusdb_requests_total{operation="get_shard_count",status="200"} 0`,
 		`nimbusdb_request_duration_seconds_count{operation="write"} 0`,
 		`nimbusdb_request_duration_seconds_count{operation="read"} 0`,
-		`nimbusdb_request_duration_seconds_count{operation="collection_write"} 0`,
-		`nimbusdb_request_duration_seconds_count{operation="collection_read"} 0`,
+		`nimbusdb_request_duration_seconds_count{operation="line_write"} 0`,
+		`nimbusdb_request_duration_seconds_count{operation="line_read"} 0`,
 		`nimbusdb_request_duration_seconds_count{operation="get_shard_count"} 0`,
 		`nimbusdb_request_duration_seconds_count{operation="unknown"} 0`,
 		`nimbusdb_storage_operation_duration_seconds_count{operation="read",result="ok"} 0`,
@@ -100,7 +100,7 @@ func TestObserve(t *testing.T) {
 	m := newTestMetrics()
 	m.ObserveRequest(OperationRead, 200, 3*time.Millisecond)
 	m.ObserveRequest(OperationRead, 200, 30*time.Millisecond)
-	m.ObserveRequest(OperationCollectionRead, 501, time.Millisecond)
+	m.ObserveRequest(OperationLineRead, 501, time.Millisecond)
 	m.ObserveRequest(OperationUnknown, 418, time.Millisecond) // a code without a prepared label
 	m.ObservePayload(OperationWrite, 300)
 	m.ObserveStorage(StorageWriteIfAbsent, ResultAlreadyExists, 2*time.Second)
@@ -111,7 +111,7 @@ func TestObserve(t *testing.T) {
 
 	assertLines(t, scrape(t, m),
 		`nimbusdb_requests_total{operation="read",status="200"} 2`,
-		`nimbusdb_requests_total{operation="collection_read",status="501"} 1`,
+		`nimbusdb_requests_total{operation="line_read",status="501"} 1`,
 		`nimbusdb_requests_total{operation="unknown",status="418"} 1`,
 		`nimbusdb_request_duration_seconds_bucket{operation="read",le="0.0025"} 0`,
 		`nimbusdb_request_duration_seconds_bucket{operation="read",le="0.005"} 1`,

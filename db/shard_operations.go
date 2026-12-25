@@ -18,12 +18,12 @@ const (
 	// PointRead represents a read operation.
 	// See devdocs/api.md (Operation Types) for details.
 	PointRead = 1
-	// CollectionWrite represents a write of several objects as one collection. Not implemented yet.
+	// LineWrite adds an object at the end of the line of a key.
 	// See devdocs/api.md (Operation Types) for details.
-	CollectionWrite = 2
-	// CollectionRead represents a read of several objects as one collection. Not implemented yet.
+	LineWrite = 2
+	// LineRead reads the objects of the line of a key in order, a page at a time.
 	// See devdocs/api.md (Operation Types) for details.
-	CollectionRead = 3
+	LineRead = 3
 )
 
 // replyHeaderSize is the number of bytes the nimbusStatus header adds to a reply.
@@ -38,10 +38,10 @@ func operationName(operationType int) string {
 		return metrics.OperationWrite
 	case PointRead:
 		return metrics.OperationRead
-	case CollectionWrite:
-		return metrics.OperationCollectionWrite
-	case CollectionRead:
-		return metrics.OperationCollectionRead
+	case LineWrite:
+		return metrics.OperationLineWrite
+	case LineRead:
+		return metrics.OperationLineRead
 	default:
 		return metrics.OperationUnknown
 	}
@@ -69,8 +69,8 @@ func (s *Server) handleShardOperation(shardID uint64, msg *nats.Msg) {
 		s.reply(req, failure(ErrorCodeBadRequest, err.Error()))
 		return
 	}
-	if headers.OperationType == CollectionWrite || headers.OperationType == CollectionRead {
-		s.reply(req, failure(ErrorCodeNotImplemented, "collection operations are not implemented"))
+	if headers.OperationType == LineRead {
+		s.reply(req, failure(ErrorCodeNotImplemented, "line reads are not implemented"))
 		return
 	}
 
@@ -128,16 +128,20 @@ func workerIndex(bucketName, fileName string, workerCount int) int {
 // queue, late requests and panics are answered by its callers.
 // params:
 //   - ctx: Carries the deadline of the request
-//   - req: The request, a point write or a point read
+//   - req: The request, a point write, a point read or a line write
 //
 // return:
 //   - response: What to send back
 func (s *Server) handle(ctx context.Context, req request) response {
 	// Route to appropriate handler based on operation type
-	if req.headers.OperationType == PointWrite {
+	switch req.headers.OperationType {
+	case PointWrite:
 		return s.pointWrite(ctx, req)
+	case LineWrite:
+		return s.lineWrite(ctx, req)
+	default:
+		return s.pointRead(ctx, req)
 	}
-	return s.pointRead(ctx, req)
 }
 
 // classifyStorageError translates the outcome of a storage call for metrics and for the client.

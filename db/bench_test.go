@@ -1,6 +1,7 @@
 package db
 
 import (
+	"NimbusDb/blob"
 	"NimbusDb/cache"
 	"context"
 	"testing"
@@ -18,6 +19,16 @@ type nopStore struct {
 func (s nopStore) Read(context.Context, string, string, int64) ([]byte, error) { return s.data, nil }
 func (nopStore) Write(context.Context, string, string, []byte) error           { return nil }
 func (nopStore) WriteIfAbsent(context.Context, string, string, []byte) error   { return nil }
+func (nopStore) Create(context.Context, string, string, []byte, string) error  { return nil }
+func (nopStore) Head(context.Context, string, string) (string, error) {
+	return "", blob.ErrNotFound
+}
+func (s nopStore) ReadWithETag(context.Context, string, string, int64) ([]byte, string, error) {
+	return nil, "", blob.ErrNotFound
+}
+func (nopStore) Replace(context.Context, string, string, []byte, string) (string, error) {
+	return "", nil
+}
 
 // benchmarkServer returns a Server with a no-op store. It is not started: the
 // benchmarks call the steps of the request path themselves.
