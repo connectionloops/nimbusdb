@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -114,6 +115,7 @@ func (m *model) start(slot *modelServer) {
 	if err := server.Start(); err != nil {
 		m.t.Fatalf("Start failed: %v", err)
 	}
+	server.writeRetryPause = time.Millisecond
 	slot.server = server
 }
 
@@ -248,19 +250,29 @@ func (m *model) pointWrite(keyIndex int) {
 	m.sequence++
 	value := fmt.Sprintf("point-%d", m.sequence)
 	overwrite := m.pick("true", "false")
-	// A plain write is tried three times by the storage client, so its faults hit every try
-	fault := m.pick("", "lose", "hold")
+	// The server tries a plain write three times. A fault hits either all tries, so
+	// that the client is told of it, or only the first one, so that the client sees
+	// a success: the dangerous case, because the first try may still arrive.
+	fault := m.pick("", "lose", "hold", "lose", "hold")
+	onlyFirst := overwrite == "true" && fault != "" && m.random.IntN(2) == 0
+	var tries atomic.Int32
 	_, existed := m.storedPoint(key)
-	disarm := m.arm(fault, func(r *http.Request) bool { return isPointFile(r, key) })
+	disarm := m.arm(fault, func(r *http.Request) bool {
+		return isPointFile(r, key) && (tries.Add(1) == 1 || !onlyFirst)
+	})
 	status, body := m.do(m.request(m.homeServer(keyIndex), "0", key, value, "overwrite", overwrite))
 	disarm()
 
 	switch {
 	case status == SuccessCode && fault == "":
 		m.pointValue[key] = value
+	case status == SuccessCode && onlyFirst:
+		// Stored for now, but a try that was held back can replace newer content later
+		m.pointValue[key] = value
+		m.pointKnown[key] = m.pointKnown[key] && fault != "hold"
 	case status == ErrorCodeConflict && overwrite == "false" && existed:
 		// Refused for sure: nothing has changed
-	case status == ErrorCodeUnavailable && fault != "":
+	case status == ErrorCodeUnavailable && fault != "" && !onlyFirst:
 		m.pointKnown[key] = false
 	default:
 		m.t.Fatalf("point write of %s (overwrite %s, fault %q, existed %t) = %d %s", key, overwrite, fault, existed, status, body)
@@ -521,6 +533,11 @@ func (m *model) step() {
 	case "restore":
 		m.restore(keyIndex)
 	case "restart":
+		// A server forgets with a restart which keys it must not cache. That is safe
+		// as long as no write from before the restart arrives after it, which is what
+		// the model assumes here: what is held back arrives before a server stops.
+		// A write that arrives after the restart can be hidden by the new cache.
+		m.fake.ReleaseHeld()
 		slot := m.anyServer()
 		m.stop(slot)
 		m.start(slot)

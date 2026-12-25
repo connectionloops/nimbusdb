@@ -163,9 +163,14 @@ func TestStorageErrors_MapToStatusWithoutInternalDetail(t *testing.T) {
 					}
 				}
 			}
-			for _, operation := range []string{"read", "write", "write_if_absent"} {
+			// A plain write without a definite answer is tried three times
+			calls := map[string]int{"read": 1, "write": 1, "write_if_absent": 1}
+			if tt.wantStatus == ErrorCodeUnavailable || tt.wantStatus == ErrorCodeInternalServerError {
+				calls["write"] = pointWriteTries
+			}
+			for operation, count := range calls {
 				assertMetric(t, h.metrics, fmt.Sprintf(
-					`nimbusdb_storage_operation_duration_seconds_count{operation="%s",result="%s"} 1`, operation, tt.wantResult))
+					`nimbusdb_storage_operation_duration_seconds_count{operation="%s",result="%s"} %d`, operation, tt.wantResult, count))
 			}
 			assertMetric(t, h.metrics, fmt.Sprintf(`nimbusdb_requests_total{operation="read",status="%d"} 1`, tt.wantStatus))
 			assertMetric(t, h.metrics, fmt.Sprintf(`nimbusdb_requests_total{operation="write",status="%d"} 2`, tt.wantStatus))

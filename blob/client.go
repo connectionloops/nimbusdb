@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	// maxRetries is how often the MinIO client tries a request that failed in a retryable way.
+	// maxRetries is how often the MinIO client tries a read that failed in a retryable way.
 	// The library default of 10 keeps a worker busy long after its request has timed out.
 	maxRetries = 3
 	// noRetries is the value of the MinIO client for "try once".
@@ -26,14 +26,21 @@ const (
 // Client wraps the MinIO client and provides blob storage operations.
 // It is safe for concurrent use.
 type Client struct {
-	// minioClient is the low-level MinIO client. Core is used instead of minio.Client
-	// because its GetObject needs one round trip where minio.Client needs two.
+	// minioClient is the low-level MinIO client for everything that changes nothing:
+	// reading and asking. It tries again by itself. Core is used instead of
+	// minio.Client because its GetObject needs one round trip where minio.Client needs two.
 	minioClient *minio.Core
-	// createOnlyClient is a second MinIO client that never retries, used for create-only
-	// writes. If such a write is stored but its answer gets lost, a retry would find
-	// the object it has just created and report "already exists" for a create that
-	// succeeded. Without retries the lost answer is reported as what it is: unknown.
-	createOnlyClient *minio.Core
+	// writeClient is a second MinIO client that never retries, used for every write.
+	// A write that got no answer may have been stored, or may still be stored later.
+	// The caller has to know that, and it cannot when the library quietly sends the
+	// write again and reports only the answer of the last try:
+	//   - a create-only write would find the object it has just created and report
+	//     "already exists" for a create that succeeded;
+	//   - a plain write would look finished, while its first try can still arrive at
+	//     the object store after a newer write and put the older content back.
+	// Without retries the lost answer is reported as what it is: unknown. Whoever
+	// wants to try again does so knowingly.
+	writeClient *minio.Core
 }
 
 // NewClient creates a new MinIO client with the provided configuration and checks
@@ -52,12 +59,12 @@ func NewClient(ctx context.Context, cfg *configurations.Config) (*Client, error)
 	// Both clients share one transport, and with it one connection pool.
 	transport, transportErr := newTransport(cfg)
 	minioClient, err := newMinioCore(cfg, transport, maxRetries)
-	createOnlyClient, createOnlyErr := newMinioCore(cfg, transport, noRetries)
-	if err := errors.Join(transportErr, err, createOnlyErr); err != nil {
+	writeClient, writeErr := newMinioCore(cfg, transport, noRetries)
+	if err := errors.Join(transportErr, err, writeErr); err != nil {
 		return nil, fmt.Errorf("failed to create MinIO client: %w", err)
 	}
 
-	client := &Client{minioClient: minioClient, createOnlyClient: createOnlyClient}
+	client := &Client{minioClient: minioClient, writeClient: writeClient}
 	if err := client.checkConnection(ctx, startupCheckTimeout); err != nil {
 		return nil, fmt.Errorf("failed to connect to MinIO: %w", err)
 	}

@@ -85,6 +85,8 @@ func (c *Client) Head(ctx context.Context, bucketName, fileName string) (string,
 }
 
 // Write writes a byte array to a file in MinIO, replacing the file if it exists.
+// The request is sent once and never retried. After ErrUnavailable the caller may
+// call again, but must then reckon with the first request arriving later.
 //
 // params:
 //   - ctx: Context for the operation
@@ -95,7 +97,7 @@ func (c *Client) Head(ctx context.Context, bucketName, fileName string) (string,
 // return:
 //   - error: ErrNotFound (no such bucket), ErrAccessDenied, ErrInvalidName, ErrUnavailable or another error
 func (c *Client) Write(ctx context.Context, bucketName, fileName string, data []byte) error {
-	_, err := putObject(ctx, c.minioClient, bucketName, fileName, data, minio.PutObjectOptions{})
+	_, err := putObject(ctx, c.writeClient, bucketName, fileName, data, minio.PutObjectOptions{})
 	return err
 }
 
@@ -140,7 +142,7 @@ func (c *Client) Create(ctx context.Context, bucketName, fileName string, data [
 	if attempt != "" {
 		opts.UserMetadata = map[string]string{attemptMetadata: attempt}
 	}
-	_, err := putObject(ctx, c.createOnlyClient, bucketName, fileName, data, opts)
+	_, err := putObject(ctx, c.writeClient, bucketName, fileName, data, opts)
 	return err
 }
 
@@ -169,7 +171,7 @@ func (c *Client) Replace(ctx context.Context, bucketName, fileName string, data 
 	} else {
 		opts.SetMatchETag(etag) // sends "If-Match"
 	}
-	return putObject(ctx, c.createOnlyClient, bucketName, fileName, data, opts)
+	return putObject(ctx, c.writeClient, bucketName, fileName, data, opts)
 }
 
 // putObject uploads data with a single PUT request.

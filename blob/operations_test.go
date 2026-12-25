@@ -467,17 +467,21 @@ func TestWriteIfAbsent_IsNotRetriedOnServerErrors(t *testing.T) {
 	}
 }
 
-// Replacing an object twice gives the same result as once, so plain writes keep their retries.
-func TestWrite_IsRetriedAfterALostAnswer(t *testing.T) {
+// A plain write is not sent again by the client either. If it were, the caller would
+// see a success and never learn that an earlier try may still arrive.
+func TestWrite_IsNotRetriedAfterALostAnswer(t *testing.T) {
 	client, fake := newTestClient(t)
 	var puts atomic.Int32
 	count := countPuts(&puts)
 	fake.LoseAnswers(func(r *http.Request) bool { return count(r) && puts.Load() == 1 })
 
-	if err := client.Write(context.Background(), "bucket", "key", []byte("written")); err != nil {
-		t.Fatalf("Write failed although only the first answer was lost: %v", err)
+	if err := client.Write(context.Background(), "bucket", "key", []byte("written")); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Write error = %v, want ErrUnavailable for the lost answer", err)
 	}
-	if puts.Load() != 2 {
-		t.Errorf("the write was sent %d times, want 2", puts.Load())
+	if puts.Load() != 1 {
+		t.Errorf("the write was sent %d times, want once", puts.Load())
+	}
+	if got := string(object(t, fake, "key")); got != "written" {
+		t.Errorf("object = %q, want the content of the write whose answer was lost", got)
 	}
 }

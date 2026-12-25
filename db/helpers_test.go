@@ -402,6 +402,8 @@ func newHarnessOn(t testing.TB, natsURL string, change func(cfg *configurations.
 		t.Fatalf("NewServer failed: %v", err)
 	}
 	h.server = server
+	// Tests of failing writes should not wait between the tries
+	server.writeRetryPause = 0
 	return h
 }
 
