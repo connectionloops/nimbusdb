@@ -154,11 +154,22 @@ func portWasTaken(err error) bool {
 		strings.Contains(text, "proxy already running")
 }
 
-// Output returns what the program printed. Use it only for commands whose output is their result, such as --version.
+// Printed returns what the program has printed so far. The wording of a log is not part of the contract. The tests look
+// only for what the documentation promises: which stream it goes to, that it is JSON, and what must not be in it.
 //
 // return:
-//   - string: Standard output and standard error.
-func (c *Container) Output() string { c.t.Helper(); return c.must("logs") }
+//   - stdout: The standard output.
+//   - stderr: The standard error.
+func (c *Container) Printed() (stdout, stderr string) {
+	c.t.Helper()
+	command := exec.Command(engine(), "logs", c.Name)
+	var out, err strings.Builder
+	command.Stdout, command.Stderr = &out, &err
+	if failure := command.Run(); failure != nil {
+		c.t.Fatalf("read the output of %s: %v", c.Name, failure)
+	}
+	return out.String(), err.String()
+}
 
 // remove deletes the container and its anonymous volumes. It is killed first, because podman would otherwise wait for a
 // clean shutdown and docker has no flag to say how long. A paused container has to continue before it can die.
@@ -208,10 +219,16 @@ func (c *Container) Pause() { c.t.Helper(); c.must("pause") }
 func (c *Container) Unpause() { c.t.Helper(); c.must("unpause") }
 
 // Terminate sends SIGTERM and does not wait, which is how an orchestrator begins a shutdown.
-func (c *Container) Terminate() { c.t.Helper(); c.must("kill", "--signal", "TERM") }
+func (c *Container) Terminate() { c.t.Helper(); c.Signal("TERM") }
 
 // Kill ends the process at once, without any chance to clean up.
-func (c *Container) Kill() { c.t.Helper(); c.must("kill", "--signal", "KILL") }
+func (c *Container) Kill() { c.t.Helper(); c.Signal("KILL") }
+
+// Signal sends a signal to the main process and does not wait for what it does.
+//
+// params:
+//   - name: The signal without SIG, for example INT.
+func (c *Container) Signal(name string) { c.t.Helper(); c.must("kill", "--signal", name) }
 
 // Exec runs a command inside the container.
 //

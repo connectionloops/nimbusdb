@@ -21,6 +21,9 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
+// openLoop is the name of the scenario with a fixed rate. Its throughput is the rate, whoever answers.
+const openLoop = "mixed, open loop"
+
 // requestLimit bounds every single request.
 const requestLimit = 15 * time.Second
 
@@ -85,7 +88,7 @@ func (v viaNimbus) send(msg *nats.Msg) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	status, err := harness.ParseReply(msg, reply)
+	status, err := harness.ParseReply(reply)
 	if err != nil {
 		return nil, err
 	}
@@ -194,8 +197,9 @@ func TestPerformance(t *testing.T) {
 	closed := func(work load.Work) load.Measurement { return load.Closed(work, s.Clients, s.Duration) }
 	open := func(work load.Work) load.Measurement { return load.Open(work, s.Rate, s.Duration) }
 
+	warmUp(t, s, mixed(storage), mixed(nimbus))
 	var results []result
-	for _, scenario := range []struct {
+	for i, scenario := range []struct {
 		// name appears in the report.
 		name string
 		// work chooses the requests for a target.
@@ -206,11 +210,19 @@ func TestPerformance(t *testing.T) {
 		{"read, closed loop", reads, closed},
 		{"write, closed loop", writes, closed},
 		{"mixed, closed loop", mixed, closed},
-		{"mixed, open loop", mixed, open},
+		{openLoop, mixed, open},
 	} {
-		results = append(results,
-			newResult(scenario.name, "storage", scenario.run(scenario.work(storage))),
-			newResult(scenario.name, "nimbusdb", scenario.run(scenario.work(nimbus))))
+		measure := func(target string, through store) {
+			results = append(results, newResult(scenario.name, target, scenario.run(scenario.work(through))))
+		}
+		// Whoever runs second finds a storage that has just worked. So they take turns.
+		if i%2 == 0 {
+			measure("storage", storage)
+			measure("nimbusdb", nimbus)
+		} else {
+			measure("nimbusdb", nimbus)
+			measure("storage", storage)
+		}
 	}
 	// The shard count needs no storage, so this is the cost of NATS and of NimbusDb's messaging alone.
 	results = append(results, newResult("shard count, closed loop", "nimbusdb", closed(func(int) error {
@@ -222,7 +234,18 @@ func TestPerformance(t *testing.T) {
 	checkThresholds(t, results)
 }
 
-// prepare stores every object once and warms up the connections.
+// warmUp lets both targets open their connections before anything is measured. The server has its own to the storage,
+// which only requests through it can open.
+func warmUp(t *testing.T, s settings, works ...load.Work) {
+	t.Helper()
+	for _, work := range works {
+		if warm := load.Closed(work, s.Clients, min(2*time.Second, s.Duration)); len(warm.Succeeded) == 0 {
+			t.Fatalf("no request succeeded during the warm-up: %v", warm.Errors)
+		}
+	}
+}
+
+// prepare stores every object once.
 func prepare(t *testing.T, storage direct, s settings, body []byte) {
 	t.Helper()
 	keys := make(chan int)
@@ -265,7 +288,7 @@ func checkThresholds(t *testing.T, results []result) {
 		if r.Target != "nimbusdb" {
 			continue
 		}
-		if r.Scenario != "mixed, open loop" && r.Throughput < minThroughput {
+		if r.Scenario != openLoop && r.Throughput < minThroughput {
 			t.Errorf("%s: %.0f requests/s, want at least %.0f", r.Scenario, r.Throughput, minThroughput)
 		}
 		if limit := float64(maxP99.Microseconds()) / 1000; maxP99 > 0 && r.P99 > limit {

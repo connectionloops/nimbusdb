@@ -3,10 +3,14 @@ package harness
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
 )
@@ -35,93 +39,122 @@ const (
 // StatusHeader is the reply header that tells an error from data.
 const StatusHeader = "nimbusStatus"
 
-// leakedInternals matches text that belongs in the server log and must never reach a client: URLs, addresses, stack
-// traces, and the messages of the storage service and of network libraries.
-var leakedInternals = regexp.MustCompile(`(?i)://|\d+\.\d+\.\d+\.\d+|:\d{4,5}\b|goroutine|panic|\.(go|rs):\d+` +
-	`|minio|nosuch|precondition|pre-condition|the specified (key|bucket)|unsupported characters` +
-	`|\bdial\b|\blookup\b|no such host|connection re(fused|set)|broken pipe|i/o timeout|deadline exceeded|\bEOF\b`)
+// replyHeaderSize is the length of NATS/1.0\r\nnimbusStatus: 200\r\n\r\n. The largest readable object depends on it.
+const replyHeaderSize = 31
 
-// knownStatus is the set of codes a client has to be able to handle.
-var knownStatus = map[int]bool{
-	OK: true, BadRequest: true, Forbidden: true, NotFound: true, Conflict: true, TooLarge: true,
-	InternalError: true, NotImplemented: true, Busy: true,
-}
+// leakedInternals matches what no sentence for humans contains: URLs, addresses, stack frames, memory addresses, the
+// names of the containers and the credentials of a lab, and the names of test buckets, which a text must not repeat.
+// Error texts are free otherwise, so ordinary words such as "timeout" are no reason to fail. Tests that want to know
+// whether a certain text leaks plant a marker in it.
+var leakedInternals = regexp.MustCompile(`(?i)://` +
+	`|\b\d{1,3}(\.\d{1,3}){3}\b|\[[0-9a-f]*:[0-9a-f:]*\]|[a-z0-9.-]+:\d{4,5}\b` +
+	`|goroutine \d|\.(go|rs|c|cc|cpp|cs|java|js|ts|py|zig):\d|\b0x[0-9a-f]{6,}` +
+	`|` + regexp.QuoteMeta(testHost) + `|` + containerLabel + `|` + labAccessKey + `|` + bucketPrefix)
 
-// statusBody is the JSON body of failures and of successful writes. Pointers tell a missing field from a zero one.
-type statusBody struct {
-	Error  *string `json:"error"`
-	Status *int    `json:"status"`
+// knownStatus lists the codes a client has to be able to handle, exactly as the header spells them.
+var knownStatus = map[string]int{
+	"200": OK, "400": BadRequest, "403": Forbidden, "404": NotFound, "409": Conflict, "413": TooLarge,
+	"500": InternalError, "501": NotImplemented, "503": Busy,
 }
 
 // ParseReply reads the status of a reply and checks the rules that hold for every reply whatever was asked: exactly one
-// header, nimbusStatus with a known code, and, for failures, the documented JSON body without internals in its text.
+// header, nimbusStatus with a known code, in a header block of 31 bytes, and, for failures, the documented JSON body
+// without internals in its text.
 //
 // params:
-//   - request: What was asked. An error text may repeat it.
 //   - msg: The reply as it came from NATS.
 //
 // return:
 //   - int: The status code, or 0 when there is none.
 //   - error: The first rule the reply breaks, or nil.
-func ParseReply(request, msg *nats.Msg) (int, error) {
+func ParseReply(msg *nats.Msg) (int, error) {
 	values := msg.Header[StatusHeader]
 	if len(values) != 1 || len(msg.Header) != 1 {
 		return 0, fmt.Errorf("the reply must have one header, %s, but has %v (body %s)", StatusHeader, msg.Header, Preview(msg.Data))
 	}
-	status, err := strconv.Atoi(values[0])
-	if err != nil || !knownStatus[status] {
+	status, known := knownStatus[values[0]]
+	if !known {
 		return 0, fmt.Errorf("%s is %q, which is not a code of the contract", StatusHeader, values[0])
+	}
+	// The client library trims header values. The size it counted on the wire shows what it removed.
+	if size := msg.Size() - len(msg.Subject) - len(msg.Reply) - len(msg.Data); size != replyHeaderSize {
+		return status, fmt.Errorf("the header block of the %d reply has %d bytes, want %d", status, size, replyHeaderSize)
 	}
 	if status == OK {
 		return status, nil
 	}
-	return status, checkFailureBody(request, status, msg.Data)
+	return status, checkFailureBody(status, msg.Data)
 }
 
 // checkFailureBody verifies the body of a reply that reports a failure.
-func checkFailureBody(request *nats.Msg, status int, body []byte) error {
+func checkFailureBody(status int, body []byte) error {
 	text, err := parseStatusBody(status, body)
 	if err != nil {
 		return err
 	}
-	if text == "" {
+	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("the %d reply has an empty error text", status)
 	}
-	if leak := leakedInternals.FindString(withoutEcho(request, text)); leak != "" {
+	if leak := leakedInternals.FindString(text); leak != "" {
 		return fmt.Errorf("the %d reply leaks %q to the client: %q", status, leak, text)
 	}
 	return nil
 }
 
-// withoutEcho removes header values of the request from an error text. A server may repeat what the client sent, even if
-// that happens to look like an address or a library message.
-func withoutEcho(request *nats.Msg, text string) string {
-	for _, values := range request.Header {
-		for _, value := range values {
-			// Harmless values stay: removing a short one such as "." could hide a real leak.
-			if leakedInternals.MatchString(value) {
-				text = strings.ReplaceAll(text, value, "")
-			}
-		}
-	}
-	return text
-}
-
-// parseStatusBody checks that a body is exactly {"error":...,"status":code} and returns the error text.
+// parseStatusBody checks that a body is exactly {"error":"...","status":code} and returns the error text.
 func parseStatusBody(status int, body []byte) (string, error) {
-	var parsed statusBody
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&parsed); err != nil {
+	fields, err := parseObject(body, "error", "status")
+	if err != nil {
 		return "", fmt.Errorf("the body of the %d reply is not the documented JSON: %w (body %s)", status, err, Preview(body))
 	}
-	if decoder.More() || parsed.Error == nil || parsed.Status == nil {
-		return "", fmt.Errorf("the body of the %d reply must hold just error and status, got %s", status, Preview(body))
+	if string(fields["status"]) != strconv.Itoa(status) {
+		return "", fmt.Errorf("the header says %d but the body says %s", status, fields["status"])
 	}
-	if *parsed.Status != status {
-		return "", fmt.Errorf("the header says %d but the body says %d", status, *parsed.Status)
+	// Decoding null into a string would succeed, so the quote is checked first.
+	var text string
+	if fields["error"][0] != '"' || json.Unmarshal(fields["error"], &text) != nil {
+		return "", fmt.Errorf("the error of the %d reply is no text: %s", status, Preview(body))
 	}
-	return *parsed.Error, nil
+	return text, nil
+}
+
+// parseObject reads a JSON object that has exactly the given keys, each once and in this spelling, and nothing behind
+// it. The order of the keys and white space are free. Decoding into a struct would accept other spellings and
+// duplicates.
+func parseObject(body []byte, keys ...string) (map[string]json.RawMessage, error) {
+	if !utf8.Valid(body) {
+		return nil, errors.New("it is not UTF-8")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
+		return nil, errors.New("it is not an object")
+	}
+	fields := map[string]json.RawMessage{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, _ := token.(string)
+		if _, twice := fields[key]; twice || !slices.Contains(keys, key) {
+			return nil, fmt.Errorf("the key %q is unknown or repeated", key)
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		fields[key] = value
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("something follows the object")
+	}
+	if len(fields) != len(keys) {
+		return nil, fmt.Errorf("it must have the keys %v", keys)
+	}
+	return fields, nil
 }
 
 // CheckWriteBody verifies the body of a successful write.
@@ -140,6 +173,26 @@ func CheckWriteBody(body []byte) error {
 		return fmt.Errorf("a successful write carries the error text %q", text)
 	}
 	return nil
+}
+
+// ParseShardCount reads the body of a getShardCount reply.
+//
+// params:
+//   - body: The reply body.
+//
+// return:
+//   - int: The number of shards.
+//   - error: Why the body is not {"shardCount":N}, or nil.
+func ParseShardCount(body []byte) (int, error) {
+	fields, err := parseObject(body, "shardCount")
+	if err != nil {
+		return 0, fmt.Errorf(`%w, want {"shardCount":N}, got %s`, err, Preview(body))
+	}
+	count, err := strconv.Atoi(string(fields["shardCount"]))
+	if err != nil || count < 1 {
+		return 0, fmt.Errorf("the shard count is %s, want a positive whole number", fields["shardCount"])
+	}
+	return count, nil
 }
 
 // Preview shortens a body so that it can be printed in a failure message.

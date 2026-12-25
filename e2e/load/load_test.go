@@ -2,8 +2,11 @@ package load
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
+
+	"nimbusdb-e2e/harness"
 )
 
 // TestPercentiles pins the definition of a percentile, because every threshold depends on it.
@@ -46,5 +49,70 @@ func TestOpenChargesStallsToTheRequestsBehindThem(t *testing.T) {
 	}
 	if fastest := result.Succeeded.Percentile(0); fastest < 20*time.Millisecond {
 		t.Errorf("the fastest request took %v although each one takes 20ms", fastest)
+	}
+}
+
+// TestLedgerJudgesContent goes through every outcome of two or three writes and checks which contents are possible then.
+func TestLedgerJudgesContent(t *testing.T) {
+	const file = "folder/file"
+	const ok, busy, silence = harness.OK, harness.Busy, 0
+	for title, test := range map[string]struct {
+		// replies are the outcomes of the writes, in order.
+		replies []int
+		// timeout is that of the ledger. With 0 a refused write may still arrive.
+		timeout time.Duration
+		// possible lists the writes that the object may hold.
+		possible []int
+		// missing says whether the object may not exist.
+		missing bool
+	}{
+		"both acknowledged":          {[]int{ok, ok}, time.Minute, []int{1}, false},
+		"the last one refused":       {[]int{ok, busy}, time.Minute, []int{0, 1}, false},
+		"the last one unanswered":    {[]int{ok, silence}, time.Minute, []int{0, 1}, false},
+		"the first one refused":      {[]int{busy, ok}, time.Minute, []int{1}, false},
+		"the first one timed out":    {[]int{busy, ok}, 0, []int{0, 1}, false},
+		"the first one unanswered":   {[]int{silence, ok}, time.Minute, []int{0, 1}, false},
+		"refused between two others": {[]int{ok, busy, ok}, time.Minute, []int{2}, false},
+		"none acknowledged":          {[]int{busy, silence}, time.Minute, []int{0, 1}, true},
+	} {
+		ledger := NewLedger("bucket", 200, test.timeout)
+		var bodies [][]byte
+		for _, status := range test.replies {
+			body, answered := ledger.Write(file)
+			bodies = append(bodies, body)
+			if status != silence {
+				answered(status)
+			}
+		}
+		check := ledger.Read(file)
+		for number, body := range bodies {
+			if err := check(ok, body); (err == nil) != slices.Contains(test.possible, number) {
+				t.Errorf("%s: write %d is judged as %v, possible are %v", title, number, err, test.possible)
+			}
+		}
+		if err := check(harness.NotFound, nil); (err == nil) != test.missing {
+			t.Errorf("%s: a missing object is judged as %v, possible %v", title, err, test.missing)
+		}
+	}
+}
+
+// TestLedgerFindsForeignAndDamagedContent feeds contents that no write of the object had.
+func TestLedgerFindsForeignAndDamagedContent(t *testing.T) {
+	ledger := NewLedger("bucket", 200, time.Minute)
+	first, _ := ledger.Write("a")
+	early := ledger.Read("a")
+	second, _ := ledger.Write("a")
+	other, _ := ledger.Write("b")
+	damaged := slices.Clone(first)
+	damaged[100]++
+	for title, content := range map[string][]byte{
+		"empty": nil, "foreign": other, "damaged": damaged, "cut": first[:150], "longer": append(slices.Clone(first), 'x'), "too new": second,
+	} {
+		if err := early(harness.OK, content); err == nil {
+			t.Errorf("%s content is accepted", title)
+		}
+	}
+	if err := early(harness.OK, first); err != nil {
+		t.Errorf("the right content is refused: %v", err)
 	}
 }

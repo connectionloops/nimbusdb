@@ -1,6 +1,7 @@
 package functional
 
 import (
+	"mime"
 	"net/http"
 	"testing"
 
@@ -27,7 +28,22 @@ func TestHTTPEndpoints(t *testing.T) {
 			}
 		}
 	}
-	if status := server.Status("/no-such-page"); status != http.StatusNotFound {
-		t.Errorf("an unknown path answers %d, want 404", status)
+	for _, path := range []string{"/", "/no-such-page", "/health/more"} {
+		if status := server.Status(path); status != http.StatusNotFound {
+			t.Errorf("the unknown path %s answers %d, want 404", path, status)
+		}
+	}
+}
+
+// TestMetricsAreClassicPrometheusText asks like a scraper that would prefer OpenMetrics. Its format differs in details
+// such as the names of counters, so dashboards and alerts would change with it.
+func TestMetricsAreClassicPrometheusText(t *testing.T) {
+	t.Parallel()
+	server := harness.OpenShared(t).HTTP
+	for _, accept := range []string{"*/*", "text/plain;version=0.0.4", "application/openmetrics-text;version=1.0.0,text/plain;version=0.0.4;q=0.5"} {
+		kind := server.ContentType("/metrics", accept)
+		if media, parameters, err := mime.ParseMediaType(kind); err != nil || media != "text/plain" || parameters["version"] != "0.0.4" {
+			t.Errorf("/metrics is served as %q to a client that accepts %s, want text/plain with version=0.0.4", kind, accept)
+		}
 	}
 }

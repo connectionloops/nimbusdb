@@ -1,7 +1,8 @@
 // Package load sends large numbers of requests and accounts for every one of them.
 //
 // Audit is for correctness under load: it finds replies that are lost, duplicated or belong to another request.
-// Run is for measurements: closed-loop and open-loop load with latency percentiles.
+// Ledger finds acknowledged writes that are lost, repeated, reordered or damaged.
+// Closed and Open are for measurements: closed-loop and open-loop load with latency percentiles.
 package load
 
 import (
@@ -50,8 +51,6 @@ type pendingRequest struct {
 	sentAt time.Time
 	// check verifies the content of the reply.
 	check Check
-	// msg is the request itself.
-	msg *nats.Msg
 }
 
 // Result is the account of all requests of an audit.
@@ -123,7 +122,7 @@ func (a *Audit) Submit(msg *nats.Msg, check Check) error {
 	id := a.nextID
 	a.nextID++
 	a.result.Sent++
-	a.pending[id] = pendingRequest{sentAt: time.Now(), check: check, msg: msg}
+	a.pending[id] = pendingRequest{sentAt: time.Now(), check: check}
 	a.mu.Unlock()
 
 	msg.Reply = a.inbox + "." + strconv.Itoa(id)
@@ -133,6 +132,19 @@ func (a *Audit) Submit(msg *nats.Msg, check Check) error {
 		return err
 	}
 	return nil
+}
+
+// MustSubmit is Submit for the goroutine of the test itself, which ends when the request cannot be sent.
+//
+// params:
+//   - t: The running test.
+//   - msg: The request.
+//   - check: Verifies the content of the reply. It may be nil.
+func (a *Audit) MustSubmit(t testing.TB, msg *nats.Msg, check Check) {
+	t.Helper()
+	if err := a.Submit(msg, check); err != nil {
+		t.Fatalf("send request: %v", err)
+	}
 }
 
 // waitForRoom blocks while the allowed number of requests is unanswered.
@@ -171,7 +183,7 @@ func (a *Audit) receive(msg *nats.Msg) {
 		a.book(func(r *Result) { r.NoResponder++; delete(a.pending, id) })
 		return
 	}
-	status, problem := harness.ParseReply(request.msg, msg)
+	status, problem := harness.ParseReply(msg)
 	if problem == nil && request.check != nil {
 		problem = request.check(status, msg.Data)
 	}
@@ -207,7 +219,7 @@ func (a *Audit) book(change func(*Result)) {
 func (a *Audit) Finish(limit time.Duration) Result {
 	deadline := time.Now().Add(limit)
 	_ = a.conn.FlushTimeout(limit)
-	for a.open() > 0 && time.Now().Before(deadline) {
+	for a.Open() > 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	// One more round trip lets a duplicate that is already on its way arrive.
@@ -218,8 +230,35 @@ func (a *Audit) Finish(limit time.Duration) Result {
 	return a.result
 }
 
-// open returns how many requests wait for a reply.
-func (a *Audit) open() int {
+// Answered returns how many replies of the server have arrived so far.
+//
+// return:
+//   - int: The number of replies, without those of NATS that say nobody is there.
+func (a *Audit) Answered() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	total := 0
+	for _, count := range a.result.ByStatus {
+		total += count
+	}
+	return total
+}
+
+// NoResponder returns how many requests have reached nobody so far.
+//
+// return:
+//   - int: The number of requests.
+func (a *Audit) NoResponder() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.result.NoResponder
+}
+
+// Open returns how many requests wait for a reply.
+//
+// return:
+//   - int: The number of requests.
+func (a *Audit) Open() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return len(a.pending)

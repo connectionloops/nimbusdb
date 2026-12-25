@@ -242,20 +242,40 @@ func TestErrorTextsAreFixed(t *testing.T) {
 	}
 }
 
-// TestReplyHeaderBytes reads replies from the connection itself. The largest readable object depends on these 31 bytes.
+// TestReplyHeaderBytes reads a reply with every status code from the connection itself. The largest readable object
+// depends on these 31 bytes, and simple clients may rely on them.
 func TestReplyHeaderBytes(t *testing.T) {
 	t.Parallel()
-	db := harness.CalmLab(t).StartServer(nil).Connect()
+	storage := &scriptedStorage{attempts: map[string]int{}}
+	lab := harness.CalmLab(t)
+	lab.ProxyStorage(storage.intercept)
+	db := lab.StartServer(nil).Connect()
 	bucket := db.NewBucket()
 	db.Write(bucket, "f", []byte("data")).IsAcknowledged()
-	for want, request := range map[string]*nats.Msg{
-		"NATS/1.0\r\nnimbusStatus: 200\r\n\r\ndata": db.ReadRequest(bucket, "f"),
-		"NATS/1.0\r\nnimbusStatus: 404\r\n\r\n":     db.ReadRequest(bucket, "missing"),
-		"NATS/1.0\r\nnimbusStatus: 200\r\n\r\n{":    {Subject: db.SubjectPrefix + ".config.getShardCount"},
+	db.Storage.Put(bucket, "big", make([]byte, db.Conn.MaxPayload()))
+	for title, test := range map[string]struct {
+		// request is what to send.
+		request *nats.Msg
+		// status is the code that must come back, and body the start of what follows the header.
+		status int
+		body   string
+	}{
+		"read":              {db.ReadRequest(bucket, "f"), harness.OK, "data"},
+		"write":             {db.WriteRequest(bucket, "g", []byte("x")), harness.OK, "{"},
+		"shard count":       {&nats.Msg{Subject: db.SubjectPrefix + ".config.getShardCount"}, harness.OK, "{"},
+		"bad request":       {db.ReadRequest(bucket, ".."), harness.BadRequest, "{"},
+		"forbidden":         {db.ReadRequest(bucket, "answer/403/AccessDenied/9/f"), harness.Forbidden, "{"},
+		"not found":         {db.ReadRequest(bucket, "missing"), harness.NotFound, "{"},
+		"conflict":          {db.WriteRequest(bucket, "f", nil, harness.CreateOnly()), harness.Conflict, "{"},
+		"too large":         {db.ReadRequest(bucket, "big"), harness.TooLarge, "{"},
+		"unexpected":        {db.ReadRequest(bucket, "answer/418/E2EStrange/9/f"), harness.InternalError, "{"},
+		"not implemented":   {db.ReadRequest(bucket, "f", harness.With("type", "3")), harness.NotImplemented, "{"},
+		"storage is broken": {db.ReadRequest(bucket, "answer/500/InternalError/9/f"), harness.Busy, "{"},
 	} {
-		headerSize, reply := db.RawRequest(request)
+		headerSize, reply := db.RawRequest(test.request)
+		want := fmt.Sprintf("NATS/1.0\r\nnimbusStatus: %d\r\n\r\n%s", test.status, test.body)
 		if headerSize != 31 || !strings.HasPrefix(reply, want) {
-			t.Errorf("the reply has %d header bytes and is %q, want 31 bytes and a reply that starts with %q", headerSize, reply, want)
+			t.Errorf("%s: the reply has %d header bytes and is %q, want 31 bytes and a reply that starts with %q", title, headerSize, reply, want)
 		}
 	}
 }
@@ -329,8 +349,8 @@ func TestGetShardCountIgnoresTheRequest(t *testing.T) {
 		Subject: db.SubjectPrefix + ".config.getShardCount",
 		Header:  nats.Header{"type": {"9"}}, Data: []byte("not json"),
 	})
-	if want := fmt.Sprintf(`{"shardCount":%d}`, db.Shards); string(reply.Body) != want {
-		t.Errorf("getShardCount with a body and headers answered %s, want %s", harness.Preview(reply.Body), want)
+	if count, err := harness.ParseShardCount(reply.Body); reply.Status != harness.OK || err != nil || count != db.Shards {
+		t.Errorf("getShardCount with a body and headers answered status %d and %s, want %d shards", reply.Status, harness.Preview(reply.Body), db.Shards)
 	}
 }
 

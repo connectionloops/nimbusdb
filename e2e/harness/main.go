@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,54 +28,39 @@ func RunSuite(m *testing.M, needs ...func() error) {
 		}
 	}
 	code := m.Run()
-	suite.finish()
+	finishSuite()
 	os.Exit(code)
 }
 
-// suite owns what lives as long as the test process.
-var suite suiteTB
+// suiteCleanups remove what lives as long as the test process, the last one first. CalmLab fills it under its lock.
+var suiteCleanups []func()
 
-// suiteTB lets helpers that expect a test create things that outlive it.
-type suiteTB struct {
-	// TB is nil. It only provides the private method that every testing.TB needs.
-	testing.TB
-	// cleanups run at the end of the suite, the last one first.
-	cleanups []func()
-}
-
-// Helper does nothing, because there is no test whose line could be reported.
-func (*suiteTB) Helper() {}
-
-// Failed is always false: the suite itself makes no assertions.
-func (*suiteTB) Failed() bool { return false }
-
-// Logf prints a message.
-func (*suiteTB) Logf(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) }
-
-// Fatalf ends the whole suite, because every test that needs the shared thing would fail.
-func (s *suiteTB) Fatalf(format string, args ...any) {
-	s.Logf("cannot continue: "+format, args...)
-	s.finish()
-	os.Exit(1)
-}
-
-// Fatal is Fatalf for a single error.
-func (s *suiteTB) Fatal(args ...any) { s.Fatalf("%s", fmt.Sprint(args...)) }
-
-// Cleanup registers a function for the end of the suite.
-func (s *suiteTB) Cleanup(cleanup func()) { s.cleanups = append(s.cleanups, cleanup) }
-
-// finish runs the cleanups.
-func (s *suiteTB) finish() {
-	for len(s.cleanups) > 0 {
-		last := len(s.cleanups) - 1
-		cleanup := s.cleanups[last]
-		s.cleanups = s.cleanups[:last]
+// finishSuite runs the clean-up of the suite.
+func finishSuite() {
+	for _, cleanup := range slices.Backward(suiteCleanups) {
 		cleanup()
 	}
 }
 
-// SharedStackIsUp checks that NATS, the HTTP endpoints and the storage of the shared stack answer.
+// suiteTB lets helpers that expect a test create things that outlive it. While they are created, a failure ends the test
+// that asked for them, in the usual way, so that all running tests can still clean up. Afterwards only Logf and Failed
+// are used, which do not need the test any more.
+type suiteTB struct {
+	// TB is the test that needs the shared thing first.
+	testing.TB
+}
+
+// Failed is always false: a failed test says nothing about the things that all tests share.
+func (suiteTB) Failed() bool { return false }
+
+// Logf prints a message, because the test may be over.
+func (suiteTB) Logf(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) }
+
+// Cleanup registers a function for the end of the suite.
+func (suiteTB) Cleanup(cleanup func()) { suiteCleanups = append(suiteCleanups, cleanup) }
+
+// SharedStackIsUp checks that NATS, the HTTP endpoints and the storage of the shared stack answer, and that the server in
+// it is the one under test.
 //
 // return:
 //   - error: What does not answer, or nil.
@@ -100,7 +88,50 @@ func SharedStackIsUp() error {
 	if err != nil {
 		return fmt.Errorf("storage (E2E_S3_ENDPOINT) does not answer: %w", err)
 	}
-	return nil
+	return stackRunsServerImage(stack.HTTPURL)
+}
+
+// stackRunsServerImage compares the image of the container behind an address with NIMBUS_IMAGE. Otherwise one half of the
+// tests could judge another server than the other half. Without containers, or for a stack on another machine, there is
+// nothing to compare.
+func stackRunsServerImage(address string) error {
+	server, err := url.Parse(address)
+	if err != nil {
+		return err
+	}
+	if engine() == "none" || !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, server.Hostname()) {
+		return nil
+	}
+	list, err := runEngine("ps", "--format", "{{.ID}} {{.Ports}}")
+	if err != nil {
+		return err
+	}
+	for line := range strings.Lines(list) {
+		id, ports, _ := strings.Cut(line, " ")
+		if !strings.Contains(ports, ":"+server.Port()+"->") {
+			continue
+		}
+		running, err := runEngine("inspect", "--format", "{{.Image}}", id)
+		if err != nil {
+			return err
+		}
+		wanted, err := runEngine("image", "inspect", "--format", "{{.Id}}", ServerImage())
+		if err != nil {
+			return fmt.Errorf("the server image %s (NIMBUS_IMAGE) is not available: %w", ServerImage(), err)
+		}
+		if !sameImage(running, wanted) {
+			return fmt.Errorf("the stack at %s runs the image %s, but NIMBUS_IMAGE is %s with the id %s. "+
+				"Start the stack with that image, for example with make up", address, running, ServerImage(), wanted)
+		}
+		return nil
+	}
+	return fmt.Errorf("no container of %s publishes %s, so nobody knows which server answers there. "+
+		"Set E2E_CONTAINER_CLI to the engine that runs the stack, or to none", engine(), address)
+}
+
+// sameImage compares two image ids. Some versions of the engines print the name of the hash in front, others don't.
+func sameImage(first, second string) bool {
+	return strings.TrimPrefix(first, "sha256:") == strings.TrimPrefix(second, "sha256:")
 }
 
 // ServerImageExists checks that the container engine has the server image that the labs will start.

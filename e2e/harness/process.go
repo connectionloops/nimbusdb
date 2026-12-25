@@ -59,6 +59,20 @@ func (s *Server) process(ctx context.Context, launch Launch) (command *exec.Cmd,
 	return exec.CommandContext(ctx, engine(), args...), env["NATS_SUBJECT_PREFIX"]
 }
 
+// Ended is what is left of a server that has ended.
+type Ended struct {
+	// Code is the exit code.
+	Code int
+	// Stdout and Stderr are what it printed.
+	Stdout, Stderr string
+}
+
+// Output returns everything that the server printed.
+//
+// return:
+//   - string: Standard output followed by standard error.
+func (e Ended) Output() string { return e.Stdout + e.Stderr }
+
 // RunToEnd runs the server a second time and waits until it ends by itself.
 //
 // params:
@@ -66,25 +80,27 @@ func (s *Server) process(ctx context.Context, launch Launch) (command *exec.Cmd,
 //   - launch: Its settings. Files and HTTPPort have no effect; HEALTH_PORT must be free if it is set.
 //
 // return:
-//   - code: The exit code.
-//   - output: What it printed.
-func (s *Server) RunToEnd(t testing.TB, launch Launch) (code int, output string) {
+//   - Ended: The exit code and the output.
+func (s *Server) RunToEnd(t testing.TB, launch Launch) Ended {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), startLimit)
 	defer cancel()
 	command, _ := s.process(ctx, launch)
-	content, err := command.CombinedOutput()
-	output = string(content)
-	var ended *exec.ExitError
+	var stdout, stderr strings.Builder
+	command.Stdout, command.Stderr = &stdout, &stderr
+	err := command.Run()
+	ended := Ended{Stdout: stdout.String(), Stderr: stderr.String()}
+	var exited *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
 		t.Fatalf("the server is still running after %v", startLimit)
-	case strings.Contains(output, "Error response from daemon"), strings.Contains(output, "OCI runtime"):
-		t.Fatalf("the container engine could not run the server: %s", output)
-	case err != nil && !errors.As(err, &ended):
+	case strings.Contains(ended.Stderr, "Error response from daemon"), strings.Contains(ended.Stderr, "OCI runtime"):
+		t.Fatalf("the container engine could not run the server: %s", ended.Stderr)
+	case err != nil && !errors.As(err, &exited):
 		t.Fatalf("run the server: %v", err)
 	}
-	return command.ProcessState.ExitCode(), output
+	ended.Code = command.ProcessState.ExitCode()
+	return ended
 }
 
 // Refuses asserts that the server does not start with the given settings and ends with exit code 1.
@@ -94,8 +110,8 @@ func (s *Server) RunToEnd(t testing.TB, launch Launch) (code int, output string)
 //   - launch: The settings, as for RunToEnd.
 func (s *Server) Refuses(t testing.TB, launch Launch) {
 	t.Helper()
-	if code, _ := s.RunToEnd(t, launch); code != 1 {
-		t.Errorf("the server ended with exit code %d, want 1", code)
+	if ended := s.RunToEnd(t, launch); ended.Code != 1 {
+		t.Errorf("the server ended with exit code %d, want 1", ended.Code)
 	}
 }
 

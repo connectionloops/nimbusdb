@@ -72,8 +72,9 @@ type overhead struct {
 	// AddedP50 and AddedP99 are the extra latency in milliseconds.
 	AddedP50 float64 `json:"addedP50Ms"`
 	AddedP99 float64 `json:"addedP99Ms"`
-	// ThroughputRatio is the throughput of NimbusDb divided by that of the storage.
-	ThroughputRatio float64 `json:"throughputRatio"`
+	// ThroughputRatio is the throughput of NimbusDb divided by that of the storage. It is missing for the open loop, where
+	// both get the same number of requests.
+	ThroughputRatio float64 `json:"throughputRatio,omitempty"`
 }
 
 // newResult turns a measurement into a line of the report.
@@ -101,7 +102,11 @@ func compare(results []result) []overhead {
 		if r.Target == "storage" || !known || storage.Throughput == 0 {
 			continue
 		}
-		all = append(all, overhead{r.Scenario, r.P50 - storage.P50, r.P99 - storage.P99, r.Throughput / storage.Throughput})
+		added := overhead{Scenario: r.Scenario, AddedP50: r.P50 - storage.P50, AddedP99: r.P99 - storage.P99}
+		if r.Scenario != openLoop {
+			added.ThroughputRatio = r.Throughput / storage.Throughput
+		}
+		all = append(all, added)
 	}
 	return all
 }
@@ -133,7 +138,11 @@ func publish(t *testing.T, started time.Time, s settings, results []result) {
 		line("%s\t%s\t%.0f\t%.2f\t%.2f\t%.2f\t%d\t%.2f", r.Scenario, r.Target, r.Throughput, r.P50, r.P95, r.P99, r.Failed, r.Max)
 	}
 	for _, o := range full.Overhead {
-		line("%s\toverhead\t×%.2f\t%+.2f\t\t%+.2f\t\t", o.Scenario, o.ThroughputRatio, o.AddedP50, o.AddedP99)
+		ratio := ""
+		if o.ThroughputRatio > 0 {
+			ratio = fmt.Sprintf("×%.2f", o.ThroughputRatio)
+		}
+		line("%s\toverhead\t%s\t%+.2f\t\t%+.2f\t\t", o.Scenario, ratio, o.AddedP50, o.AddedP99)
 	}
 	_ = writer.Flush()
 	absolute, _ := filepath.Abs(path)

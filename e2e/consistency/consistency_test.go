@@ -4,6 +4,7 @@ package consistency
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"strings"
@@ -76,20 +77,20 @@ func TestOrderedRequestsForOneObject(t *testing.T) {
 		for object := range objects {
 			file, shard := fmt.Sprintf("object-%d", object), harness.OnShard(object%db.Shards)
 			want := content(object, round)
-			mustSubmit(t, audit.Submit(db.WriteRequest(bucket, file, want, shard), acknowledged))
-			mustSubmit(t, audit.Submit(db.ReadRequest(bucket, file, shard), func(status int, body []byte) error {
+			audit.MustSubmit(t, db.WriteRequest(bucket, file, want, shard), acknowledged)
+			audit.MustSubmit(t, db.ReadRequest(bucket, file, shard), func(status int, body []byte) error {
 				if status != harness.OK || !bytes.Equal(body, want) {
 					return fmt.Errorf("the read after write %q returned status %d, %s", want, status, harness.Preview(body))
 				}
 				return nil
-			}))
+			})
 		}
 	}
 	result := audit.Finish(60 * time.Second)
 	t.Log(result)
 	result.EveryRequestAnsweredOnce(t)
 	for object := range objects {
-		db.Read(bucket, fmt.Sprintf("object-%d", object)).Returns(content(object, rounds-1))
+		db.Storage.Holds(bucket, fmt.Sprintf("object-%d", object), content(object, rounds-1))
 	}
 }
 
@@ -111,11 +112,11 @@ func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 			db.WriteRequest(bucket, "one", []byte("x"), harness.OnShard(shard)),
 			db.WriteRequest(bucket, "/one", []byte("x"), harness.OnShard(shard), harness.CreateOnly()),
 		}[shard%4]
-		mustSubmit(t, audit.Submit(request, nil))
+		audit.MustSubmit(t, request, nil)
 	}
 	// Waiting for the sum first means that no request is still on its way when the split is judged.
 	split := func(metrics harness.Metrics) (running, waiting float64) {
-		return metrics.Value("nimbusdb_in_flight_requests", nil), metrics.Value("nimbusdb_queued_requests", nil)
+		return metrics.Value(harness.InFlightRequests, nil), metrics.Value(harness.QueuedRequests, nil)
 	}
 	metrics := db.HTTP.WaitForMetrics("the server has all requests", func(metrics harness.Metrics) error {
 		if running, waiting := split(metrics); running+waiting != float64(db.Shards) || running == 0 {
@@ -129,7 +130,7 @@ func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 	}
 	// Another object proves that a worker was free all the time. One of these certainly has a worker of its own.
 	for i := range db.Shards {
-		mustSubmit(t, audit.Submit(db.ReadRequest(bucket, fmt.Sprintf("other-%d", i)), nil))
+		audit.MustSubmit(t, db.ReadRequest(bucket, fmt.Sprintf("other-%d", i)), nil)
 	}
 	db.HTTP.WaitForMetrics("other objects are processed meanwhile", func(metrics harness.Metrics) error {
 		if running, _ := split(metrics); running < 2 {
@@ -139,6 +140,39 @@ func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 	})
 	gate.Open()
 	audit.Finish(20 * time.Second).EveryRequestAnsweredOnce(t)
+}
+
+// TestNoWriteIsAcknowledgedBeforeItIsStored holds writes back on their way to the storage. Meanwhile nobody may hear that
+// they succeeded.
+func TestNoWriteIsAcknowledgedBeforeItIsStored(t *testing.T) {
+	t.Parallel()
+	lab := harness.CalmLab(t)
+	gate := lab.GateStorage()
+	db := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "1m"}).Connect()
+	bucket := db.NewBucket()
+	db.Write(bucket, "exists", []byte("old")).IsAcknowledged()
+
+	for file, options := range map[string][]harness.Option{
+		"new": nil, "exists": nil, "created": {harness.CreateOnly()},
+	} {
+		gate.Close()
+		audit := load.NewAudit(t, db.Conn, 1)
+		audit.MustSubmit(t, db.WriteRequest(bucket, file, []byte("x"), options...), acknowledged)
+		harness.Eventually(t, 10*time.Second, "the write is on its way to the storage", func() error {
+			if gate.Waiting() == 0 {
+				return errors.New("nothing arrived")
+			}
+			return nil
+		})
+		// This reply takes the same way back, so an earlier one would be here by now.
+		db.ShardCount()
+		if audit.Open() == 0 {
+			t.Errorf("the write of %q was answered before the storage had it", file)
+		}
+		gate.Open()
+		audit.Finish(10 * time.Second).EveryRequestAnsweredOnce(t)
+		db.Storage.Holds(bucket, file, []byte("x"))
+	}
 }
 
 // TestLastWriteWinsAcrossInstances writes one object again and again, each time after the previous reply, through two
@@ -154,6 +188,7 @@ func TestLastWriteWinsAcrossInstances(t *testing.T) {
 			writer, reader = second, first
 		}
 		writer.Write(bucket, "object", body).IsAcknowledged()
+		first.Storage.Holds(bucket, "object", body)
 		reader.Read(bucket, "object").Returns(body)
 	}
 }
@@ -253,12 +288,17 @@ func TestNothingIsProcessedTwice(t *testing.T) {
 	bucket := db.Storage.NewVersionedBucket()
 
 	audit := load.NewAudit(t, db.Conn, 500)
+	ledger := load.NewLedger(bucket, 200, time.Minute)
 	for i := range writes {
-		mustSubmit(t, audit.Submit(db.WriteRequest(bucket, fmt.Sprintf("f-%d", i), []byte("x")), acknowledged))
+		if err := ledger.SubmitWrite(audit, db, fmt.Sprintf("f-%d", i)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	result := audit.Finish(60 * time.Second)
 	t.Log(result)
 	result.EveryRequestAnsweredOnce(t)
+	result.OnlyStatuses(t, harness.OK)
+	ledger.Verify(t, db.Storage)
 
 	written := harness.Labels{"operation": "write"}
 	servers[0].HTTP.WaitForMetrics("both instances have counted their share", func(metrics harness.Metrics) error {
@@ -266,7 +306,7 @@ func TestNothingIsProcessedTwice(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		first, second := metrics.Value("nimbusdb_requests_total", written), others.Value("nimbusdb_requests_total", written)
+		first, second := metrics.Value(harness.RequestsTotal, written), others.Value(harness.RequestsTotal, written)
 		if first+second != writes || first == 0 || second == 0 {
 			return fmt.Errorf("they counted %v and %v, want a sum of %d with both taking part", first, second, writes)
 		}
@@ -299,12 +339,12 @@ func TestRepliesNeverGetMixedUp(t *testing.T) {
 	}
 	for range 5000 {
 		i := rand.IntN(objects)
-		mustSubmit(t, audit.Submit(db.ReadRequest(bucket, fmt.Sprint(i)), func(status int, body []byte) error {
+		audit.MustSubmit(t, db.ReadRequest(bucket, fmt.Sprint(i)), func(status int, body []byte) error {
 			if status == harness.OK && !bytes.Equal(body, bodies[i]) {
 				return fmt.Errorf("asked for object %d, got %s", i, harness.Preview(body))
 			}
 			return nil
-		}))
+		})
 	}
 	result := audit.Finish(60 * time.Second)
 	t.Log(result)
@@ -325,12 +365,4 @@ func acknowledged(status int, body []byte) error {
 		return fmt.Errorf("a write failed with status %d, body %s", status, harness.Preview(body))
 	}
 	return harness.CheckWriteBody(body)
-}
-
-// mustSubmit ends the test when a request could not be sent.
-func mustSubmit(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatalf("send request: %v", err)
-	}
 }

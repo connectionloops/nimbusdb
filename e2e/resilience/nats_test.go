@@ -33,7 +33,7 @@ func surviveNATSOutage(t *testing.T, length time.Duration) {
 	lab.NATS.Stop()
 	server.WaitUntilNotReady(5 * time.Second)
 	db.HTTP.WaitForMetrics("nimbusdb_nats_connected is 0", func(metrics harness.Metrics) error {
-		if connected := metrics.Value("nimbusdb_nats_connected", nil); connected != 0 {
+		if connected := metrics.Value(harness.NATSConnected, nil); connected != 0 {
 			return fmt.Errorf("it is %v while NATS is down", connected)
 		}
 		return nil
@@ -51,7 +51,7 @@ func surviveNATSOutage(t *testing.T, length time.Duration) {
 	}
 	worksOnEveryShard(t, db, bucket)
 	db.HTTP.WaitForMetrics("the reconnect is counted", func(metrics harness.Metrics) error {
-		connected, reconnects := metrics.Value("nimbusdb_nats_connected", nil), metrics.Value("nimbusdb_nats_reconnects_total", nil)
+		connected, reconnects := metrics.Value(harness.NATSConnected, nil), metrics.Value(harness.NATSReconnects, nil)
 		if connected != 1 || reconnects != 1 {
 			return fmt.Errorf("connected is %v and reconnects is %v, want 1 and 1", connected, reconnects)
 		}
@@ -91,13 +91,13 @@ func TestNATSRestartUnderLoad(t *testing.T) {
 	lab := harness.NewLab(t)
 	server := lab.StartServer(nil)
 	db := server.Connect()
-	load := startTraffic(db, db.NewBucket())
-	load.waitForProgress(t, 200)
+	clients := startTraffic(db, db.NewBucket())
+	clients.waitForProgress(t, 200)
 	lab.NATS.Stop()
 	lab.NATS.Start()
 	server.WaitUntilReady()
-	load.waitForProgress(t, 200)
-	load.finish(t)
+	clients.waitForProgress(t, 200)
+	clients.finish(t)
 }
 
 // TestShutdownDuringNATSOutage covers an orchestrator that stops the server while NATS is away. The drain cannot

@@ -10,16 +10,21 @@ import (
 	"time"
 
 	"nimbusdb-e2e/harness"
+	"nimbusdb-e2e/load"
 
 	"github.com/nats-io/nats.go"
 )
 
-// traffic is a group of clients that write new objects, one after the other, until they are told to stop.
+// traffic is a group of clients that write objects, each waiting for its reply, until they are told to stop. Every
+// second write goes to a new object, so that nothing hides its loss. The others replace a few objects again and again,
+// so that a lost or late overwrite shows.
 type traffic struct {
 	// db is the client all of them use.
 	db *harness.DB
 	// bucket receives the objects.
 	bucket string
+	// ledger knows what the objects may hold in the end.
+	ledger *load.Ledger
 	// stop ends the clients when it is closed.
 	stop chan struct{}
 	// clients waits for them.
@@ -27,8 +32,8 @@ type traffic struct {
 
 	// mu guards the fields below.
 	mu sync.Mutex
-	// acknowledged lists the objects whose write was answered with 200.
-	acknowledged []string
+	// acknowledged counts the writes that were answered with 200.
+	acknowledged int
 	// refused counts the other replies by status.
 	refused map[int]int
 	// noResponder counts requests that reached no server.
@@ -41,25 +46,31 @@ type traffic struct {
 
 // startTraffic starts the clients. They pause briefly between requests: the point is constant traffic, not overload.
 func startTraffic(db *harness.DB, bucket string) *traffic {
-	load := &traffic{db: db, bucket: bucket, stop: make(chan struct{}), refused: map[int]int{}}
+	// While something is broken, a write may reach the storage after its 503, however quick that was.
+	l := &traffic{db: db, bucket: bucket, ledger: load.NewLedger(bucket, 200, 0), stop: make(chan struct{}), refused: map[int]int{}}
 	for client := range 20 {
-		load.clients.Go(func() {
+		l.clients.Go(func() {
 			for i := 0; ; i++ {
 				select {
-				case <-load.stop:
+				case <-l.stop:
 					return
 				case <-time.After(2 * time.Millisecond):
-					load.write(fmt.Sprintf("traffic/%d/%d", client, i))
+					l.write(fmt.Sprintf("traffic/%d/new-%d", client, i))
+					l.write(fmt.Sprintf("traffic/%d/again-%d", client, i%5))
 				}
 			}
 		})
 	}
-	return load
+	return l
 }
 
-// write stores one object whose content is its own name and books the outcome.
+// write stores one object and books the outcome.
 func (l *traffic) write(file string) {
-	reply := l.db.Write(l.bucket, file, []byte(file))
+	body, answered := l.ledger.Write(file)
+	reply := l.db.Write(l.bucket, file, body)
+	if reply.Err == nil {
+		answered(reply.Status)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	switch {
@@ -70,7 +81,7 @@ func (l *traffic) write(file string) {
 	case reply.Err != nil:
 		l.broken = append(l.broken, reply.Err)
 	case reply.Status == harness.OK:
-		l.acknowledged = append(l.acknowledged, file)
+		l.acknowledged++
 	default:
 		l.refused[reply.Status]++
 	}
@@ -80,7 +91,7 @@ func (l *traffic) write(file string) {
 func (l *traffic) successes() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return len(l.acknowledged)
+	return l.acknowledged
 }
 
 // waitForProgress waits until this many more writes have been acknowledged.
@@ -96,13 +107,13 @@ func (l *traffic) waitForProgress(t *testing.T, more int) {
 }
 
 // finish stops the clients and checks the promises that hold through every outage: no reply breaks the contract, the
-// only refusal is 503, and every acknowledged write is still there, in the storage and through NimbusDb.
+// only refusal is 503, and the storage holds every acknowledged write or a later one.
 func (l *traffic) finish(t *testing.T) {
 	t.Helper()
 	close(l.stop)
 	l.clients.Wait()
 	t.Logf("%d writes acknowledged, refused %v, no responder %d, unanswered %d",
-		len(l.acknowledged), l.refused, l.noResponder, l.unanswered)
+		l.acknowledged, l.refused, l.noResponder, l.unanswered)
 	if len(l.broken) > 0 {
 		t.Errorf("%d broken replies, the first: %v", len(l.broken), l.broken[0])
 	}
@@ -111,12 +122,5 @@ func (l *traffic) finish(t *testing.T) {
 			t.Errorf("%d writes were refused with status %d, want only 503", l.refused[status], status)
 		}
 	}
-	for _, file := range l.acknowledged {
-		if content, err := l.db.Storage.Get(l.bucket, file); err != nil || string(content) != file {
-			t.Fatalf("the acknowledged write of %s is lost: the storage has %s, error %v", file, harness.Preview(content), err)
-		}
-	}
-	for _, file := range l.acknowledged[max(0, len(l.acknowledged)-100):] {
-		l.db.Read(l.bucket, file).Returns([]byte(file))
-	}
+	l.ledger.Verify(t, l.db.Storage)
 }

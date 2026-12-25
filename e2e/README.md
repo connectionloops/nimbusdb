@@ -1,14 +1,18 @@
 # End-to-end tests
 
 These suites check NimbusDb from the outside. They talk NATS, HTTP and S3 to a running server and import nothing from the
-main module, so they can judge any implementation of the contract, for example a rewrite in another language. They read
-no server logs for assertions and use no language-specific metrics.
+main module, so they can judge any implementation of the contract, for example a rewrite in another language. They use
+no language-specific metrics and no wording of the server's log. They look at the log only for what is documented: its
+format, the configuration in it, and that no secret is.
+
+[RULES.md](RULES.md) lists every documented rule with the test that proves it, and the rules that no test can prove from
+outside. It is also the checklist for another implementation.
 
 | Suite | What it proves | Needs | Takes about |
 |---|---|---|---|
-| `functional` | Every operation, status code, header and name rule, HTTP endpoint, metric, setting and permission works as documented; shutdown answers everything | stack, image | 1.5 min |
+| `functional` | Every operation, status code, header and name rule, HTTP endpoint, metric, setting and permission works as documented; shutdown answers everything | stack, image | 2 min |
 | `consistency` | Reads see earlier writes, ordered requests stay ordered, create-only writes have one winner even across instances, nothing is processed twice | stack, image | 30 s |
-| `resilience` | Outages of NATS, storage or a server give honest answers and heal without a manual step; no acknowledged write is lost | image | 3 min |
+| `resilience` | Outages of NATS, storage or a server give honest answers and heal without a manual step; no acknowledged write is lost | image | 4 min |
 | `stress` | Overload gives quick 503s; no reply is lost, doubled or mixed up; memory stays bounded; service is normal again right after | stack, image | 1.5 min |
 | `performance` | Nothing by itself: it measures throughput and latency, with the storage alone as a baseline | stack | 1.5 min |
 
@@ -44,6 +48,10 @@ go test -count=1 -p 1 -timeout 30m ./...        # everything, one suite after th
 
 `-count=1` stops Go from showing an old result. `-v` shows the measurements. `-p 1` matters for everything at once:
 suites that run side by side disturb each other's numbers.
+
+Before the first test, a suite checks that the shared stack runs the image in `NIMBUS_IMAGE`, so that you never test an
+old server by mistake. It asks the container command for this. The check is left out with `E2E_CONTAINER_CLI=none` and
+for a server on another machine.
 
 When a test fails, the last log lines of its private containers are printed to help you. A run that is killed can leave
 containers behind. This removes them, and nothing else (with `docker` or `podman`):
@@ -83,7 +91,7 @@ Labs:
 |---|---|---|
 | `NIMBUS_IMAGE` | `localhost/nimbusdb:dev` | server under test |
 | `E2E_NATS_IMAGE`, `E2E_STORAGE_IMAGE` | as in `compose.yaml` | surroundings; the storage must be a MinIO, because one test creates a restricted key through its admin API |
-| `E2E_CONTAINER_CLI` | docker, else podman (like the `Makefile`) | container command, or `none` |
+| `E2E_CONTAINER_CLI` | docker, else podman (like the `Makefile`) | container command, or `none`. It must be the one that runs the shared stack |
 | `E2E_SERVER_MEMORY` | `1g` | memory limit of each server |
 | `E2E_LONG_OUTAGE` | `150s` | length of the long NATS outage |
 
@@ -102,7 +110,7 @@ Performance:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `E2E_PERF_DURATION` | `10s` | length of each of the nine runs |
+| `E2E_PERF_DURATION` | `10s` | length of each of the nine runs; a short warm-up comes before them |
 | `E2E_PERF_CLIENTS` | `32` | concurrent clients in closed-loop runs |
 | `E2E_PERF_CONNECTIONS` | `4` | NATS connections they share |
 | `E2E_PERF_RATE` | `500` | requests per second in open-loop runs |
@@ -113,6 +121,8 @@ Performance:
 | `E2E_PERF_MAX_ERROR_PERCENT` | `1` | failed requests, of NimbusDb and of the storage baseline |
 | `E2E_PERF_MIN_THROUGHPUT` | off | requests per second in every closed-loop run |
 | `E2E_PERF_MAX_P99` | off | for example `50ms` |
+
+Baseline and server take turns in going first, so that neither profits from what the machine did before.
 
 Closed loop: each client waits for its reply before it sends again, which shows the throughput at that concurrency.
 Open loop: requests start at a fixed rate whatever happens, and latency counts from the moment a request was due, so
@@ -132,7 +142,8 @@ podman run --rm --network nimbusdb_default -v /tmp/e2e:/e2e -w /e2e \
 ## How it is built
 
 - `harness`: clients for NimbusDb, S3 and HTTP; labs and containers. Every reply passes `ParseReply`, so the general
-  rules (exactly one header, known code, well-formed error body, no leaked internals) are checked thousands of times.
+  rules (exactly one header, known code, well-formed error body, no leaked internals) are checked thousands of times. The
+  parser is strict on purpose: keys, types and digits must be exactly the documented ones.
 - Starting containers is what takes time. Tests that only need a server with settings of its own share one lab
   (`CalmLab`), and each server there has its own subject prefix. Whoever stops or freezes NATS or the storage takes a
   private lab (`NewLab`). To make the storage hang for one server only, use `GateStorage`. To try a setting that only has
@@ -140,97 +151,9 @@ podman run --rm --network nimbusdb_default -v /tmp/e2e:/e2e -w /e2e \
   container.
 - Labs wait for NATS and storage from outside, over their own protocols. The storage image has no shell or tools, so
   nothing may be run inside it.
-- `load`: `Audit` accounts for every request of a flood; `Closed` and `Open` measure.
+- On a busy machine, mostly on macOS, a container cannot always reach a proxy in the test process for some seconds. The
+  server then gives up at startup, as documented, and the harness starts it again and says so in the log of the test.
+- `load`: `Audit` accounts for every request of a flood; `Closed` and `Open` measure. `Ledger` numbers every write, and
+  compares the storage with them afterwards: it finds a write that was acknowledged and then lost, or replaced by an
+  older one. It demands exactly the order that the documentation promises, and no more.
 - Tests share no buckets, so they run in parallel wherever the machine is not the thing being tested.
-
-## Contract coverage
-
-Tests without a prefix are in `functional`. C = `consistency`, R = `resilience`, S = `stress`.
-
-| Rule | Test |
-|---|---|
-| **Subjects and headers** | |
-| `{prefix}.config.getShardCount` and its body | `TestGetShardCountIgnoresTheRequest`, every `Connect` |
-| `{prefix}.shards.{id}.op` for every id, and no other | `TestShards`, `TestShardCountSetting` |
-| Queue groups `common_config_qg` and `shard-owners` | `TestLeastNATSPermissions` (NATS allows no other), C `TestNothingIsProcessedTwice` |
-| Header names are case-sensitive | `TestRequiredHeaders` |
-| The first value of a repeated header counts | `TestFirstOfRepeatedHeadersCounts` |
-| An empty header counts as missing | `TestRequiredHeaders`, `TestOverwrite` |
-| Unknown headers and the body of a read are ignored | `TestUnneededPartsAreIgnored` |
-| `type` exactly 0 to 3, any other spelling is 400 | `TestWriteThenRead`, `TestCollectionOperationsAreNotImplemented`, `TestRequiredHeaders`. Spaces around a value are not tested: NATS clients and servers trim them differently |
-| `overwrite` missing, exactly true or false, any other spelling; only for writes | `TestOverwrite` |
-| Write body is raw bytes, empty is valid | `TestBinaryFidelity`, `TestDataIsNeverMistakenForAnError` |
-| Messages without a reply subject | `TestRequestsWithoutReplySubject` |
-| **Replies** | |
-| `nimbusStatus` as the only header of every reply, error body, no internals in the text | `harness.ParseReply` on every reply of every suite |
-| The header block is exactly 31 bytes | `TestReplyHeaderBytes` |
-| Error texts are fixed and never repeat header values | `TestErrorTextsAreFixed` |
-| A read returns exactly the stored bytes | `TestBinaryFidelity`, C `TestRepliesNeverGetMixedUp`, S all |
-| Body of a successful write | `Reply.IsAcknowledged` on every write |
-| Errors and data cannot be confused | `TestDataIsNeverMistakenForAnError` |
-| 400 for names that only the storage rejects, result `invalid_name` | `TestNamesTheStorageRejects`, `TestEveryRequestIsCounted` |
-| 403, result `access_denied` | `TestLeastStoragePermissions` |
-| 400 | `TestRequiredHeaders`, `TestInvalidFileNames`, `TestInvalidBucketNames`, `TestOverwrite` |
-| 404 for objects and buckets | `TestMissingThings` |
-| 409 | `TestOverwrite`, C `TestCreateOnlyRace…` |
-| 413 above exactly `max_payload` minus 31 bytes | `TestSizesAroundTheReplyLimit`, `TestObjectsTooLargeForOneReply` |
-| 500 | `TestUnexpectedStorageAnswer`. A recovered panic cannot be caused from outside |
-| 501 whatever the other headers are | `TestCollectionOperationsAreNotImplemented` |
-| 503: queue full, deadline passed | `TestBusyServerAnswersAtOnce`, S `TestOverload` |
-| 503: storage unreachable, storage timeout | R `TestStorageDown`, R `TestStorageHangs` |
-| **Names** | |
-| Strict bucket names | `TestInvalidBucketNames`, `TestValidBucketNames` |
-| One leading slash is stripped, everywhere | `TestOneLeadingSlashIsIgnored` |
-| UTF-8, white space only, control characters, backslash, segments | `TestInvalidFileNames`, `TestValidFileNames`, `TestUnicodeFormsStayDistinct` |
-| The limit of 1024 counts bytes, not characters | `TestEveryRequestIsCounted`: NimbusDb refuses such a name itself, without asking the storage |
-| **Request path** | |
-| A full queue is refused at once, other requests are not held up | `TestBusyServerAnswersAtOnce`, S `TestHotKey` |
-| Deadline counts from receipt; expired requests do not touch the storage | `TestBusyServerAnswersAtOnce` |
-| At most `workerCount` storage operations at a time | `TestDefaults`, `TestBusyServerAnswersAtOnce` |
-| One object is never processed twice at once, also across shard subjects | C `TestOneObjectIsNeverProcessedTwiceAtOnce` |
-| Requests for one object stay in order | C `TestOrderedRequestsForOneObject` |
-| Reads see acknowledged writes, whole and in order, also across instances | C `TestReadYourWrite`, C `TestReadYourWriteAcrossInstances`, C `TestLastWriteWinsAcrossInstances`, C `TestReadsNeverSeeHalfAWrite` |
-| Acknowledged writes survive every outage | R `TestStorageRestartUnderLoad`, R `TestNATSRestartUnderLoad`, R `TestServerCrash` |
-| Memory is bounded by the queues | S `TestOverload`, S `TestLargeObjects`, S `TestMemoryIsBoundedWhenStorageHangs` |
-| Up to 256 shards under load | S `TestManyShards` |
-| Create-only writes are not retried inside the server; a lost answer is 503 | R `TestLostAnswerToCreateIsNotAConflict` |
-| Create-only is atomic everywhere | C `TestCreateOnlyRaceInOneInstance`, C `TestCreateOnlyRaceAcrossInstances` |
-| Shutdown answers what was accepted, exit code 0 | `TestIdleServerStopsCleanly`, `TestShutdownUnderLoadAnswersEverything`, R `TestServerRestartUnderLoad`, R `TestRollingRestartIsInvisible` |
-| Shutdown order: not ready first, HTTP last | `TestDrainingServerIsNotReadyButAlive` |
-| Shutdown limit, exit code 1 when requests are abandoned | `TestShutdownHasATimeLimit`, `TestDefaultShutdownTimeout`, R `TestShutdownDuringNATSOutage` |
-| **NATS connection** | |
-| Reconnects without limit | R `TestNATSOutageLongerThanTwoMinutes`, R `TestNATSRestart` |
-| Reconnects after repeated login errors | R `TestNATSRejectsTheLoginForAWhile` |
-| Credentials only when set, as content | `TestNATSCredentials`; all other labs run without |
-| A denied subscription fails startup | `TestLeastNATSPermissions` |
-| Unexpected close ends the process | not testable from outside: with unlimited reconnects nothing closes the connection |
-| Passwords stay out of the log | not here: the suite does not read logs |
-| **Storage** | |
-| Objects are plain S3 objects, both ways | `TestWriteThenRead`, `TestObjectsWrittenDirectlyAreReadable` |
-| Anything written can be read | `TestBinaryFidelity` up to the largest message |
-| A key that may only read (and write) objects is enough | `TestLeastStoragePermissions` |
-| Startup fails on a wrong secret or unreachable storage | `TestInvalidSettingsFailStartup` |
-| `CreateBucket` and its lifecycle values | not reachable through the API |
-| **Metrics** | |
-| Series exist at zero on a fresh server; build info; process metrics | `TestMetricsBeforeTheFirstRequest` |
-| Requests, durations, storage results, payload sizes of successful requests only | `TestEveryRequestIsCounted`, `TestDurationsAreSeconds` |
-| The request duration includes the wait in the queue | `TestRequestDurationIncludesTheQueue` |
-| Storage results `unavailable` and `error` | R `TestStorageDown`, `TestUnexpectedStorageAnswer` |
-| Queued and in-flight gauges | `TestBusyServerAnswersAtOnce` |
-| `nats_connected`, `nats_reconnects_total` | R `TestNATSRestart` |
-| `dropped_messages_total` stays zero | S all. Making it grow needs a server that is broken |
-| Metric types, label names, label values, buckets; help texts are free | `TestEveryRequestIsCounted`, `TestHostileHeadersStayOutOfMetrics` |
-| **Configuration** | |
-| The rules of the table; exit code exactly 1 | `TestInvalidSettingsFailStartup`, `TestValidSettingsAreAccepted`, `TestShardCountSetting`, `TestHealthPortSetting`, `TestSubjectPrefixSeparatesServers` |
-| Defaults: shards, workers, queue, request and shutdown timeout, HTTP port, prefix | `TestShardCountSetting`, `TestDefaults`, `TestDefaultShutdownTimeout`, `TestLeastNATSPermissions` |
-| Default `nats.url` | not testable in a lab, where nothing listens on the local host of the container |
-| Variables of other tools are ignored | `TestValidSettingsAreAccepted` |
-| An empty variable counts as unset | the shared stack: `compose.yaml` passes several empty ones |
-| YAML file: every key, unknown keys, durations, decimals, second document, missing file, default path, variables win | `TestConfigurationFile`, `TestEverySettingInTheFileHasAnEffect` |
-| What a log level shows, log format, the logged configuration | not tested: no logs are read. Only which levels are accepted is |
-| `useSSL` | only that `true` fails against a storage without TLS. The stack has no TLS, so a working connection is not tested |
-| The two cleanup delays | only their ranges: they have no effect yet |
-| **HTTP and program** | |
-| GET and HEAD on `/health`, `/ready`, `/metrics`; no body after HEAD on the connection itself | `TestHTTPEndpoints` |
-| `/ready` answers 503 and follows NATS and shutdown, not the storage | R `TestNATSRestart`, R `TestStorageDown`, `TestDrainingServerIsNotReadyButAlive` |
-| All arguments, long and short, and wrong ones | `TestCommandLine`, `TestConfigurationFile` |

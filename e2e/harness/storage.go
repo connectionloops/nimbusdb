@@ -124,6 +124,36 @@ func (s *Storage) Get(bucket, key string) ([]byte, error) {
 	return io.ReadAll(object)
 }
 
+// Find fetches an object directly and tells a missing object from a failure.
+//
+// params:
+//   - bucket: The bucket name.
+//   - key: The object key.
+//
+// return:
+//   - content: The stored bytes.
+//   - exists: False when there is no such object.
+//   - err: Why nobody knows, for example because the storage does not answer.
+func (s *Storage) Find(bucket, key string) (content []byte, exists bool, err error) {
+	content, err = s.Get(bucket, key)
+	if minio.ToErrorResponse(err).Code == minio.NoSuchKey {
+		return nil, false, nil
+	}
+	return content, err == nil, err
+}
+
+// IsMissing asserts that the storage has no such object.
+//
+// params:
+//   - bucket: The bucket name.
+//   - key: The object key.
+func (s *Storage) IsMissing(bucket, key string) {
+	s.t.Helper()
+	if content, exists, err := s.Find(bucket, key); exists || err != nil {
+		s.t.Errorf("%s/%q must not exist in the storage, but it holds %s, error %v", bucket, key, Preview(content), err)
+	}
+}
+
 // Holds asserts that the storage has exactly these bytes under this key.
 //
 // params:

@@ -3,6 +3,7 @@ package functional
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"nimbusdb-e2e/harness"
 )
@@ -66,4 +67,40 @@ func TestSizesAroundTheReplyLimit(t *testing.T) {
 			reply.FailsWith(harness.TooLarge)
 		}
 	}
+}
+
+// TestTheReplyLimitFollowsNATS repeats the walk at another max_payload, and once more after NATS came back with a lower
+// one. Objects that could be read before are too large then.
+func TestTheReplyLimitFollowsNATS(t *testing.T) {
+	t.Parallel()
+	const before, after = 100_000, 50_000
+	config := func(maxPayload int) string { return fmt.Sprintf("port: 4222\nmax_payload: %d\n", maxPayload) }
+	lab := harness.NewSecuredLab(t, harness.NATSAccess{Config: config(before)})
+	server := lab.StartServer(nil)
+	db := server.Connect()
+	bucket := db.NewBucket()
+	bodies := map[int][]byte{}
+	for _, limit := range []int{before - 31, after - 31} {
+		for size := limit - 1; size <= limit+1; size++ {
+			bodies[size] = harness.RandomBytes(size)
+			db.Storage.Put(bucket, fmt.Sprint(size), bodies[size])
+		}
+	}
+	check := func(limit int) {
+		for size, body := range bodies {
+			if reply := db.Read(bucket, fmt.Sprint(size)); size <= limit {
+				reply.Returns(body)
+			} else {
+				reply.FailsWith(harness.TooLarge)
+			}
+		}
+	}
+	check(before - 31)
+
+	lab.ReconfigureNATS(config(after))
+	lab.NATS.Stop()
+	server.WaitUntilNotReady(20 * time.Second)
+	lab.NATS.Start()
+	server.WaitUntilReady()
+	check(after - 31)
 }

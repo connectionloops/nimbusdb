@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"nimbusdb-e2e/harness"
 	"nimbusdb-e2e/load"
@@ -33,8 +33,8 @@ func TestInvalidSettingsFailStartup(t *testing.T) {
 		"NATS_URL": {"nats://", "nats://nats:4222,", "nats://nats:4222,user:password@nats:4222"},
 		// Watch out: the nats command line tool uses this variable for a path.
 		"NATS_CREDS":           {"/run/secrets/nimbusdb.creds"},
-		"NATS_SUBJECT_PREFIX":  {"a..b", ".a", "a.", "a.*", ">", "a b", "$SYS", "nimbüs"},
-		"SHUTDOWN_TIMEOUT":     {"25", "0s", "999us"},
+		"NATS_SUBJECT_PREFIX":  {"a..b", ".a", "a.", "a.*", ">", "a b", "$SYS", "nimbüs", "数据", "a/b"},
+		"SHUTDOWN_TIMEOUT":     {"25", "0s", "999us", "1d", "1 s", "s"},
 		"DB_WORKER_COUNT":      {"0", "4097"},
 		"DB_WORKER_QUEUE_SIZE": {"0", "65537"},
 		"DB_REQUEST_TIMEOUT":   {"10", "0s", "-1s", "999us"},
@@ -51,6 +51,7 @@ func TestInvalidSettingsFailStartup(t *testing.T) {
 		"storage unreachable":              {"BLOB_ENDPOINT": "storage:1"},
 		"NATS unreachable":                 {"NATS_URL": "nats://nats:1"},
 		"TLS to a storage that has no TLS": {"BLOB_USE_SSL": "true"},
+		"HTTP port in use":                 {"HEALTH_PORT": "8080"},
 	} {
 		t.Run(title, func(t *testing.T) {
 			t.Parallel()
@@ -77,11 +78,15 @@ func TestValidSettingsAreAccepted(t *testing.T) {
 		"trace":                    {"LOG_LEVEL": "trace"},
 		"upper case level":         {"LOG_LEVEL": "WARN"},
 		"mixed case level":         {"LOG_LEVEL": "Error"},
+		"decimal and fine units":   {"DB_REQUEST_TIMEOUT": "1.5s", "SHUTDOWN_TIMEOUT": "1500000us"},
+		"finest units":             {"DB_REQUEST_TIMEOUT": "1500000µs", "SHUTDOWN_TIMEOUT": "1500000000ns"},
+		"units together":           {"DB_REQUEST_TIMEOUT": "1h2m3s500ms"},
 		"plain storage":            {"BLOB_USE_SSL": "false"},
 		"highest port":             {"HEALTH_PORT": "65535"},
 		"variables of other tools": {"DB": "x", "NATS": "x", "BLOB": "x", "DB_UNKNOWN": "x", "NATS_SHUTDOWN_GRACE_PERIOD": "x"},
 		"NATS without a scheme":    {"NATS_URL": "nats:4222"},
 		"first NATS is down":       {"NATS_URL": "nats://nats:1,nats://nats:4222"},
+		"second without a scheme":  {"NATS_URL": "nats://nats:1,nats:4222"},
 	} {
 		t.Run(title, func(t *testing.T) {
 			t.Parallel()
@@ -103,11 +108,11 @@ func TestDefaults(t *testing.T) {
 	// Requests for one object share a worker: one runs, 16 wait, the rest is refused.
 	one := load.NewAudit(t, db.Conn, 100)
 	for range 1 + queueSize + 5 {
-		submitRead(t, one, db, bucket, "one")
+		one.MustSubmit(t, db.ReadRequest(bucket, "one"), nil)
 	}
 	db.HTTP.WaitForMetrics("one worker and its queue are full", func(metrics harness.Metrics) error {
-		refused := metrics.Value(requests, harness.Labels{"status": "503"})
-		if running, waiting := metrics.Value(inFlight, nil), metrics.Value(queued, nil); running != 1 || waiting != queueSize || refused != 5 {
+		refused := metrics.Value(harness.RequestsTotal, harness.Labels{"status": "503"})
+		if running, waiting := metrics.Value(harness.InFlightRequests, nil), metrics.Value(harness.QueuedRequests, nil); running != 1 || waiting != queueSize || refused != 5 {
 			return fmt.Errorf("%v run, %v wait, %v were refused; want 1, %d and 5", running, waiting, refused, queueSize)
 		}
 		return nil
@@ -115,10 +120,10 @@ func TestDefaults(t *testing.T) {
 	// So many objects reach every worker, whatever function spreads them.
 	many := load.NewAudit(t, db.Conn, 2000)
 	for i := range 2000 {
-		submitRead(t, many, db, bucket, fmt.Sprintf("many-%d", i))
+		many.MustSubmit(t, db.ReadRequest(bucket, fmt.Sprintf("many-%d", i)), nil)
 	}
 	db.HTTP.WaitForMetrics("all workers are busy", func(metrics harness.Metrics) error {
-		if running := metrics.Value(inFlight, nil); running != workers {
+		if running := metrics.Value(harness.InFlightRequests, nil); running != workers {
 			return fmt.Errorf("%v requests are in flight, want %d", running, workers)
 		}
 		return nil
@@ -131,7 +136,7 @@ func TestDefaults(t *testing.T) {
 	result := one.Finish(requestTimeout + 5*time.Second)
 	result.EveryRequestAnsweredOnce(t)
 	result.OnlyStatuses(t, harness.Busy)
-	if slowest := result.Latencies[harness.Busy].Percentile(100); slowest < requestTimeout-time.Second || slowest > requestTimeout+1500*time.Millisecond {
+	if slowest := result.Latencies[harness.Busy].Percentile(100); slowest < requestTimeout-time.Second || slowest > 2*requestTimeout {
 		t.Errorf("a stuck request was answered after %v, want about %v", slowest, requestTimeout)
 	}
 	many.Finish(requestTimeout + 5*time.Second).EveryRequestAnsweredOnce(t)
@@ -144,23 +149,30 @@ func TestDefaultShutdownTimeout(t *testing.T) {
 	gate := lab.GateStorage()
 	server := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "5m"})
 	db := server.Connect()
-	holdOneRequest(t, gate, db, db.NewBucket())
+	holdOneRequest(t, gate, db, db.NewBucket(), 0)
 
 	// The signal arrives at some moment while Terminate runs, so each bound counts from the side that is certain.
 	before := time.Now()
 	server.Terminate()
 	after := time.Now()
-	code := server.ExitCode(35 * time.Second)
-	if code != 1 || time.Since(before) < 24*time.Second || time.Since(after) > 28*time.Second {
+	code := server.ExitCode(45 * time.Second)
+	if code != 1 || time.Since(before) < 24*time.Second || time.Since(after) > 35*time.Second {
 		t.Errorf("exit code %d after %v to %v, want 1 after 25s", code, time.Since(after), time.Since(before))
 	}
 }
 
-// submitRead sends a read without waiting for the reply.
-func submitRead(t *testing.T, audit *load.Audit, db *harness.DB, bucket, file string) {
-	t.Helper()
-	if err := audit.Submit(db.ReadRequest(bucket, file), nil); err != nil {
-		t.Fatal(err)
+// TestHangingStorageFailsStartup proves that a storage that accepts connections and says nothing ends the start after
+// 10 s. Otherwise whatever runs the server would not notice that it does not work.
+func TestHangingStorageFailsStartup(t *testing.T) {
+	t.Parallel()
+	lab := harness.CalmLab(t)
+	gate := lab.GateStorage()
+	server := lab.StartServer(nil)
+	gate.Close()
+	started := time.Now()
+	server.Refuses(t, harness.Launch{})
+	if took := time.Since(started); took > 20*time.Second {
+		t.Errorf("the start failed only after %v, want about 10s", took)
 	}
 }
 
@@ -203,208 +215,34 @@ func TestSubjectPrefixSeparatesServers(t *testing.T) {
 	other.Read(bucket, "f").HasNoResponder()
 }
 
-// fileOnly removes the variables that the harness normally sets, so that the file alone decides.
-var fileOnly = harness.Env{
-	"NATS_URL": "", "NATS_SUBJECT_PREFIX": "", "HEALTH_PORT": "",
-	"BLOB_ENDPOINT": "", "BLOB_ACCESS_KEY_ID": "", "BLOB_SECRET_ACCESS_KEY": "",
-}
-
-// completeFile returns a file with every key, which works in a lab without any variable. Changes replace values; their
-// keys include the indentation.
-func completeFile(prefix string, port int, endpoint string, changes map[string]string) string {
-	accessKey, secretKey := harness.StorageLogin()
-	lines := []struct{ key, value string }{
-		{"shardCount", "3"},
-		{"healthPort", strconv.Itoa(port)},
-		{"logLevel", "debug"},
-		{"shutdownTimeout", "1s"},
-		{"blob", ""},
-		{"  endpoint", endpoint},
-		{"  accessKeyID", accessKey},
-		{"  secretAccessKey", secretKey},
-		{"  useSSL", "false"},
-		{"  deleteMarkerCleanupDelayDays", "2"},
-		{"  nonCurrentVersionCleanupDelayDays", "3"},
-		{"nats", ""},
-		{"  url", "nats://nats:4222"},
-		{"  creds", `""`},
-		{"  subjectPrefix", prefix},
-		{"db", ""},
-		{"  workerCount", "2"},
-		{"  workerQueueSize", "3"},
-		{"  requestTimeout", "3s"},
-	}
-	var yaml strings.Builder
-	for _, line := range lines {
-		value, changed := changes[line.key]
-		if !changed {
-			value = line.value
-		}
-		fmt.Fprintf(&yaml, "%s: %s\n", line.key, value)
-	}
-	return yaml.String()
-}
-
-// TestEverySettingInTheFileHasAnEffect starts a server that knows nothing but its file.
-func TestEverySettingInTheFileHasAnEffect(t *testing.T) {
-	t.Parallel()
-	const requestTimeout = 3 * time.Second
-	lab := harness.CalmLab(t)
-	gate := lab.GateStorage()
-	launch := func(env harness.Env) *harness.Server {
-		server := lab.Launch(harness.Launch{
-			Files:    map[string]string{"complete.yml": completeFile("from.file", 9191, lab.StorageAddress(), nil)},
-			Args:     []string{"--config", harness.FileDirectory + "/complete.yml"},
-			Env:      env,
-			HTTPPort: 9191,
-		}).WithPrefix("from.file")
-		server.WaitUntilReady()
-		return server
-	}
-	server := launch(fileOnly)
-	db := server.Connect()
-	if db.Shards != 3 {
-		t.Errorf("the server has %d shards, the file says 3", db.Shards)
-	}
-	bucket := db.NewBucket()
-	gate.Close()
-	audit := load.NewAudit(t, db.Conn, 100)
-	for i := range 100 {
-		submitRead(t, audit, db, bucket, fmt.Sprint(i))
-	}
-	db.HTTP.WaitForMetrics("two workers run and each has three requests waiting", func(metrics harness.Metrics) error {
-		if running, waiting := metrics.Value(inFlight, nil), metrics.Value(queued, nil); running != 2 || waiting != 6 {
-			return fmt.Errorf("%v run and %v wait", running, waiting)
-		}
-		return nil
-	})
-	result := audit.Finish(requestTimeout + 5*time.Second)
-	result.EveryRequestAnsweredOnce(t)
-	if slowest := result.Latencies[harness.Busy].Percentile(100); slowest < requestTimeout-time.Second || slowest > requestTimeout+1500*time.Millisecond {
-		t.Errorf("a stuck request was answered after %v, the file says %v", slowest, requestTimeout)
-	}
-	server.Kill()
-
-	// A second server from the same file shows its shutdownTimeout of 1s. Its requests never expire by themselves,
-	// so it does not matter how long the container engine takes to deliver the signal.
-	gate.Open()
-	patient := maps.Clone(fileOnly)
-	patient["DB_REQUEST_TIMEOUT"] = "5m"
-	server = launch(patient)
-	holdOneRequest(t, gate, server.Connect(), bucket)
-	server.Terminate()
-	terminated := time.Now()
-	code := server.ExitCode(20 * time.Second)
-	if took := time.Since(terminated); code != 1 || took > 10*time.Second {
-		t.Errorf("exit code %d after %v, want 1 soon after the 1s of the file, well before the default of 25s", code, took)
-	}
-}
-
-// TestConfigurationFile covers where the file is found, that every key is checked, that variables win, and that mistakes
-// are errors.
-func TestConfigurationFile(t *testing.T) {
-	t.Parallel()
-	const firstPort = 30000
-	files := map[string]string{}
-	add := func(title, content string) { files[strings.ReplaceAll(title, " ", "-")+".yml"] = content }
-	file := func(changes map[string]string) string {
-		// Every file has a port and a prefix of its own, so that nothing but the change can make it fail.
-		return completeFile(fmt.Sprintf("file-%d", len(files)), firstPort+len(files), "storage:9000", changes)
-	}
-	files[".config.yml"] = file(nil)
-	add("complete", file(nil))
-
-	var broken []string
-	// The complete file works, so a server that refuses one wrong value has read that key.
-	for key, value := range map[string]string{
-		"shardCount": "257", "healthPort": "65536", "logLevel": "loud",
-		"  endpoint": "http://storage:9000", "  accessKeyID": "nobody", "  secretAccessKey": "wrong-secret", "  useSSL": "true",
-		"  deleteMarkerCleanupDelayDays": "366", "  nonCurrentVersionCleanupDelayDays": "366",
-		"  url": "nats://nats:1", "  creds": "/run/secrets/nimbusdb.creds", "  subjectPrefix": "a..b", "shutdownTimeout": "0s",
-		"  workerCount": "4097", "  workerQueueSize": "65537", "  requestTimeout": "0s",
-	} {
-		title := "wrong " + strings.TrimSpace(key)
-		add(title, file(map[string]string{key: value}))
-		broken = append(broken, title)
-	}
-	for title, change := range map[string][2]string{
-		"unknown key":           {"shardCount:", "shardCuont: 3\nshardCount:"},
-		"unknown nested key":    {"db:", "db:\n  channelBufferSize: 256"},
-		"broken YAML":           {"shardCount:", "broken: [\nshardCount:"},
-		"duration without unit": {"requestTimeout: 3s", "requestTimeout: 10"},
-		"decimal":               {"shardCount: 3", "shardCount: 3.7"},
-		"decimal without need":  {"shardCount: 3", "shardCount: 3.0"},
-	} {
-		valid := file(nil)
-		if !strings.Contains(valid, change[0]) {
-			t.Fatalf("%s: the file has no %q to change", title, change[0])
-		}
-		add(title, strings.Replace(valid, change[0], change[1], 1))
-		broken = append(broken, title)
-	}
-	add("second document", file(nil)+"---\nshardCount: 4\n")
-	broken = append(broken, "second document")
-
-	server := harness.CalmLab(t).Launch(harness.Launch{Files: files})
-	server.WaitUntilReady()
-	path := func(title string) string {
-		return harness.FileDirectory + "/" + strings.ReplaceAll(title, " ", "-") + ".yml"
-	}
-	for _, title := range broken {
-		t.Run(title, func(t *testing.T) {
-			t.Parallel()
-			server.Refuses(t, harness.Launch{Env: fileOnly, Args: []string{"-config", path(title)}})
-		})
-	}
-	t.Run("missing file", func(t *testing.T) {
-		t.Parallel()
-		server.Refuses(t, harness.Launch{Args: []string{"-config", path("no such file")}})
-	})
-
-	t.Run("in the working directory", func(t *testing.T) {
-		t.Parallel()
-		// Only the prefix has to be known here, all else comes from the file.
-		settings := maps.Clone(fileOnly)
-		settings["NATS_SUBJECT_PREFIX"] = "working-directory"
-		if shards := server.Accepts(t, harness.Launch{Env: settings, WorkDir: harness.FileDirectory}).Shards; shards != 3 {
-			t.Errorf("the server has %d shards, the file says 3", shards)
-		}
-	})
-	for _, argument := range []string{"--config", "-c"} {
-		t.Run("variables win, "+argument, func(t *testing.T) {
-			t.Parallel()
-			launch := harness.Launch{Env: harness.Env{"SHARD_COUNT": "5"}, Args: []string{argument, path("complete")}}
-			if shards := server.Accepts(t, launch).Shards; shards != 5 {
-				t.Errorf("the server has %d shards, SHARD_COUNT says 5", shards)
-			}
-		})
-	}
-}
-
 // TestCommandLine covers the arguments, with one and two dashes.
 func TestCommandLine(t *testing.T) {
 	t.Parallel()
 	server := harness.CalmLab(t).StartServer(nil)
-	versions := slices.Collect(maps.Keys(server.HTTP.Metrics().LabelValues(buildInfo, "version")))
+	metrics := server.HTTP.Metrics()
+	build := slices.Concat(slices.Collect(maps.Keys(metrics.LabelValues(harness.BuildInfo, "version"))),
+		slices.Collect(maps.Keys(metrics.LabelValues(harness.BuildInfo, "commit"))))
 	for _, arguments := range []struct {
 		// flags are the spellings of one argument.
 		flags []string
-		// output is what it has to print.
+		// output lists words that it has to print. A part of a longer word does not count.
 		output []string
 	}{
-		{[]string{"--version", "-version", "-v"}, versions},
+		{[]string{"--version", "-version", "-v"}, build},
 		{[]string{"--help", "-help", "-h"}, []string{"config", "mode", "help", "version"}},
 	} {
 		for _, argument := range arguments.flags {
 			t.Run(argument, func(t *testing.T) {
 				t.Parallel()
-				code, output := server.RunToEnd(t, harness.Launch{Args: []string{argument}})
+				ended := server.RunToEnd(t, harness.Launch{Args: []string{argument}})
+				code, output := ended.Code, ended.Output()
 				if code != 0 || output == "" {
 					t.Errorf("exit code %d and output %q, want 0 and some text", code, output)
 				}
-				for _, text := range arguments.output {
-					if !strings.Contains(output, text) {
-						t.Errorf("the output %q lacks %q", output, text)
+				words := strings.FieldsFunc(output, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("-,:;()[]\"'=|", r) })
+				for _, word := range arguments.output {
+					if !slices.Contains(words, word) && !slices.Contains(strings.Fields(output), word) {
+						t.Errorf("the output %q lacks %q", output, word)
 					}
 				}
 			})

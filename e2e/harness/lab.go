@@ -61,6 +61,8 @@ type Lab struct {
 	calm bool
 	// proxy stands between new servers and the storage, or is nil when they talk to it directly.
 	proxy *StorageProxy
+	// nats stands between new servers and NATS, or is nil when they talk to it directly.
+	nats *NATSProxy
 }
 
 // NewLab starts a lab whose NATS server accepts everybody.
@@ -101,11 +103,14 @@ func NewSecuredLab(t testing.TB, access NATSAccess) *Lab {
 	return startLab(t, access)
 }
 
-// calmLab is the lab that CalmLab hands out, or nil before the first call.
-var (
-	calmLab   *Lab
-	calmMutex sync.Mutex
-)
+// calm guards the lab that CalmLab hands out.
+var calm struct {
+	sync.Mutex
+	// lab is nil before the first call.
+	lab *Lab
+	// tried is true after the first call. When that failed, no other test needs to try again.
+	tried bool
+}
 
 // CalmLab returns a lab that all tests of a suite share, because starting one is slow. In return no test may stop,
 // freeze or reconfigure its NATS or storage. Each server gets a subject prefix of its own unless a test chooses one, so
@@ -119,13 +124,17 @@ var (
 func CalmLab(t testing.TB) *Lab {
 	t.Helper()
 	requireContainers(t)
-	calmMutex.Lock()
-	defer calmMutex.Unlock()
-	if calmLab == nil {
-		calmLab = startLab(&suite, NATSAccess{Config: openNATS})
-		calmLab.calm = true
+	calm.Lock()
+	defer calm.Unlock()
+	if !calm.tried {
+		calm.tried = true
+		calm.lab = startLab(suiteTB{t}, NATSAccess{Config: openNATS})
+		calm.lab.calm = true
 	}
-	return calmLab.For(t)
+	if calm.lab == nil {
+		t.Fatal("the shared lab did not start, see the first failure")
+	}
+	return calm.lab.For(t)
 }
 
 // startLab starts the network, NATS and the storage of a lab.
@@ -270,8 +279,30 @@ const FileDirectory = "/nimbusdb-e2e"
 func (l *Lab) StartServer(settings Env) *Server {
 	l.t.Helper()
 	server := l.Launch(Launch{Env: settings})
+	if l.proxy != nil || l.nats != nil {
+		server.restartUntilReady()
+	}
 	server.WaitUntilReady()
 	return server
+}
+
+// restartUntilReady starts a server again whenever it ends before it was ready. A server gives up when NATS or the storage
+// does not answer for some seconds, and on a busy machine the way from a container to the proxy on the host can be dead for so long.
+// Whatever runs the server has to restart it then, so the harness does. It does not do so where the server talks to
+// both directly: there nothing excuses a failed start.
+func (s *Server) restartUntilReady() {
+	s.t.Helper()
+	Eventually(s.t, startLimit, "the server is ready or has ended", func() error {
+		if s.HTTP.IsReady() {
+			return nil
+		}
+		if s.IsRunning() {
+			return errors.New("neither")
+		}
+		s.t.Logf("the server ended during startup, probably because it did not reach the proxy. Starting it again")
+		s.Start()
+		return nil
+	})
 }
 
 // Launch starts a NimbusDb and does not wait, for tests about startup itself.
@@ -292,7 +323,10 @@ func (l *Lab) Launch(launch Launch) *Server {
 	}
 	// The same restrictions as in compose.yaml, plus a memory limit that turns unbounded growth into a crash.
 	options := []string{"--read-only", "--cap-drop", "ALL", "--memory", Setting("E2E_SERVER_MEMORY", "1g")}
-	if l.proxy != nil {
+	if l.nats != nil {
+		env["NATS_URL"] = fmt.Sprintf("nats://%s:%d", testHost, l.nats.port)
+	}
+	if l.proxy != nil || l.nats != nil {
 		options = append(options, "--add-host", testHost+":host-gateway")
 	}
 	if launch.WorkDir != "" {
@@ -356,6 +390,12 @@ func (s *Server) Connect() *DB {
 	s.t.Helper()
 	return Connect(s.t, s.endpoints)
 }
+
+// ConnectStorage opens a direct connection to the storage of the lab.
+//
+// return:
+//   - *Storage: The connection, with administrator rights.
+func (l *Lab) ConnectStorage() *Storage { return newStorage(l.t, l.endpoints) }
 
 // StorageLogin returns the storage key that servers in labs use.
 //

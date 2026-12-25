@@ -1,7 +1,6 @@
 package harness
 
 import (
-	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"sync/atomic"
@@ -157,7 +156,7 @@ func (db *DB) Send(msg *nats.Msg) *Reply {
 		return reply
 	}
 	reply.Body = answer.Data
-	reply.Status, reply.Err = ParseReply(msg, answer)
+	reply.Status, reply.Err = ParseReply(answer)
 	return reply
 }
 
@@ -189,11 +188,11 @@ func (db *DB) ShardCount() int {
 	if reply.Err != nil || reply.Status != OK {
 		db.t.Fatalf("getShardCount: status %d, body %s, error %v", reply.Status, Preview(reply.Body), reply.Err)
 	}
-	var fields map[string]int
-	if err := json.Unmarshal(reply.Body, &fields); err != nil || len(fields) != 1 || fields["shardCount"] < 1 {
-		db.t.Fatalf(`getShardCount answered %s, want {"shardCount":N}`, Preview(reply.Body))
+	count, err := ParseShardCount(reply.Body)
+	if err != nil {
+		db.t.Fatalf("getShardCount: %v", err)
 	}
-	return fields["shardCount"]
+	return count
 }
 
 // NewBucket creates an empty bucket that disappears when the test ends.

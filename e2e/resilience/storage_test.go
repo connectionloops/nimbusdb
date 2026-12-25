@@ -47,7 +47,7 @@ func surviveStorageOutage(t *testing.T, breakIt, repairIt func(*harness.Containe
 	}
 	unavailable := harness.Labels{"result": "unavailable"}
 	db.HTTP.WaitForMetrics("all failed storage operations are counted", func(metrics harness.Metrics) error {
-		if count := metrics.Value("nimbusdb_storage_operation_duration_seconds", unavailable); count != 3 {
+		if count := metrics.Value(harness.StorageDuration, unavailable); count != 3 {
 			return fmt.Errorf("the metrics count %v unavailable storage operations, want 3", count)
 		}
 		return nil
@@ -67,22 +67,22 @@ func TestStorageRestartUnderLoad(t *testing.T) {
 	lab := harness.NewLab(t)
 	server := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": requestTimeout.String()})
 	db := server.Connect()
-	load := startTraffic(db, db.NewBucket())
-	load.waitForProgress(t, 200)
+	clients := startTraffic(db, db.NewBucket())
+	clients.waitForProgress(t, 200)
 
 	lab.Storage.Stop()
 	time.Sleep(2 * time.Second)
 	lab.Storage.Start()
 	lab.WaitForStorage()
-	load.waitForProgress(t, 200)
+	clients.waitForProgress(t, 200)
 
-	load.finish(t)
-	if load.refused[harness.Busy] == 0 {
+	clients.finish(t)
+	if clients.refused[harness.Busy] == 0 {
 		t.Error("no request met the outage, the test proves nothing")
 	}
-	if load.unanswered > 0 || load.noResponder > 0 {
+	if clients.unanswered > 0 || clients.noResponder > 0 {
 		t.Errorf("%d requests got no answer and %d no responder although NimbusDb never stopped",
-			load.unanswered, load.noResponder)
+			clients.unanswered, clients.noResponder)
 	}
 }
 

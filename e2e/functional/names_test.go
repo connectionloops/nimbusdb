@@ -27,6 +27,16 @@ func TestValidFileNames(t *testing.T) {
 
 	for title, name := range map[string]string{
 		"one letter":             "a",
+		"one digit":              "0",
+		"digits first":           "2026-12-24/1",
+		"punctuation only":       "-/_/+/=/,/:/;",
+		"capital letters":        "README/Data.JSON",
+		"ends with a dot":        "a./b.",
+		"three dots":             ".../f",
+		"no white space, though": "\u180e\u2060\ufeff",
+		"private use":            "\ue000\U000f0000",
+		"replacement character":  "a\ufffdb",
+		"soft hyphen":            "a\u00adb",
 		"deep path":              "a/b/c/d/e/f/g.txt",
 		"dots inside":            "a..b/...c/.hidden/d.",
 		"spaces inside":          "my file (final).txt",
@@ -131,6 +141,24 @@ func TestInvalidFileNames(t *testing.T) {
 	}
 }
 
+// TestEveryControlCharacterAndWhiteSpaceIsRefused goes through both Unicode properties completely, because an
+// implementation may use a shorter list of its own.
+func TestEveryControlCharacterAndWhiteSpaceIsRefused(t *testing.T) {
+	t.Parallel()
+	db := harness.OpenShared(t)
+	bucket := db.NewBucket()
+	for code := range rune(0xa0) {
+		// CR and LF end a header, so they never arrive.
+		if (code < 0x20 || code >= 0x7f) && code != '\r' && code != '\n' {
+			db.Read(bucket, "a"+string(code)+"b").FailsWith(harness.BadRequest)
+		}
+	}
+	for _, space := range " \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000" {
+		db.Read(bucket, string(space)).FailsWith(harness.BadRequest)
+		db.Read(bucket, "/"+string(space)+string(space)).FailsWith(harness.BadRequest)
+	}
+}
+
 // TestInvalidBucketNames proves that the strict S3 rules apply before the storage is asked.
 func TestInvalidBucketNames(t *testing.T) {
 	t.Parallel()
@@ -163,12 +191,17 @@ func TestInvalidBucketNames(t *testing.T) {
 	}
 }
 
-// TestValidBucketNames proves that names at the limits pass validation. The buckets do not exist, so 404 is the proof.
+// TestValidBucketNames proves that every kind of name that the rules allow passes. The buckets do not exist, so 404 is
+// the proof. The key of this server may use any bucket.
 func TestValidBucketNames(t *testing.T) {
 	t.Parallel()
-	db := harness.OpenShared(t)
-	for _, bucket := range []string{"nimbus-1.2.3", "nimbus-" + strings.Repeat("a", 56)} {
+	db := harness.CalmLab(t).StartServer(nil).Connect()
+	for _, bucket := range []string{
+		"abc", "a-b", "a.b", "a1b", "123", "0-0", "1.2.3", "1a.b2", "9lives", "a--b", "a-1.b-2.c-3", "v1.2.3.4.5",
+		strings.Repeat("a", 63), strings.Repeat("9", 63), "a" + strings.Repeat("-", 61) + "z", strings.Repeat("a.", 31) + "a",
+	} {
 		db.Read(bucket, "f").FailsWith(harness.NotFound)
+		db.Write(bucket, "f", []byte("x")).FailsWith(harness.NotFound)
 	}
 }
 
