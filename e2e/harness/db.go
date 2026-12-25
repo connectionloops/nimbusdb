@@ -3,7 +3,6 @@ package harness
 import (
 	"fmt"
 	"math/rand/v2"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,8 +27,6 @@ type DB struct {
 
 	// t is the test that owns the client.
 	t testing.TB
-	// turn makes requests take turns over the shards. Copies made by For share it.
-	turn *atomic.Uint64
 }
 
 // OpenShared connects to the stack that is already running.
@@ -60,7 +57,6 @@ func Connect(t testing.TB, endpoints Endpoints) *DB {
 		Storage:   newStorage(t, endpoints),
 		HTTP:      &HTTP{BaseURL: endpoints.HTTPURL, t: t},
 		t:         t,
-		turn:      new(atomic.Uint64),
 	}
 	db.Shards = db.ShardCount()
 	return db
@@ -202,14 +198,6 @@ func (db *DB) ShardCount() int {
 func (db *DB) NewBucket() string {
 	db.t.Helper()
 	return db.Storage.NewBucket()
-}
-
-// nextShard spreads requests evenly over the shards.
-func (db *DB) nextShard() int {
-	if db.Shards == 0 {
-		return 0
-	}
-	return int(db.turn.Add(1) % uint64(db.Shards))
 }
 
 // describe names a request in failure messages.

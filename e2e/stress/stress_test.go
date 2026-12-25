@@ -45,11 +45,8 @@ func newKeySpace(db *harness.DB, keys, size int, timeout time.Duration) *keySpac
 	return &keySpace{Ledger: load.NewLedger(db.NewBucket(), size, timeout), db: db, keys: keys}
 }
 
-// name returns the object name of a key.
+// name returns the object name of a key. A few thousand names reach every one of 256 shards.
 func (k *keySpace) name(key int) string { return fmt.Sprintf("key/%d", key) }
-
-// shard sends all requests for a key to the same shard, as clients must do.
-func (k *keySpace) shard(key int) harness.Option { return harness.OnShard(key % k.db.Shards) }
 
 // flood sends random reads and writes over several connections, as fast as the window of unanswered requests allows.
 // Each key belongs to one connection. So its requests reach the server in the order of sending, and the ledger knows
@@ -67,7 +64,7 @@ func (k *keySpace) flood(t *testing.T, connections, unanswered int, duration tim
 				if rand.IntN(2) == 0 {
 					submit = k.SubmitWrite
 				}
-				if err := submit(audit, k.db, k.name(key), k.shard(key)); err != nil {
+				if err := submit(audit, k.db, k.name(key)); err != nil {
 					t.Errorf("send request: %v", err)
 					break
 				}

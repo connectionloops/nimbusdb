@@ -11,7 +11,7 @@
 | Known vulnerabilities | `make vuln` | Go |
 | Everything a pull request has to pass | `make ci` | all of the above |
 
-`make` alone lists all targets. CI runs the same ones. How to get the tools: [Local Setup](/devdocs/local_setup.md).
+`make` alone lists all targets. CI runs the same ones. How to get the tools: [Local Setup](local_setup.md).
 
 ## Unit tests
 
@@ -53,8 +53,8 @@ make e2e-resilience   # outages of NATS, the object store and the server
 make down             # stop the local stack and delete its data
 ```
 
-What each suite proves, how to run single tests and all settings are in [e2e/README.md](/e2e/README.md). Every documented
-rule and the test that proves it are in [e2e/RULES.md](/e2e/RULES.md).
+What each suite proves, how to run single tests and all settings are in [e2e/README.md](../e2e/README.md). Every documented
+rule and the test that proves it are in [e2e/RULES.md](../e2e/RULES.md).
 
 To see how much of the server the suites reach:
 
@@ -80,12 +80,12 @@ Compare numbers only between runs on the same machine.
 
 ## Test another implementation
 
-The end-to-end suites can judge any server that follows [the API](/devdocs/api.md), for example a port to Rust:
+The end-to-end suites can judge any server that follows [the API](api.md), for example a port to Rust:
 
 ```bash
 NIMBUS_IMAGE=my/implementation:dev make e2e e2e-resilience e2e-stress
 ```
 
 With `NIMBUS_IMAGE` set, nothing is built from this checkout. The image has to take the same environment variables and
-arguments as NimbusDb. [e2e/README.md](/e2e/README.md#test-another-implementation) lists the exact requirements, and how to
+arguments as NimbusDb. [e2e/README.md](../e2e/README.md#test-another-implementation) lists the exact requirements, and how to
 test a server that is already running somewhere.

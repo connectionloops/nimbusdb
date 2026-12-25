@@ -64,7 +64,8 @@ func readYourWrite(t *testing.T, db *harness.DB) {
 
 // TestOrderedRequestsForOneObject sends write, read, write, read... for the same objects without waiting for replies.
 // One instance handles the requests of a shard subject in the order of arrival, so each read must return exactly the
-// write before it, and the last write must be the one that stays.
+// write before it, and the last write must be the one that stays. The writes and the reads use the two names of the
+// object, with and without a leading slash.
 func TestOrderedRequestsForOneObject(t *testing.T) {
 	t.Parallel()
 	const objects, rounds = 20, 60
@@ -75,10 +76,10 @@ func TestOrderedRequestsForOneObject(t *testing.T) {
 
 	for round := range rounds {
 		for object := range objects {
-			file, shard := fmt.Sprintf("object-%d", object), harness.OnShard(object%db.Shards)
+			file := fmt.Sprintf("object-%d", object)
 			want := content(object, round)
-			audit.MustSubmit(t, db.WriteRequest(bucket, file, want, shard), acknowledged)
-			audit.MustSubmit(t, db.ReadRequest(bucket, file, shard), func(status int, body []byte) error {
+			audit.MustSubmit(t, db.WriteRequest(bucket, file, want), acknowledged)
+			audit.MustSubmit(t, db.ReadRequest(bucket, "/"+file), func(status int, body []byte) error {
 				if status != harness.OK || !bytes.Equal(body, want) {
 					return fmt.Errorf("the read after write %q returned status %d, %s", want, status, harness.Preview(body))
 				}
@@ -94,24 +95,29 @@ func TestOrderedRequestsForOneObject(t *testing.T) {
 	}
 }
 
-// TestOneObjectIsNeverProcessedTwiceAtOnce lets the storage hang and asks for one object on every shard, by both of its
-// names and with every kind of request. Only one of them may be in progress, although 64 workers are free.
+// TestOneObjectIsNeverProcessedTwiceAtOnce lets the storage hang and asks for one object many times, by both of its names
+// and with every kind of request. Only one of them may be in progress, although 64 workers are free. Other objects on the
+// same shard go on meanwhile. So it is the object that has to wait, not the shard: a server that simply handles the
+// messages of a shard one by one, or all at once, does not pass.
 func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 	t.Parallel()
+	const requests = 16
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(nil).Connect()
 	bucket := db.NewBucket()
+	// The first request for a bucket can need another one to the storage. After this only objects are asked for.
+	db.Write(bucket, "warm-up", nil).IsAcknowledged()
 	gate.Close()
 
-	audit := load.NewAudit(t, db.Conn, 2*db.Shards)
-	for shard := range db.Shards {
+	audit := load.NewAudit(t, db.Conn, 2*requests)
+	for i := range requests {
 		request := []*nats.Msg{
-			db.ReadRequest(bucket, "one", harness.OnShard(shard)),
-			db.ReadRequest(bucket, "/one", harness.OnShard(shard)),
-			db.WriteRequest(bucket, "one", []byte("x"), harness.OnShard(shard)),
-			db.WriteRequest(bucket, "/one", []byte("x"), harness.OnShard(shard), harness.CreateOnly()),
-		}[shard%4]
+			db.ReadRequest(bucket, "one"),
+			db.ReadRequest(bucket, "/one"),
+			db.WriteRequest(bucket, "one", []byte("x")),
+			db.WriteRequest(bucket, "/one", []byte("x"), harness.CreateOnly()),
+		}[i%4]
 		audit.MustSubmit(t, request, nil)
 	}
 	// Waiting for the sum first means that no request is still on its way when the split is judged.
@@ -119,8 +125,8 @@ func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 		return metrics.Value(harness.InFlightRequests, nil), metrics.Value(harness.QueuedRequests, nil)
 	}
 	metrics := db.HTTP.WaitForMetrics("the server has all requests", func(metrics harness.Metrics) error {
-		if running, waiting := split(metrics); running+waiting != float64(db.Shards) || running == 0 {
-			return fmt.Errorf("%v in progress and %v waiting, want %d together", running, waiting, db.Shards)
+		if running, waiting := split(metrics); running+waiting != requests || running == 0 {
+			return fmt.Errorf("%v in progress and %v waiting, want %d together", running, waiting, requests)
 		}
 		return nil
 	})
@@ -128,16 +134,19 @@ func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 		t.Errorf("%v requests for one object are in progress (%d at the storage) and %v wait, want 1 in progress",
 			running, gate.Waiting(), waiting)
 	}
-	// Another object proves that a worker was free all the time. One of these certainly has a worker of its own.
-	for i := range db.Shards {
-		audit.MustSubmit(t, db.ReadRequest(bucket, fmt.Sprintf("other-%d", i)), nil)
+	// One of these other objects certainly has a worker of its own.
+	for i := range requests {
+		audit.MustSubmit(t, db.ReadRequest(bucket, db.FileOn(harness.ShardOf("one", db.Shards), fmt.Sprintf("other-%d", i))), nil)
 	}
-	db.HTTP.WaitForMetrics("other objects are processed meanwhile", func(metrics harness.Metrics) error {
-		if running, _ := split(metrics); running < 2 {
-			return fmt.Errorf("%v requests are in progress", running)
+	harness.Eventually(t, 10*time.Second, "other objects of the shard are processed meanwhile", func() error {
+		if waiting := gate.Waiting(); waiting < 2 {
+			return fmt.Errorf("%d requests are at the storage", waiting)
 		}
 		return nil
 	})
+	if arrived := len(gate.Requests(bucket, "one")); arrived != 1 {
+		t.Errorf("%d requests for one object are at the storage at the same time, want 1", arrived)
+	}
 	gate.Open()
 	audit.Finish(20 * time.Second).EveryRequestAnsweredOnce(t)
 }

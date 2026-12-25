@@ -40,6 +40,8 @@ services:
     environment: &storage-admin
       MINIO_ROOT_USER: storage-admin
       MINIO_ROOT_PASSWORD: throwaway-admin-secret
+      # The web console listens on a random port. Now and then that port is taken, and MinIO exits.
+      MINIO_BROWSER: "off"
     volumes:
       - storage-data:/home/clnstrt
     ports:

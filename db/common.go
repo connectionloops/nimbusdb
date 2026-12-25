@@ -63,6 +63,8 @@ var (
 	errFileCharacters   = errors.New("invalid 'fileName' header: contains a control character or a backslash")
 	errFileSegments     = errors.New("invalid 'fileName' header: contains an empty, '.' or '..' path segment")
 	errInvalidOverwrite = errors.New("invalid 'overwrite' header: must be true or false")
+	errWrongShard       = errors.New("wrong shard for this 'fileName' header: the shard id is XXH64 of the file name, " +
+		"without its leading slash, modulo the shard count, calculated with unsigned numbers")
 )
 
 // response is the outcome of one request, ready to be sent.

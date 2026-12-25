@@ -181,9 +181,9 @@ func (l *Ledger) newestStored(file string, before int) int {
 //
 // return:
 //   - error: Why it could not be sent.
-func (l *Ledger) SubmitWrite(audit *Audit, db *harness.DB, file string, options ...harness.Option) error {
+func (l *Ledger) SubmitWrite(audit *Audit, db *harness.DB, file string) error {
 	body, answered := l.Write(file)
-	return audit.Submit(db.WriteRequest(l.bucket, file, body, options...), func(status int, body []byte) error {
+	return audit.Submit(db.WriteRequest(l.bucket, file, body), func(status int, body []byte) error {
 		answered(status)
 		if status != harness.OK {
 			return nil
@@ -202,8 +202,8 @@ func (l *Ledger) SubmitWrite(audit *Audit, db *harness.DB, file string, options 
 //
 // return:
 //   - error: Why it could not be sent.
-func (l *Ledger) SubmitRead(audit *Audit, db *harness.DB, file string, options ...harness.Option) error {
-	return audit.Submit(db.ReadRequest(l.bucket, file, options...), l.Read(file))
+func (l *Ledger) SubmitRead(audit *Audit, db *harness.DB, file string) error {
+	return audit.Submit(db.ReadRequest(l.bucket, file), l.Read(file))
 }
 
 // readers is how many objects are read from the storage at the same time.

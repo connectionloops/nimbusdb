@@ -25,10 +25,10 @@ func TestMain(m *testing.M) {
 func worksOnEveryShard(t *testing.T, db *harness.DB, bucket string) {
 	t.Helper()
 	for shard := range db.Shards {
-		file := fmt.Sprintf("check-%d", shard)
+		file := db.FileOn(shard, "check")
 		body := harness.RandomBytes(100)
-		db.Write(bucket, file, body, harness.OnShard(shard)).IsAcknowledged()
-		db.Read(bucket, file, harness.OnShard(shard)).Returns(body)
+		db.Write(bucket, file, body).IsAcknowledged()
+		db.Read(bucket, file).Returns(body)
 	}
 	if count := db.ShardCount(); count != db.Shards {
 		t.Errorf("the server reports %d shards, before it was %d", count, db.Shards)

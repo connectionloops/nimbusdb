@@ -2,17 +2,21 @@
 
 A lean, high-performance database that uses object storage as its storage layer. Built for massive scale at minimal cost.
 
+Your application sends a message over [NATS](https://nats.io) to save or read an object by its id. NimbusDb keeps the
+object in a bucket of your object store, such as MinIO.
+
 > NimbusDb works with MinIO today. Other S3 compatible stores should work but are not tested yet. Azure Blob Storage support is upcoming!
 
 ## Status
 
 NimbusDb is young. Saving and reading single objects works and is tested, also under overload and during outages. Not there yet:
 
-- collections (temporal streaming)
-- distributed mode, in which each shard has one owner
-- client libraries
+- collections (temporal streaming), with the operations [line write and line read](devdocs/api.md#the-four-operations)
+- distributed mode, in which each [shard](devdocs/api.md#shard) has one owner, so that several instances
+  keep the order of requests too
+- client libraries: until then you need a NATS library and [a few steps](devdocs/api.md#writing-a-client)
 
-See [Known limits](/devdocs/README.md#known-limits) for the details.
+See [Known limits](devdocs/README.md#known-limits) for the details.
 
 ## Advantages
 
@@ -25,17 +29,17 @@ See [Known limits](/devdocs/README.md#known-limits) for the details.
 
 ### Lightweight & Performant
 
-Built from scratch in Go with minimal resource footprint. Uses NATS as the communication layer: no load balancers, no DNS complexity. You can run several instances, and NATS spreads the requests over them. Until distributed mode exists, the [order of requests](/devdocs/api.md#ordering) is only kept within one instance.
+Built from scratch in Go with minimal resource footprint. Uses NATS as the communication layer: no load balancers, no DNS complexity. You can run several instances, and NATS spreads the requests over them. Until distributed mode exists, the [order of requests](devdocs/api.md#ordering) is only kept within one instance.
 
 ### Optimized Access Patterns
 
 Nimbus is made for workloads matching these patterns:
 
-1. **Point lookups by ID**: Fast, direct retrieval of individual objects. i.e. get object with some id. e.g. getting medical results by visit id. or getting full information of a medical diagnosis test by test id etc.
+1. **Point lookups by ID**: Fast, direct retrieval of one object by its id, e.g. getting medical results by visit id, or getting full information of a medical diagnosis test by test id.
 
    - People often underestimate this usecase. It is quite versatile and many workloads can be fit into this.
 
-2. **Temporal streaming** (planned): Stream objects from collections in insertion timestamp order. e.g. get all activities performed by a user.
+2. **Temporal streaming** (planned, as line write and line read): Stream objects from collections in insertion timestamp order. e.g. get all activities performed by a user.
 
 **Ideal use cases**: Event sourcing, audit trails, time-series logs, document stores, and any workload where data is append-heavy with lookups by a single Id.
 
@@ -43,30 +47,33 @@ If you have a workload that can fit into these criteria, you can benefit by usin
 
 ## Quick start
 
-With `make` and Podman or Docker:
+You need `make`, `curl` and Podman or Docker. In a clone of this repository, start NATS, MinIO and NimbusDb on your machine:
 
 ```bash
 make up
 curl http://localhost:18080/ready
 ```
 
-Then try the examples in the [API Doc](/devdocs/api.md#trying-it-out). `make down` removes everything again.
+The answer `Ready` means that NimbusDb takes requests. Now save and read your first object with the examples in the
+[API Doc](devdocs/api.md#trying-it-out). `make down` removes everything again. If something does not work, see
+[Local Setup](devdocs/local_setup.md).
 
 ## API
 
-See [API Doc](/devdocs/api.md)
+See [API Doc](devdocs/api.md). It starts with the [concepts](devdocs/api.md#concepts): what a bucket, a file name and a
+shard are, and why a request needs them.
 
 ## Operation
 
-- [Configuration](/devdocs/config.md): settings, secrets, permissions. Read the [trust model](/devdocs/config.md#trust-model) before you deploy.
-- [Metrics](/devdocs/metrics.md)
+- [Configuration](devdocs/config.md): settings, secrets, permissions. Read the [trust model](devdocs/config.md#trust-model) before you deploy.
+- [Metrics](devdocs/metrics.md)
 
 ## Development
 
-- For running the project locally, see [Local Setup](/devdocs/local_setup.md)
-- If you are interested in contributing, coding standards and style guidelines, see the [Contribution Guide](/devdocs/style_guide.md).
-- For running the tests, see [Testing](/devdocs/testing.md)
-- For Nimbus architecture, please see [Architecture & Dev Docs](/devdocs/README.md)
+- For running the project locally, see [Local Setup](devdocs/local_setup.md)
+- If you are interested in contributing, coding standards and style guidelines, see the [Contribution Guide](devdocs/style_guide.md).
+- For running the tests, see [Testing](devdocs/testing.md)
+- For Nimbus architecture, please see [Architecture & Dev Docs](devdocs/README.md)
 
 ## Credits
 

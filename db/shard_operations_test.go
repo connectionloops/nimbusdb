@@ -44,9 +44,10 @@ func TestWriteThenRead_EmptyAndBinaryBodies(t *testing.T) {
 }
 
 func TestEveryShardSubjectIsServed(t *testing.T) {
-	h := startHarness(t, nil)
-	for shard := 0; shard < h.cfg.ShardCount; shard++ {
-		msg := writeRequest(fmt.Sprintf("file-%d", shard), "x")
+	h := startHarness(t, func(cfg *configurations.Config) { cfg.ShardCount = 4 })
+	// One file name for each of the 4 shards
+	for shard, fileName := range []string{"tenant-8", "42", "3f2a9c1e-5b7d-4e8a-9c21-7d4e5f6a8b90", "a"} {
+		msg := writeRequest(fileName, "x")
 		msg.Subject = fmt.Sprintf("nimbus.shards.%d.op", shard)
 		assertReply(t, h.request(msg), SuccessCode, okBody)
 	}
@@ -66,7 +67,7 @@ func TestSubjectPrefixIsUsed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getShardCount failed: %v", err)
 	}
-	assertReply(t, reply, SuccessCode, `{"shardCount":4}`)
+	assertReply(t, reply, SuccessCode, `{"shardCount":1}`)
 }
 
 func TestInvalidRequest_Gives400WithoutTouchingStorage(t *testing.T) {

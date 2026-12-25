@@ -54,7 +54,7 @@ func BenchmarkDispatch(b *testing.B) {
 	queue := server.queues[workerIndex(headers.BucketName, headers.FileName, len(server.queues))]
 	b.ReportAllocs()
 	for b.Loop() {
-		server.handleShardOperation(msg)
+		server.handleShardOperation(0, msg)
 		<-queue
 	}
 }
@@ -67,7 +67,7 @@ func BenchmarkDispatchInvalid(b *testing.B) {
 	msg.Reply = "benchmark.replies"
 	b.ReportAllocs()
 	for b.Loop() {
-		server.handleShardOperation(msg)
+		server.handleShardOperation(0, msg)
 	}
 }
 

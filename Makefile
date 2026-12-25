@@ -40,13 +40,15 @@ cover: ## Run the unit tests with the race detector; fail below 100% statement c
 bench: ## Run the Go benchmarks
 	go test -run='^$$' -bench=. -benchmem ./...
 
-lint: ## Check Go code, workflows and scripts (needs shellcheck)
+lint: ## Check Go code, workflows, scripts and the links in the docs (needs shellcheck)
 	go run $(GOLANGCI_LINT) run ./...
 	cd e2e && go run $(GOLANGCI_LINT) run ./...
 	go run $(ACTIONLINT)
 	shellcheck .github/scripts/*.sh deploy/*/*.sh
 	.github/scripts/next-version_test.sh
 	.github/scripts/check-images.sh
+	.github/scripts/check-links_test.sh
+	.github/scripts/check-links.sh
 
 vuln: ## Look for known vulnerabilities in code that is really called
 	go run $(GOVULNCHECK) ./...

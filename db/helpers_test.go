@@ -209,9 +209,11 @@ type harness struct {
 	stopped bool
 }
 
-// testConfig returns a small configuration: 4 shards, 4 workers.
+// testConfig returns a small configuration: 1 shard, 4 workers. With one shard every
+// object belongs to shard 0, and NATS delivers all requests of a test in the order in
+// which they were sent.
 func testConfig() *configurations.Config {
-	cfg := &configurations.Config{ShardCount: 4}
+	cfg := &configurations.Config{ShardCount: 1}
 	cfg.NATS.SubjectPrefix = "nimbus"
 	cfg.ShutdownTimeout = testWait
 	cfg.Db.WorkerCount = 4

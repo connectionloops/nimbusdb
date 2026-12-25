@@ -73,7 +73,7 @@ type Config struct {
 
 ## Code Conventions
 
-`make lint` checks most of these (rules in [`.golangci.yml`](/.golangci.yml)):
+`make lint` checks most of these (rules in [`.golangci.yml`](../.golangci.yml)):
 
 - Format with `gofmt`.
 - No package-level state that changes at runtime. Pass dependencies in.
@@ -84,7 +84,7 @@ type Config struct {
 
 ## Tests
 
-- Write unit tests for every functionality. `make cover` must pass, see [Testing](/devdocs/testing.md#coverage).
+- Write unit tests for every functionality. `make cover` must pass, see [Testing](testing.md#coverage).
 - A test for a fix must fail without the fix.
 - Do not wait with sleeps, and do not use outside services or fixed ports.
 
@@ -100,5 +100,8 @@ Use [Conventional Commits](https://www.conventionalcommits.org). They decide the
 
 ## Documentation
 
-A change to the API, a setting or a metric also changes [api.md](/devdocs/api.md), [config.md](/devdocs/config.md) or
-[metrics.md](/devdocs/metrics.md) in the same pull request. State each fact in one place and link to it from others.
+A change to the API, a setting or a metric also changes [api.md](api.md), [config.md](config.md) or
+[metrics.md](metrics.md) in the same pull request. State each fact in one place and link to it from others.
+
+Links between files of this repository are relative to the file they are in (`../compose.yaml`, not `/compose.yaml`), because
+editors do not open the others. `make lint` checks them.

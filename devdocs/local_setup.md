@@ -4,11 +4,16 @@ This guide will help you set up the NimbusDb project on your local machine.
 
 ## Prerequisites
 
-- **Go**, in the version that [`.tool-versions`](/.tool-versions) names
-- **Podman** or **Docker** with a compose command, for the local stack and the end-to-end tests
+To run NimbusDb and try it out:
+
+- **Podman** or **Docker** with a compose command
 - `make` and `curl`
-- [shellcheck](https://www.shellcheck.net/), only for `make lint`
-- [NATS CLI](https://github.com/nats-io/natscli), only to send requests by hand
+- [NATS CLI](https://github.com/nats-io/natscli), to send requests by hand
+
+To change NimbusDb, also:
+
+- **Go**, in the version that [`.tool-versions`](../.tool-versions) names
+- [shellcheck](https://www.shellcheck.net/), for `make lint`
 
 ### Go with asdf
 
@@ -61,14 +66,15 @@ cd nimbusdb
 make up
 ```
 
-`make up` builds the server image, starts NATS, MinIO and NimbusDb, creates the bucket `nimbus-data`, and returns when
-NimbusDb is ready:
+This does not need Go on your machine. `make up` builds the server image, starts NATS, MinIO and NimbusDb, creates the
+[bucket](api.md#bucket) `nimbus-data`, and returns when NimbusDb is ready. These containers together are called the *local
+stack*. Check it:
 
 ```bash
 curl http://localhost:18080/ready
 ```
 
-Now send requests with the [examples in the API doc](/devdocs/api.md#trying-it-out).
+The answer is `Ready`. Now send requests with the [examples in the API doc](api.md#trying-it-out).
 
 | Service | Address | Change the port with |
 | --- | --- | --- |
@@ -84,7 +90,7 @@ settings you can change at the top of `compose.yaml`.
 
 ## Run from source
 
-[`.config.yml`](/.config.yml) matches the local stack. Stop the server container first, otherwise NATS shares the requests
+[`.config.yml`](../.config.yml) matches the local stack. Stop the server container first, otherwise NATS shares the requests
 between both servers:
 
 ```bash
@@ -99,7 +105,7 @@ This server uses port 8080 for health and metrics. Stop it with Ctrl+C.
 
 ## Configuration and secrets
 
-All settings are described in [Configuration](/devdocs/config.md). Never put real secrets into `.config.yml`. Set them as
+All settings are described in [Configuration](config.md). Never put real secrets into `.config.yml`. Set them as
 environment variables, which win over the file, best from a secret manager.
 
 If you are a Connection Loops employee, the Doppler project is already set up in `doppler.yaml`:
@@ -120,7 +126,7 @@ make lint       # linters for Go, workflows and scripts
 make ci         # everything a pull request has to pass
 ```
 
-More about tests in [Testing](/devdocs/testing.md).
+More about tests in [Testing](testing.md).
 
 ## Run on a real Docker engine
 
@@ -150,7 +156,7 @@ They were removed in asdf 0.16. Use `asdf install`, and `asdf set` to change a v
 
 **`make up` fails because a port is in use**<br />
 Set another port, for example `NIMBUS_HEALTH_PORT=28080 make up`. The end-to-end tests then need the matching `E2E_*`
-settings from [e2e/README.md](/e2e/README.md#settings).
+settings from [e2e/README.md](../e2e/README.md#settings).
 
 **`make up` does not get ready**<br />
 Look at the logs of the server and of the one-shot container that prepares MinIO:
@@ -163,10 +169,16 @@ podman compose logs nimbusdb storage-setup
 The last log line says why. Usually a setting is invalid, or NATS or MinIO cannot be reached.
 
 **`nats` answers "no responders"**<br />
-No server is running, the subject prefix is different, or the shard id is not below the shard count.
+No server is running, the subject prefix is different, or the shard id is not below the shard count (16 unless you set
+`SHARD_COUNT`).
+
+**A request is answered with 400 and "wrong shard"**<br />
+Every request has to go to the shard of its file name. The examples in the [API doc](api.md#trying-it-out) use names that
+belong to shard 1 of the 16 shards of the local stack. For your own names, or after
+you changed `SHARD_COUNT`, [calculate the shard](api.md#how-to-calculate-the-shard).
 
 **`nats` talks to the wrong server or reports a problem with credentials**<br />
-Use the helper from the [API doc](/devdocs/api.md#trying-it-out), which ignores your selected context. Also unset `NATS_CREDS`
+Use the helper from the [API doc](api.md#trying-it-out), which ignores your selected context. Also unset `NATS_CREDS`
 for the CLI: it expects a path there, NimbusDb expects the content.
 
 **You want to look inside the running container**<br />
@@ -187,7 +199,7 @@ make up
 make down
 ```
 
-The end-to-end tests then need the matching `E2E_*` settings from [e2e/README.md](/e2e/README.md#settings).
+The end-to-end tests then need the matching `E2E_*` settings from [e2e/README.md](../e2e/README.md#settings).
 
 ## Additional Resources
 

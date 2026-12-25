@@ -10,17 +10,6 @@ import (
 // Option changes one detail of a request before it is sent.
 type Option func(db *DB, msg *nats.Msg)
 
-// OnShard sends the request to one shard. Without it, requests take turns over all shards.
-//
-// params:
-//   - shard: The shard id, starting at 0.
-//
-// return:
-//   - Option: The change to apply to the request.
-func OnShard(shard int) Option {
-	return func(db *DB, msg *nats.Msg) { msg.Subject = db.ShardSubject(shard) }
-}
-
 // Overwrite sets the overwrite header to any text, valid or not.
 //
 // params:
@@ -124,16 +113,15 @@ func (db *DB) ReadRequest(bucket, file string, options ...Option) *nats.Msg {
 	return db.request(TypeRead, bucket, file, nil, options)
 }
 
-// request builds one operation. Header names are set directly because nats.Header is case-sensitive and so is the
-// contract.
+// request builds one operation. Without an option that says otherwise it goes to the shard of its file. Header names are
+// set directly because nats.Header is case-sensitive and so is the contract.
 func (db *DB) request(kind, bucket, file string, body []byte, options []Option) *nats.Msg {
-	msg := &nats.Msg{
-		Subject: db.ShardSubject(db.nextShard()),
-		Header:  nats.Header{"type": {kind}, "bucketName": {bucket}, "fileName": {file}},
-		Data:    body,
-	}
+	msg := &nats.Msg{Header: nats.Header{"type": {kind}, "bucketName": {bucket}, "fileName": {file}}, Data: body}
 	for _, option := range options {
 		option(db, msg)
+	}
+	if msg.Subject == "" {
+		msg.Subject = db.ShardSubject(db.fileShard(msg, file))
 	}
 	return msg
 }

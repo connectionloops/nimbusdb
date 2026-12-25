@@ -83,7 +83,7 @@ func startS3(t *testing.T) *s3fake.Server {
 // testConfig returns a configuration for the given NATS and S3 servers.
 // The HTTP server gets a free port.
 func testConfig(natsURL string, fake *s3fake.Server) *configurations.Config {
-	cfg := &configurations.Config{ShardCount: 2, HealthPort: 0, LogLevel: "debug"}
+	cfg := &configurations.Config{ShardCount: 1, HealthPort: 0, LogLevel: "debug"}
 	cfg.NATS.URL = natsURL
 	cfg.NATS.SubjectPrefix = "nimbus"
 	cfg.ShutdownTimeout = testWait

@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -96,4 +97,56 @@ func TestLabServesNATSAndStorage(t *testing.T) {
 	lab.Storage.Unpause()
 	lab.WaitForStorage()
 	storage.Holds(bucket, "a/b.txt", []byte("hello"))
+}
+
+// TestShardOf checks the shards of the tests against the reference library, because all requests depend on them.
+func TestShardOf(t *testing.T) {
+	for _, vector := range ShardVectors {
+		if vector.Hash%16 != uint64(vector.Mod16) || vector.Hash%10 != uint64(vector.Mod10) || vector.Hash%256 != uint64(vector.Mod256) {
+			t.Errorf("the vector of %q contradicts itself, it was copied wrongly", vector.File)
+		}
+		for shards, want := range map[int]int{16: vector.Mod16, 10: vector.Mod10, 256: vector.Mod256} {
+			for _, file := range []string{vector.File, "/" + vector.File} {
+				if got := ShardOf(file, shards); got != want {
+					t.Errorf("%q belongs to shard %d of %d, got %d", file, want, shards, got)
+				}
+			}
+		}
+	}
+	if ShardOf("//visits/42", 256) == ShardOf("visits/42", 256) {
+		t.Error("only one leading slash may be removed")
+	}
+}
+
+// TestRequestsGoToTheirShard covers the default and the options that choose a shard.
+func TestRequestsGoToTheirShard(t *testing.T) {
+	db := &DB{Endpoints: Endpoints{SubjectPrefix: "p"}, Shards: 10}
+	used := map[string]bool{}
+	for i := range 200 {
+		used[db.ReadRequest("bucket", strconv.Itoa(i)).Subject] = true
+	}
+	if len(used) != db.Shards {
+		t.Errorf("200 objects use only %d of %d shards", len(used), db.Shards)
+	}
+	for title, test := range map[string]struct {
+		// options change a request for visits/42.
+		options []Option
+		// shard is where it must go.
+		shard int
+	}{
+		"plain":           {nil, 5},
+		"another file":    {[]Option{With("fileName", "42")}, 1},
+		"first of two":    {[]Option{Repeated("fileName", "42", "a")}, 1},
+		"without a name":  {[]Option{Without("fileName")}, 5},
+		"misspelled name": {[]Option{Renamed("fileName", "filename")}, 5},
+		"chosen shard":    {[]Option{OnShard(77)}, 77},
+		"wrong shard":     {[]Option{OnWrongShard()}, 6},
+	} {
+		if msg := db.WriteRequest("bucket", "visits/42", nil, test.options...); msg.Subject != db.ShardSubject(test.shard) {
+			t.Errorf("%s: the request goes to %s, want shard %d", title, msg.Subject, test.shard)
+		}
+	}
+	if file := db.FileOn(3, "f"); ShardOf(file, db.Shards) != 3 {
+		t.Errorf("%s does not belong to shard 3", file)
+	}
 }
