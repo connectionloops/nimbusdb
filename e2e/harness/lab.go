@@ -156,7 +156,9 @@ func startLab(t testing.TB, access NATSAccess) *Lab {
 	lab.NATS = startContainer(t, lab.network, natsSpec(access.Config))
 	lab.Storage = startContainer(t, lab.network, containerSpec{
 		role: "storage", image: Setting("E2E_STORAGE_IMAGE", defaultStorageImage), args: []string{"server", storageDirectory},
-		env: Env{"MINIO_ROOT_USER": labAccessKey, "MINIO_ROOT_PASSWORD": labSecretKey}, port: 9000,
+		// The web console listens on a random port. Now and then that port is taken, and MinIO exits.
+		env:  Env{"MINIO_ROOT_USER": labAccessKey, "MINIO_ROOT_PASSWORD": labSecretKey, "MINIO_BROWSER": "off"},
+		port: 9000,
 	})
 	lab.endpoints = Endpoints{
 		NATSURL:       fmt.Sprintf("nats://%s127.0.0.1:%d", login, lab.NATS.HostPort),
