@@ -68,6 +68,22 @@ const (
 	ResultError = "error"
 )
 
+// Values of the "cache" label.
+const (
+	// CachePoint labels the cache of point objects.
+	CachePoint = "point"
+	// CacheManifest labels the cache of what is known about the ends of lines.
+	CacheManifest = "manifest"
+)
+
+// CacheStats are the numbers of one cache at one moment.
+type CacheStats struct {
+	// Hits, Misses and Evictions count from the start of the process.
+	Hits, Misses, Evictions uint64
+	// Bytes is the memory the entries of the cache count at the moment.
+	Bytes int64
+}
+
 // durationBuckets are the histogram buckets, in seconds, of every duration metric.
 func durationBuckets() []float64 {
 	return []float64{.001, .0025, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10}
@@ -104,6 +120,8 @@ type Metrics struct {
 	// droppedSource reads the number of messages nats.go dropped so far.
 	// It is nil until SetDroppedSource is called.
 	droppedSource atomic.Pointer[func() int]
+	// cacheSources read the numbers of the caches, by the value of the "cache" label.
+	cacheSources map[string]*atomic.Pointer[func() CacheStats]
 
 	// Queued is the number of requests waiting in worker queues.
 	Queued prometheus.Gauge
@@ -111,6 +129,21 @@ type Metrics struct {
 	InFlight prometheus.Gauge
 	// NATSConnected is 1 while the NATS connection is up and 0 otherwise.
 	NATSConnected prometheus.Gauge
+	// UncacheableKeys counts the keys whose point object is no longer cached because
+	// a write to them ended without a definite answer.
+	UncacheableKeys prometheus.Counter
+	// LineReadObjects counts the objects sent by line reads.
+	LineReadObjects prometheus.Counter
+	// LineReadPages counts the pages of line reads that a line reader has ended,
+	// whatever their final status.
+	LineReadPages prometheus.Counter
+	// LineEndSearches counts how often the end of a line had to be searched in the object store.
+	LineEndSearches prometheus.Counter
+	// ManifestWriteFailures counts the manifests that could not be written.
+	ManifestWriteFailures prometheus.Counter
+	// ReplyPermissionErrors counts the replies NATS refused because the server
+	// was not allowed to publish them.
+	ReplyPermissionErrors prometheus.Counter
 	// NATSReconnects counts successful reconnects to NATS.
 	NATSReconnects prometheus.Counter
 }
@@ -157,6 +190,30 @@ func New(info BuildInfo) *Metrics {
 			Name: "nimbusdb_nats_connected",
 			Help: "1 while connected to NATS, 0 otherwise.",
 		}),
+		UncacheableKeys: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "nimbusdb_uncacheable_keys_total",
+			Help: "Keys whose point object is no longer cached because a write to them had no definite outcome.",
+		}),
+		LineReadObjects: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "nimbusdb_line_read_objects_total",
+			Help: "Objects sent by line reads.",
+		}),
+		LineReadPages: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "nimbusdb_line_read_pages_total",
+			Help: "Pages of line reads ended by a line reader, whatever their final status.",
+		}),
+		LineEndSearches: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "nimbusdb_line_end_searches_total",
+			Help: "Searches for the end of a line in the object store.",
+		}),
+		ManifestWriteFailures: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "nimbusdb_manifest_write_failures_total",
+			Help: "Manifests of lines that could not be written. A manifest is only a hint, so nothing is lost.",
+		}),
+		ReplyPermissionErrors: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "nimbusdb_reply_permission_errors_total",
+			Help: "Replies NATS refused because the server may not publish them; check allow_responses.",
+		}),
 		NATSReconnects: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "nimbusdb_nats_reconnects_total",
 			Help: "Successful reconnects to NATS.",
@@ -176,11 +233,45 @@ func New(info BuildInfo) *Metrics {
 	m.registry.MustRegister(
 		m.requests, m.requestDuration, m.storageDuration, m.payloadBytes,
 		m.Queued, m.InFlight, m.NATSConnected, m.NATSReconnects, dropped, buildInfo,
+		m.UncacheableKeys, m.LineReadObjects, m.LineReadPages, m.LineEndSearches,
+		m.ManifestWriteFailures, m.ReplyPermissionErrors,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
+	m.registerCaches()
 	m.createCommonSeries()
 	return m
+}
+
+// registerCaches creates the metrics of the caches. Their values are read from the
+// caches themselves when the metrics are collected, see SetCacheSource.
+func (m *Metrics) registerCaches() {
+	m.cacheSources = make(map[string]*atomic.Pointer[func() CacheStats])
+	for _, name := range []string{CachePoint, CacheManifest} {
+		source := &atomic.Pointer[func() CacheStats]{}
+		m.cacheSources[name] = source
+		read := func() CacheStats {
+			if stats := source.Load(); stats != nil {
+				return (*stats)()
+			}
+			return CacheStats{}
+		}
+		labels := prometheus.Labels{"cache": name}
+		m.registry.MustRegister(
+			prometheus.NewCounterFunc(prometheus.CounterOpts{
+				Name: "nimbusdb_cache_hits_total", Help: "Lookups that found their entry in the cache.", ConstLabels: labels,
+			}, func() float64 { return float64(read().Hits) }),
+			prometheus.NewCounterFunc(prometheus.CounterOpts{
+				Name: "nimbusdb_cache_misses_total", Help: "Lookups that did not find their entry in the cache.", ConstLabels: labels,
+			}, func() float64 { return float64(read().Misses) }),
+			prometheus.NewCounterFunc(prometheus.CounterOpts{
+				Name: "nimbusdb_cache_evictions_total", Help: "Entries removed from the cache to make room.", ConstLabels: labels,
+			}, func() float64 { return float64(read().Evictions) }),
+			prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+				Name: "nimbusdb_cache_bytes", Help: "Memory the entries of the cache count against its budget.", ConstLabels: labels,
+			}, func() float64 { return float64(read().Bytes) }),
+		)
+	}
 }
 
 // createCommonSeries touches the label combinations seen in normal operation,
@@ -240,6 +331,16 @@ func (m *Metrics) ObservePayload(operation string, size int) {
 //   - duration: How long the call took.
 func (m *Metrics) ObserveStorage(operation, result string, duration time.Duration) {
 	m.storageDuration.WithLabelValues(operation, result).Observe(duration.Seconds())
+}
+
+// SetCacheSource tells the metrics where to read the numbers of a cache.
+// It can be called at any time; until then the cache reports zero.
+//
+// params:
+//   - name: CachePoint or CacheManifest
+//   - read: Returns the current numbers of the cache. It is called on every scrape.
+func (m *Metrics) SetCacheSource(name string, read func() CacheStats) {
+	m.cacheSources[name].Store(&read)
 }
 
 // SetDroppedSource tells the metrics where to read the number of messages the NATS

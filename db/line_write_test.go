@@ -83,6 +83,9 @@ func TestLineWrite_ColdStartSearchesTheEnd(t *testing.T) {
 	}
 	h.assertLineCalls("k", "create 7")
 	assertMetric(t, h.metrics, `nimbusdb_storage_operation_duration_seconds_count{operation="head",result="ok"} 4`)
+	assertMetric(t, h.metrics, `nimbusdb_line_end_searches_total 1`)
+	assertMetric(t, h.metrics, `nimbusdb_cache_misses_total{cache="manifest"} 1`)
+	assertMetric(t, h.metrics, `nimbusdb_cache_hits_total{cache="manifest"} 1`)
 }
 
 // The manifest says where the end was. The search starts there, after a look whether
@@ -183,6 +186,8 @@ func TestLineWrite_FarBehindSearchesInsteadOfWalking(t *testing.T) {
 	}
 	h.assertLineCalls("k", "create 2, head 2, create 3, head 3, head 4, head 5, head 7, head 11, head 19, head 35, head 67, "+
 		"head 51, head 43, head 39, head 41, head 40, create 41")
+	// One search at the cold start of the first write, one now
+	assertMetric(t, h.metrics, `nimbusdb_line_end_searches_total 2`)
 }
 
 // The request was sent twice on its way. The object store answers "exists", but the

@@ -42,8 +42,8 @@ func (s *Server) pointWrite(ctx context.Context, req request) response {
 	// Rule 3. This is a deferred call so that a panic counts as "no definite answer" too.
 	definite := false
 	defer func() {
-		if !definite {
-			s.uncacheable.mark(bucketName, key)
+		if !definite && s.uncacheable.mark(bucketName, key) {
+			s.metrics.UncacheableKeys.Inc()
 		}
 	}()
 

@@ -99,6 +99,7 @@ func (s *Server) coldStart(ctx context.Context, bucketName, key string) (lineSta
 //   - int64: The position of the last object, start if nothing follows it
 //   - error: A typed error of package blob
 func (s *Server) searchEnd(ctx context.Context, bucketName, key string, start int64) (int64, error) {
+	s.metrics.LineEndSearches.Inc()
 	// found exists (or is the start), missing does not, and the end is in between
 	found, missing := start, int64(0)
 	for distance := int64(1); missing == 0; distance *= 2 {

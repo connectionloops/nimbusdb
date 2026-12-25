@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
@@ -170,11 +171,24 @@ func (a *App) onClosed(_ *nats.Conn) {
 // onError is called by nats.go for errors that belong to no call, such as a
 // permission violation or a subscription that drops messages because it is too slow.
 func (a *App) onError(_ *nats.Conn, sub *nats.Subscription, err error) {
+	// The server publishes nothing but replies. NATS lets a reply through only while
+	// allow_responses of the server's user covers it: a number of messages for each
+	// request and a time. A line read page that is cut off by that shows up here.
+	if isPublishDenied(err) {
+		a.metrics.ReplyPermissionErrors.Inc()
+	}
 	event := log.Error().Err(err)
 	if sub != nil {
 		event = event.Str("subject", sub.Subject)
 	}
 	event.Msg("NATS reported an error")
+}
+
+// isPublishDenied reports whether an asynchronous NATS error says that the NATS server
+// refused a message this connection published. nats.go has one error for all
+// permission violations; only its text tells a publish from a subscription.
+func isPublishDenied(err error) bool {
+	return errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(strings.ToLower(err.Error()), "publish")
 }
 
 // Ready reports whether this instance can take requests: it is connected to NATS and

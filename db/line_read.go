@@ -91,6 +91,7 @@ func (s *Server) runLineReader() {
 	for job := range s.lineReads {
 		s.metrics.InFlight.Inc()
 		s.reply(job.req, s.readPage(job))
+		s.metrics.LineReadPages.Inc()
 		s.metrics.InFlight.Dec()
 	}
 }
@@ -295,6 +296,7 @@ func (s *Server) sendObject(p *page, data []byte) error {
 	p.sent++
 	p.bytes += int64(len(data))
 	s.metrics.ObservePayload(metrics.OperationLineRead, len(data))
+	s.metrics.LineReadObjects.Inc()
 	return nil
 }
 

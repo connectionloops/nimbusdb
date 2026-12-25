@@ -36,6 +36,12 @@ func TestPointCache_SecondReadNeedsNoStorage(t *testing.T) {
 	if got := h.readsFromStorage("k"); got != 1 {
 		t.Errorf("the store was read %d times, want once", got)
 	}
+	assertMetric(t, h.metrics, `nimbusdb_cache_hits_total{cache="point"} 2`)
+	assertMetric(t, h.metrics, `nimbusdb_cache_misses_total{cache="point"} 1`)
+	// The value, the bucket "bucket", the key "k" and 150 bytes for the entry
+	assertMetric(t, h.metrics, `nimbusdb_cache_bytes{cache="point"} 162`)
+	assertMetric(t, h.metrics, `nimbusdb_cache_evictions_total{cache="point"} 0`)
+	assertMetric(t, h.metrics, `nimbusdb_uncacheable_keys_total 0`)
 }
 
 func TestPointCache_WriteRemovesTheEntry(t *testing.T) {
@@ -82,6 +88,11 @@ func TestPointCache_UnknownOutcomeMakesTheKeyUncacheable(t *testing.T) {
 	assertReply(t, h.request(writeRequest("k", "later")), SuccessCode, okBody)
 	h.assertRead("k", "later", 4)
 	h.assertRead("k", "later", 5)
+
+	// The key is counted once, however often its writes have no definite outcome
+	h.store.loseAnswers(func(operation, _ string) bool { return operation == "write" })
+	assertReply(t, h.request(writeRequest("k", "lost again")), ErrorCodeUnavailable, "")
+	assertMetric(t, h.metrics, `nimbusdb_uncacheable_keys_total 1`)
 }
 
 // Every answer of the object store that leaves no doubt keeps the key cacheable;

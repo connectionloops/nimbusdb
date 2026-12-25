@@ -42,6 +42,8 @@ func TestLineRead_ReturnsTheObjectsInOrderAndOneFinalMessage(t *testing.T) {
 	}
 	assertMetric(t, h.metrics, `nimbusdb_requests_total{operation="line_read",status="200"} 1`)
 	assertMetric(t, h.metrics, `nimbusdb_payload_bytes_count{operation="line_read"} 5`)
+	assertMetric(t, h.metrics, `nimbusdb_line_read_objects_total 5`)
+	assertMetric(t, h.metrics, `nimbusdb_line_read_pages_total 1`)
 	assertMetric(t, h.metrics, `nimbusdb_in_flight_requests 0`)
 }
 

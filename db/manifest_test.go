@@ -33,6 +33,7 @@ func TestManifest_IsWrittenEvery64Objects(t *testing.T) {
 	h.addMany("k", 64)
 	h.settled("k")
 	h.assertManifest("k", `{"format":1,"last":128}`)
+	assertMetric(t, h.metrics, `nimbusdb_manifest_write_failures_total 0`)
 	if calls := h.lineCalls("k"); !strings.HasSuffix(calls, "create 128, replace manifest, read point") || strings.Count(calls, "manifest") != 1 {
 		t.Errorf("store calls = %s, want one write of the manifest after object 128 and no read of it", calls)
 	}
@@ -139,6 +140,7 @@ func TestManifest_FailedWriteIsIgnoredAndTheEtagForgotten(t *testing.T) {
 	if !strings.Contains(logged.String(), "Failed to write the manifest of a line") {
 		t.Errorf("log = %s, want a warning about the manifest", logged.String())
 	}
+	assertMetric(t, h.metrics, `nimbusdb_manifest_write_failures_total 1`)
 
 	h.store.setHook(nil)
 	h.store.clearCalls()
@@ -229,6 +231,7 @@ func TestManifest_PanicDoesNotStopTheWorker(t *testing.T) {
 	if !strings.Contains(logged.String(), "Recovered from panic while writing a manifest") {
 		t.Errorf("log = %s, want the recovered panic", logged.String())
 	}
+	assertMetric(t, h.metrics, `nimbusdb_manifest_write_failures_total 1`)
 
 	// The state of the line was dropped with the panic and is found again
 	h.store.clearCalls()

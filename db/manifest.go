@@ -131,6 +131,7 @@ func (s *Server) saveManifest(req request, last int64) {
 		if recovered := recover(); recovered != nil {
 			log.Error().Interface("panic", recovered).Bytes("stack", debug.Stack()).
 				Str("bucketName", bucketName).Str("fileName", key).Msg("Recovered from panic while writing a manifest")
+			s.metrics.ManifestWriteFailures.Inc()
 			s.lines.Delete(cacheKey)
 		}
 	}()
@@ -147,6 +148,7 @@ func (s *Server) saveManifest(req request, last int64) {
 	err := s.writeManifest(ctx, bucketName, key, last, &state)
 	if err != nil {
 		state.manifest, state.etag = manifestUnknown, ""
+		s.metrics.ManifestWriteFailures.Inc()
 		log.Warn().Err(err).Str("bucketName", bucketName).Str("fileName", key).Int64("last", last).
 			Msg("Failed to write the manifest of a line; it stays a little older")
 	}

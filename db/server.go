@@ -162,7 +162,14 @@ func NewServer(cfg *configurations.Config, nc *nats.Conn, store Store, m *metric
 	}
 	// The count of dropped messages lives in the subscriptions, so the metrics read it from here.
 	m.SetDroppedSource(s.Dropped)
+	m.SetCacheSource(metrics.CachePoint, func() metrics.CacheStats { return cacheStats(s.points.Stats()) })
+	m.SetCacheSource(metrics.CacheManifest, func() metrics.CacheStats { return cacheStats(s.lines.Stats()) })
 	return s, nil
+}
+
+// cacheStats picks the numbers of a cache that the metrics show.
+func cacheStats(stats cache.Stats) metrics.CacheStats {
+	return metrics.CacheStats{Hits: stats.Hits, Misses: stats.Misses, Evictions: stats.Evictions, Bytes: stats.Bytes}
 }
 
 // mebibytes converts a size in MiB from the configuration to bytes.
