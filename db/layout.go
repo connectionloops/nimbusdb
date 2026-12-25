@@ -1,6 +1,6 @@
 package db
 
-import "fmt"
+import "strconv"
 
 // The layout of the object store. Everything a key owns lives under the key as a
 // prefix, and the last path segment is always one of ours:
@@ -15,7 +15,9 @@ import "fmt"
 const (
 	pointFile    = "/0.bin"
 	manifestFile = "/manifest.json"
-	lineFile     = "/%010d.bin"
+	// lineDigits is the number of digits in the name of a line file. Shorter numbers
+	// are filled up with zeros, so that a listing shows the files in the order of the line.
+	lineDigits = 10
 )
 
 // pointObject returns the path of the point object of a key.
@@ -29,7 +31,9 @@ func pointObject(key string) string {
 //   - key: The normalised file name
 //   - position: The position in the line, from 1
 func lineObject(key string, position int64) string {
-	return fmt.Sprintf("%s"+lineFile, key, position)
+	digits := strconv.FormatInt(position, 10)
+	zeros := "0000000000"[:max(0, lineDigits-len(digits))]
+	return key + "/" + zeros + digits + ".bin"
 }
 
 // manifestObject returns the path of the manifest of the line of a key.

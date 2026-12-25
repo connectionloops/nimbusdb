@@ -287,8 +287,6 @@ func statusLabel(status int) string {
 		return "413"
 	case 500:
 		return "500"
-	case 501:
-		return "501"
 	case 503:
 		return "503"
 	default:

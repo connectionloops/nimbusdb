@@ -52,7 +52,7 @@ func operationName(operationType int) string {
 // hands the request to the worker that owns the object, without ever blocking: nats.go
 // delivers the messages of one subscription one after the other, so a blocked callback
 // would stall the whole shard. Requests that need no storage access
-// (invalid, not implemented) are answered right here.
+// (invalid ones) are answered right here.
 // When the queue of the worker is full the request is refused as busy at once, so that
 // overload is visible to clients instead of turning into growing latency.
 // params:
@@ -67,10 +67,6 @@ func (s *Server) handleShardOperation(shardID uint64, msg *nats.Msg) {
 	req.operation = operationName(headers.OperationType)
 	if err != nil {
 		s.reply(req, failure(ErrorCodeBadRequest, err.Error()))
-		return
-	}
-	if headers.OperationType == LineRead {
-		s.reply(req, failure(ErrorCodeNotImplemented, "line reads are not implemented"))
 		return
 	}
 
@@ -128,7 +124,7 @@ func workerIndex(bucketName, fileName string, workerCount int) int {
 // queue, late requests and panics are answered by its callers.
 // params:
 //   - ctx: Carries the deadline of the request
-//   - req: The request, a point write, a point read or a line write
+//   - req: The request
 //
 // return:
 //   - response: What to send back
@@ -139,6 +135,8 @@ func (s *Server) handle(ctx context.Context, req request) response {
 		return s.pointWrite(ctx, req)
 	case LineWrite:
 		return s.lineWrite(ctx, req)
+	case LineRead:
+		return s.lineRead(ctx, req)
 	default:
 		return s.pointRead(ctx, req)
 	}

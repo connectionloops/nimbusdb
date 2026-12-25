@@ -62,10 +62,11 @@ type request struct {
 
 // Server owns the NATS subscriptions of NimbusDb and the workers that carry out requests.
 //
-// It guarantees that at most workerCount storage operations run at the same time, that two
-// requests for the same object never overlap and run in the order they arrived on their
-// shard subject, and that a request it cannot take is refused with 503 instead of waiting
-// without limit. Ordering across several processes is not guaranteed.
+// It guarantees that two requests for the same key never overlap on their worker and run in
+// the order they arrived on their shard subject, that a request it cannot take is refused
+// with 503 instead of waiting without limit, and that every request it has received gets
+// exactly one final answer. At most workerCount + lineReaders * maxConcurrentReads storage
+// operations run at the same time. Ordering across several processes is not guaranteed.
 //
 // Create it with NewServer, call Start once and Shutdown once.
 type Server struct {
@@ -96,6 +97,13 @@ type Server struct {
 	queues []chan request
 	// workers counts the running worker goroutines.
 	workers sync.WaitGroup
+	// lineReads is the queue of the line readers. Only workers send to it, and it is
+	// closed only after the last worker has ended.
+	lineReads chan lineReadJob
+	// lineReaders counts the running line reader goroutines.
+	lineReaders sync.WaitGroup
+	// stopping is closed when Shutdown begins. It tells line readers to end their page.
+	stopping chan struct{}
 	// subs are all subscriptions of the Server.
 	subs []*nats.Subscription
 	// openSubs counts the subscriptions whose callbacks may still run.
@@ -146,6 +154,8 @@ func NewServer(cfg *configurations.Config, nc *nats.Conn, store Store, m *metric
 		uncacheable:    newUncacheableKeys(),
 		lines:          cache.New(mebibytes(cfg.Db.ManifestCacheMb), sizeOfLineState),
 		queues:         queues,
+		lineReads:      make(chan lineReadJob, cfg.Db.LineReaders),
+		stopping:       make(chan struct{}),
 		okBody:         jsonBody(StatusResponse{Status: SuccessCode}),
 		shardCountBody: jsonBody(ShardsResponse{ShardCount: cfg.ShardCount}),
 		statusHeaders:  newStatusHeaders(),
@@ -160,7 +170,7 @@ func mebibytes(size int) int64 {
 	return int64(size) << 20
 }
 
-// Start starts the workers and subscribes to the getShardCount subject and to the
+// Start starts the workers and the line readers and subscribes to the getShardCount subject and to the
 // operation subject of every shard in the state.
 // It returns only after the NATS server has seen all subscriptions, so that a
 // subscription the server denies fails the start instead of leaving a shard silently unserved.
@@ -172,6 +182,11 @@ func (s *Server) Start() error {
 	for _, queue := range s.queues {
 		s.workers.Add(1)
 		go s.runWorker(queue)
+	}
+
+	for range s.cfg.Db.LineReaders {
+		s.lineReaders.Add(1)
+		go s.runLineReader()
 	}
 
 	err := s.subscribeAll()
@@ -250,7 +265,8 @@ func (s *Server) subscribe(subject, queueGroup string, handler nats.MsgHandler) 
 // The order matters. First the subscriptions are drained, which stops new messages and
 // lets the callbacks finish (during a NATS outage they are closed without draining).
 // Only then are the worker queues closed, because a callback that sends to a closed
-// queue would panic. Then the workers finish what is queued.
+// queue would panic. Then the workers finish what is queued, and after them the line
+// readers, which end the page they are sending as soon as Shutdown has begun.
 // The NATS connection is left open so the caller can flush the last replies.
 //
 // params:
@@ -263,6 +279,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	// Draining asks the NATS server to stop sending and then delivers what is pending.
 	// Without a connection there is nobody to ask: nats.go would wait ten seconds for
 	// an answer, and replies could not be sent anyway. Then the subscriptions are just closed.
+	close(s.stopping)
 	connected := s.nc.IsConnected()
 	for _, sub := range s.subs {
 		stop := sub.Unsubscribe
@@ -285,7 +302,23 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if !waitFor(ctx, &s.workers) {
 		return fmt.Errorf("shutdown limit reached while workers were still busy, %d requests left in queues", s.queued())
 	}
+
+	// No worker is left that could hand over another line read
+	close(s.lineReads)
+	if !waitFor(ctx, &s.lineReaders) {
+		return fmt.Errorf("shutdown limit reached while line reads were still being served, %d left in the queue", len(s.lineReads))
+	}
 	return nil
+}
+
+// isStopping reports whether Shutdown has begun.
+func (s *Server) isStopping() bool {
+	select {
+	case <-s.stopping:
+		return true
+	default:
+		return false
+	}
 }
 
 // queued returns the number of requests waiting in worker queues.
@@ -337,13 +370,21 @@ func (s *Server) runWorker(queue <-chan request) {
 	for req := range queue {
 		s.metrics.Queued.Dec()
 		s.metrics.InFlight.Inc()
-		resp := s.process(req)
-		s.reply(req, resp)
-		// The client has its answer. Now there is time for the hint of the next cold start.
-		if resp.position > 0 && resp.position%manifestInterval == 0 {
-			s.saveManifest(req, resp.position)
-		}
+		s.serve(req)
 		s.metrics.InFlight.Dec()
+	}
+}
+
+// serve is what a worker does with one request: carry it out, answer it, and then
+// whatever is left to do for it that the client does not have to wait for.
+func (s *Server) serve(req request) {
+	resp := s.process(req)
+	if !resp.handedOver {
+		s.reply(req, resp)
+	}
+	// The client has its answer. Now there is time for the hint of the next cold start.
+	if resp.position > 0 && resp.position%manifestInterval == 0 {
+		s.saveManifest(req, resp.position)
 	}
 }
 

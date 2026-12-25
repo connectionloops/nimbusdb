@@ -262,6 +262,15 @@ func (f *fakeStore) put(key, data string) {
 	f.writes = f.writes[:len(f.writes)-1]
 }
 
+// remove deletes an object directly.
+func (f *fakeStore) remove(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.objects, key)
+	delete(f.etags, key)
+	delete(f.attempts, key)
+}
+
 // clearCalls forgets the calls made so far.
 func (f *fakeStore) clearCalls() {
 	f.mu.Lock()

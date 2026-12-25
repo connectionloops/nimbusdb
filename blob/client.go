@@ -75,15 +75,17 @@ func newMinioCore(cfg *configurations.Config, transport *http.Transport, retries
 }
 
 // newTransport returns the HTTP transport of the MinIO library with a connection pool
-// that fits the workers. Every worker can have one storage request in flight; with the
-// default of the library most requests would pay for a new connection once there are
-// more workers than idle connections. The limit for all hosts together is raised with
-// it where needed, because the lower of the two limits counts.
+// that fits the server. Every worker can have one storage request in flight, and every
+// line reader as many as it fetches objects at the same time; with the default of the
+// library most requests would pay for a new connection once there are more requests in
+// flight than idle connections. The limit for all hosts together is raised with it
+// where needed, because the lower of the two limits counts.
 func newTransport(cfg *configurations.Config) (*http.Transport, error) {
 	transport, err := minio.DefaultTransport(cfg.Blob.UseSSL)
 	if transport != nil {
-		transport.MaxIdleConnsPerHost = cfg.Db.WorkerCount
-		transport.MaxIdleConns = max(transport.MaxIdleConns, cfg.Db.WorkerCount)
+		connections := cfg.Db.WorkerCount + cfg.Db.LineReaders*cfg.Db.MaxConcurrentReads
+		transport.MaxIdleConnsPerHost = connections
+		transport.MaxIdleConns = max(transport.MaxIdleConns, connections)
 	}
 	return transport, err
 }

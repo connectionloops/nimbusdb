@@ -30,8 +30,6 @@ const (
 	ErrorCodeTooLarge = 413
 	// ErrorCodeInternalServerError means an unexpected failure or a recovered panic (500).
 	ErrorCodeInternalServerError = 500
-	// ErrorCodeNotImplemented is the answer to collection operations (501).
-	ErrorCodeNotImplemented = 501
 	// ErrorCodeUnavailable means busy, too late or storage unreachable; retry with backoff (503).
 	ErrorCodeUnavailable = 503
 )
@@ -64,6 +62,8 @@ var (
 	errFileCharacters   = errors.New("invalid 'fileName' header: contains a control character or a backslash")
 	errFileSegments     = errors.New("invalid 'fileName' header: contains an empty, '.' or '..' path segment")
 	errFileReserved     = errors.New("invalid 'fileName' header: 'manifest.json' and digits followed by '.bin' are reserved path segments")
+	errInvalidFrom      = errors.New("invalid 'from' header: must be a position from 1, in plain digits without sign or leading zero")
+	errInvalidLimit     = errors.New("invalid 'limit' header: must be a number from 1 to 1000, in plain digits without sign or leading zero")
 	errInvalidOverwrite = errors.New("invalid 'overwrite' header: must be true or false")
 	errWrongShard       = errors.New("wrong shard for this 'fileName' header: the shard id is XXH64 of the file name, " +
 		"without its leading slash, modulo the shard count, calculated with unsigned numbers")
@@ -75,6 +75,9 @@ type response struct {
 	status int
 	// position is the place a successful line write gave its object, 0 for everything else.
 	position int64
+	// handedOver is true when a worker has passed the request on to a line reader.
+	// There is nothing to send then: the line reader answers.
+	handedOver bool
 	// body is the reply body: object data for a successful read, JSON otherwise.
 	body []byte
 }
@@ -104,7 +107,7 @@ func jsonBody(value any) []byte {
 func newStatusHeaders() map[int]nats.Header {
 	statuses := []int{
 		SuccessCode, ErrorCodeBadRequest, ErrorCodeForbidden, ErrorCodeNotFound, ErrorCodeConflict, ErrorCodeTooLarge,
-		ErrorCodeInternalServerError, ErrorCodeNotImplemented, ErrorCodeUnavailable,
+		ErrorCodeInternalServerError, ErrorCodeUnavailable,
 	}
 	headers := make(map[int]nats.Header, len(statuses))
 	for _, status := range statuses {
@@ -167,7 +170,42 @@ func ExtractShardOperationHeaders(msg *nats.Msg) (ShardOperationHeaders, error) 
 		headers.Overwrite = owStr == "true"
 	}
 
+	// --- from and limit (line reads only; ignored by every other operation) ---
+	if op == LineRead {
+		from, ok := parsePosition(h.Get("from"), 1)
+		if !ok {
+			return headers, errInvalidFrom
+		}
+		limit, ok := parsePosition(h.Get("limit"), DefaultLineReadLimit)
+		if !ok || limit > DefaultLineReadLimit {
+			return headers, errInvalidLimit
+		}
+		headers.From, headers.Limit = from, int(limit)
+	}
+
 	return headers, nil
+}
+
+// parsePosition reads a header that holds a whole number from 1.
+// Only plain decimal digits are accepted: no sign, no leading zero, no spaces. Like
+// for the type header, every implementation of the API then accepts the same values.
+//
+// params:
+//   - text: The value of the header
+//   - missing: The number to return for an empty value, which means the header is not set
+//
+// return:
+//   - int64: The number, at least 1
+//   - bool: False if the value is not such a number or too large to hold
+func parsePosition(text string, missing int64) (int64, bool) {
+	if text == "" {
+		return missing, true
+	}
+	if text[0] < '1' || text[0] > '9' {
+		return 0, false
+	}
+	number, err := strconv.ParseInt(text, 10, 64)
+	return number, err == nil
 }
 
 // normaliseFileName validates an object name and returns the form used for storage.

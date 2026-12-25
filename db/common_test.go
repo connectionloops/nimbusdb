@@ -15,31 +15,31 @@ func TestExtractShardOperationHeaders_Valid(t *testing.T) {
 		want    ShardOperationHeaders
 	}{
 		{"write", []string{"type", "0", "bucketName", "my-bucket", "fileName", "dir/file"},
-			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true}},
+			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true, 0, 0}},
 		{"write with leading slash", []string{"type", "0", "bucketName", "my-bucket", "fileName", "/dir/file"},
-			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true}},
+			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true, 0, 0}},
 		{"write overwrite true", []string{"type", "0", "bucketName", "my-bucket", "fileName", "f", "overwrite", "true"},
-			ShardOperationHeaders{PointWrite, "f", "my-bucket", true}},
+			ShardOperationHeaders{PointWrite, "f", "my-bucket", true, 0, 0}},
 		{"write overwrite false", []string{"type", "0", "bucketName", "my-bucket", "fileName", "f", "overwrite", "false"},
-			ShardOperationHeaders{PointWrite, "f", "my-bucket", false}},
+			ShardOperationHeaders{PointWrite, "f", "my-bucket", false, 0, 0}},
 		{"read", []string{"type", "1", "bucketName", "my-bucket", "fileName", "f"},
-			ShardOperationHeaders{PointRead, "f", "my-bucket", true}},
+			ShardOperationHeaders{PointRead, "f", "my-bucket", true, 0, 0}},
 		{"read ignores overwrite", []string{"type", "1", "bucketName", "my-bucket", "fileName", "f", "overwrite", "nonsense"},
-			ShardOperationHeaders{PointRead, "f", "my-bucket", true}},
+			ShardOperationHeaders{PointRead, "f", "my-bucket", true, 0, 0}},
 		{"line write", []string{"type", "2", "bucketName", "my-bucket", "fileName", "/visits/42"},
-			ShardOperationHeaders{LineWrite, "visits/42", "my-bucket", true}},
+			ShardOperationHeaders{LineWrite, "visits/42", "my-bucket", true, 0, 0}},
 		{"line write ignores overwrite", []string{"type", "2", "bucketName", "my-bucket", "fileName", "f", "overwrite", "maybe"},
-			ShardOperationHeaders{LineWrite, "f", "my-bucket", true}},
+			ShardOperationHeaders{LineWrite, "f", "my-bucket", true, 0, 0}},
 		{"line read", []string{"type", "3", "bucketName", "my-bucket", "fileName", "f"},
-			ShardOperationHeaders{LineRead, "f", "my-bucket", true}},
+			ShardOperationHeaders{LineRead, "f", "my-bucket", true, 1, 1000}},
 		{"unicode name", []string{"type", "1", "bucketName", "my-bucket", "fileName", "dir/日本語 file.txt"},
-			ShardOperationHeaders{PointRead, "dir/日本語 file.txt", "my-bucket", true}},
+			ShardOperationHeaders{PointRead, "dir/日本語 file.txt", "my-bucket", true, 0, 0}},
 		{"dots inside segments", []string{"type", "1", "bucketName", "my.bucket", "fileName", "a.b/..c/d../.e"},
-			ShardOperationHeaders{PointRead, "a.b/..c/d../.e", "my.bucket", true}},
+			ShardOperationHeaders{PointRead, "a.b/..c/d../.e", "my.bucket", true, 0, 0}},
 		{"white space around a name", []string{"type", "1", "bucketName", "my-bucket", "fileName", " a "},
-			ShardOperationHeaders{PointRead, " a ", "my-bucket", true}},
+			ShardOperationHeaders{PointRead, " a ", "my-bucket", true, 0, 0}},
 		{"longest name", []string{"type", "1", "bucketName", "my-bucket", "fileName", "/" + strings.Repeat("a", 1000)},
-			ShardOperationHeaders{PointRead, strings.Repeat("a", 1000), "my-bucket", true}},
+			ShardOperationHeaders{PointRead, strings.Repeat("a", 1000), "my-bucket", true, 0, 0}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -134,10 +134,11 @@ func TestExtractShardOperationHeaders_Invalid(t *testing.T) {
 // file of ours must fit into the 1024 bytes that S3 allows for a path.
 func TestLayout(t *testing.T) {
 	paths := map[string]string{
-		pointObject("visits/42"):         "visits/42/0.bin",
-		lineObject("visits/42", 1):       "visits/42/0000000001.bin",
-		lineObject("visits/42", 1234567): "visits/42/0001234567.bin",
-		manifestObject("visits/42"):      "visits/42/manifest.json",
+		pointObject("visits/42"):            "visits/42/0.bin",
+		lineObject("visits/42", 1):          "visits/42/0000000001.bin",
+		lineObject("visits/42", 1234567):    "visits/42/0001234567.bin",
+		lineObject("visits/42", 9999999999): "visits/42/9999999999.bin",
+		manifestObject("visits/42"):         "visits/42/manifest.json",
 	}
 	for got, want := range paths {
 		if got != want {
@@ -198,7 +199,7 @@ func TestNewStatusHeaders_CoversEveryStatus(t *testing.T) {
 	headers := newStatusHeaders()
 	for status, want := range map[int]string{
 		SuccessCode: "200", ErrorCodeBadRequest: "400", ErrorCodeForbidden: "403", ErrorCodeNotFound: "404", ErrorCodeConflict: "409",
-		ErrorCodeTooLarge: "413", ErrorCodeInternalServerError: "500", ErrorCodeNotImplemented: "501", ErrorCodeUnavailable: "503",
+		ErrorCodeTooLarge: "413", ErrorCodeInternalServerError: "500", ErrorCodeUnavailable: "503",
 	} {
 		if got := headers[status].Get(StatusHeader); got != want {
 			t.Errorf("header for %d = %q, want %q", status, got, want)
