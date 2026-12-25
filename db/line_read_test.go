@@ -69,8 +69,12 @@ func TestLineRead_FromBehindTheEnd(t *testing.T) {
 	h := startHarness(t, nil)
 	h.fill("k", 1, 5)
 
+	// The first position behind the end is where a client waits for more: reading
+	// from there costs one look at that position and no search for the end.
 	h.assertPage(" | 200 next=6 end=true", "k", "from", "6")
+	assertMetric(t, h.metrics, `nimbusdb_line_end_searches_total 1`)
 	h.assertPage(" | 200 next=6 end=true", "k", "from", "7")
+	assertMetric(t, h.metrics, `nimbusdb_line_end_searches_total 2`)
 	h.assertPage(" | 200 next=6 end=true", "k", "from", "100")
 	h.assertPage(" | 200 next=6 end=true", "k", "from", "9223372036854775807")
 }
