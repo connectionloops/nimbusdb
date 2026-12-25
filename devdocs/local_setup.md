@@ -181,6 +181,13 @@ you changed `SHARD_COUNT`, [calculate the shard](api.md#how-to-calculate-the-sha
 Use the helper from the [API doc](api.md#trying-it-out), which ignores your selected context. Also unset `NATS_CREDS`
 for the CLI: it expects a path there, NimbusDb expects the content.
 
+**You want to look inside the running container**<br />
+The image is based on Alpine, so it has a shell and the usual small tools:
+
+```bash
+podman compose exec nimbusdb sh
+```
+
 **A second checkout on the same machine**<br />
 Give it a project name and ports of its own, in every shell where you use it. The project name also names the containers, the
 data and the image, so the two do not touch each other:

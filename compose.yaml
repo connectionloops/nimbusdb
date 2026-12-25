@@ -16,7 +16,7 @@ name: nimbusdb
 
 services:
   nats:
-    image: docker.io/library/nats:2.14.11-alpine@sha256:072b45f71237871f0e79137aadfcf3bec7b43dec8419f8aa3318f54f9b78c055
+    image: docker.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
     command: ["nats-server", "--config", "/etc/nats/nats.conf"]
     environment:
       NATS_MAX_PAYLOAD: ${NATS_MAX_PAYLOAD:-1048576}
@@ -95,7 +95,7 @@ services:
 
   # Only started with `--profile metrics`.
   prometheus:
-    image: docker.io/prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9
+    image: docker.io/prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     profiles: ["metrics"]
     volumes:
       - ./deploy/compose/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z
