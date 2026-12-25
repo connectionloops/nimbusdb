@@ -85,8 +85,8 @@ func (c *Client) Head(ctx context.Context, bucketName, fileName string) (string,
 }
 
 // Write writes a byte array to a file in MinIO, replacing the file if it exists.
-// The request is sent once and never retried. After ErrUnavailable the caller may
-// call again, but must then reckon with the first request arriving later.
+// The request is sent once and never retried. After ErrUnavailable the object may
+// have been written, or may still be written later.
 //
 // params:
 //   - ctx: Context for the operation

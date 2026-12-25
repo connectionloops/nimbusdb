@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	// maxRetries is how often the MinIO client tries a read that failed in a retryable way.
-	// The library default of 10 keeps a worker busy long after its request has timed out.
+	// maxRetries is how often the MinIO client tries a GET or a HEAD that failed in a
+	// retryable way. The library default of 10 keeps a worker busy long after its
+	// request has timed out. Writes are not tried again at all, see writeClient.
 	maxRetries = 3
 	// noRetries is the value of the MinIO client for "try once".
 	noRetries = 1
@@ -38,8 +39,11 @@ type Client struct {
 	//     "already exists" for a create that succeeded;
 	//   - a plain write would look finished, while its first try can still arrive at
 	//     the object store after a newer write and put the older content back.
-	// Without retries the lost answer is reported as what it is: unknown. Whoever
-	// wants to try again does so knowingly.
+	// Without retries the lost answer is reported as what it is: unknown. NimbusDb
+	// passes that on to its client and never sends a write a second time itself.
+	// Go's HTTP transport does not either: it only repeats a request by itself that
+	// it takes for repeatable, and a PUT without an Idempotency-Key header is not,
+	// unless not one byte of it was written to the connection.
 	writeClient *minio.Core
 }
 

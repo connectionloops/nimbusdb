@@ -87,9 +87,6 @@ type Server struct {
 	// fillPointsFrom is the time from which point reads may fill the point cache. It is
 	// set by Start and only read afterwards.
 	fillPointsFrom time.Time
-	// writeRetryPause is the longest pause between two tries of a point write.
-	// It is a field so that tests do not have to wait.
-	writeRetryPause time.Duration
 
 	// points caches point objects, see point.go.
 	points *cache.Cache[[]byte]
@@ -149,23 +146,22 @@ func NewServer(cfg *configurations.Config, nc *nats.Conn, store Store, m *metric
 		queues[i] = make(chan request, cfg.Db.WorkerQueueSize)
 	}
 	s := &Server{
-		cfg:             cfg,
-		nc:              nc,
-		store:           store,
-		metrics:         m,
-		state:           state,
-		shardCount:      uint64(cfg.ShardCount),
-		now:             time.Now,
-		writeRetryPause: defaultWriteRetryPause,
-		points:          cache.New(mebibytes(cfg.Db.PointCacheMb), func(object []byte) int { return len(object) }),
-		uncacheable:     newUncacheableKeys(),
-		lines:           cache.New(mebibytes(cfg.Db.ManifestCacheMb), sizeOfLineState),
-		queues:          queues,
-		lineReads:       make(chan lineReadJob, cfg.Db.LineReaders),
-		stopping:        make(chan struct{}),
-		okBody:          jsonBody(StatusResponse{Status: SuccessCode}),
-		shardCountBody:  jsonBody(ShardsResponse{ShardCount: cfg.ShardCount}),
-		statusHeaders:   newStatusHeaders(),
+		cfg:            cfg,
+		nc:             nc,
+		store:          store,
+		metrics:        m,
+		state:          state,
+		shardCount:     uint64(cfg.ShardCount),
+		now:            time.Now,
+		points:         cache.New(mebibytes(cfg.Db.PointCacheMb), func(object []byte) int { return len(object) }),
+		uncacheable:    newUncacheableKeys(),
+		lines:          cache.New(mebibytes(cfg.Db.ManifestCacheMb), sizeOfLineState),
+		queues:         queues,
+		lineReads:      make(chan lineReadJob, cfg.Db.LineReaders),
+		stopping:       make(chan struct{}),
+		okBody:         jsonBody(StatusResponse{Status: SuccessCode}),
+		shardCountBody: jsonBody(ShardsResponse{ShardCount: cfg.ShardCount}),
+		statusHeaders:  newStatusHeaders(),
 	}
 	// The count of dropped messages lives in the subscriptions, so the metrics read it from here.
 	m.SetDroppedSource(s.Dropped)

@@ -63,7 +63,7 @@ func TestPointCache_LateWriteAfterARestartIsNotHidden(t *testing.T) {
 
 	m.fake.HoldPuts(func(r *http.Request) bool { return isPointFile(r, key) })
 	if status, body := m.do(m.request(home, "0", key, "A")); status != ErrorCodeUnavailable {
-		t.Fatalf("write of A, held back on all tries = %d %s, want 503", status, body)
+		t.Fatalf("write of A, held back on its way = %d %s, want 503", status, body)
 	}
 	m.fake.HoldPuts(nil)
 	if status, body := m.do(m.request(home, "0", key, "B")); status != SuccessCode {
@@ -75,8 +75,8 @@ func TestPointCache_LateWriteAfterARestartIsNotHidden(t *testing.T) {
 	if got := read(); got != "B" {
 		t.Fatalf("read after the restart = %q, want B", got)
 	}
-	if released := m.fake.ReleaseHeld(); released != pointWriteTries {
-		t.Fatalf("%d held writes arrived, want the %d tries of A", released, pointWriteTries)
+	if released := m.fake.ReleaseHeld(); released != 1 {
+		t.Fatalf("%d held writes arrived, want the one PUT of A", released)
 	}
 	if got := read(); got != "A" {
 		t.Errorf("read = %q, but the object store has A now", got)

@@ -467,6 +467,53 @@ func TestWriteIfAbsent_IsNotRetriedOnServerErrors(t *testing.T) {
 	}
 }
 
+// Go's HTTP transport repeats a request by itself when a connection it took from its
+// pool turns out to be dead, but only a request it takes for repeatable: a GET or a
+// HEAD, or one with an Idempotency-Key header. A PUT of ours must never be one of
+// them, or a write would be sent twice without anybody knowing. So every kind of
+// write is sent here on a connection that was used before, the object store carries
+// it out and hangs up without an answer, which is exactly when the transport would
+// try again, and the object store must have seen it once.
+func TestWrites_AreNotRepeatedByTheTransport(t *testing.T) {
+	writes := map[string]func(client *Client) error{
+		"Write":         func(c *Client) error { return c.Write(context.Background(), "bucket", "key", []byte("x")) },
+		"WriteIfAbsent": func(c *Client) error { return c.WriteIfAbsent(context.Background(), "bucket", "key", []byte("x")) },
+		"Create":        func(c *Client) error { return c.Create(context.Background(), "bucket", "key", []byte("x"), "attempt") },
+		"Replace": func(c *Client) error {
+			_, err := c.Replace(context.Background(), "bucket", "key", []byte("x"), "")
+			return err
+		},
+	}
+	for name, write := range writes {
+		t.Run(name, func(t *testing.T) {
+			client, fake := newTestClient(t)
+			// The connection is in the pool after this, and the bucket lookup is done
+			if err := client.Write(context.Background(), "bucket", "warm-up", []byte("x")); err != nil {
+				t.Fatalf("Write failed: %v", err)
+			}
+
+			var puts atomic.Int32
+			var idempotent atomic.Bool
+			count := countPuts(&puts)
+			fake.LoseAnswers(func(r *http.Request) bool {
+				if r.Header.Get("Idempotency-Key") != "" || r.Header.Get("X-Idempotency-Key") != "" {
+					idempotent.Store(true)
+				}
+				return count(r)
+			})
+			if err := write(client); !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("error = %v, want ErrUnavailable for the lost answer", err)
+			}
+			if puts.Load() != 1 {
+				t.Errorf("the object store received the write %d times, want once", puts.Load())
+			}
+			if idempotent.Load() {
+				t.Error("the write carries an idempotency header, which allows the transport to send it again")
+			}
+		})
+	}
+}
+
 // A plain write is not sent again by the client either. If it were, the caller would
 // see a success and never learn that an earlier try may still arrive.
 func TestWrite_IsNotRetriedAfterALostAnswer(t *testing.T) {

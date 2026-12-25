@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -32,9 +33,12 @@ import (
 //   - A line read returns consecutive positions from where it was asked to start, each
 //     with the content the object store has there; it reports the end only where the
 //     line ends, and it does not stop early without saying why.
-//   - A point read returns what the object store holds at that moment. That is
-//     stronger than "not older than the last acknowledged write": it also holds after
-//     a write that arrived late has replaced a newer one.
+//   - A point read returns what the object store holds at that moment.
+//   - The object store holds the point object of the last write that was carried out
+//     for sure: acknowledged, or stored with its answer lost. Only a write that was
+//     held back on its way can replace it when it arrives, and the client of that
+//     write was told that its outcome is unknown. Nothing else arrives late, because
+//     the server sends every write once.
 //
 //   - A manifest that names a file that does not exist, as after a restore of files
 //     that are older than the manifest, is put right by later writes.
@@ -81,10 +85,11 @@ type model struct {
 	// sent holds the body of every line object that was sent, acknowledged or not.
 	sent map[string]bool
 	// pointValue is the last acknowledged value of the point object of a key, and
-	// pointKnown is false once a write of the key had no definite outcome: from then
-	// on only the object store says what the value is.
+	// pointHeld holds the values of its writes that are held back on their way: their
+	// clients were told that the outcome is unknown, and any of them may replace the
+	// value when it arrives.
 	pointValue map[string]string
-	pointKnown map[string]bool
+	pointHeld  map[string][]string
 	// ahead is how far the clock of the servers is ahead of the real one, in
 	// nanoseconds. Only the model moves it, between two requests.
 	ahead atomic.Int64
@@ -123,7 +128,6 @@ func (m *model) start(slot *modelServer) {
 	if err != nil {
 		m.t.Fatalf("NewServer failed: %v", err)
 	}
-	server.writeRetryPause = time.Millisecond
 	server.now = m.now
 	if err := server.Start(); err != nil {
 		m.t.Fatalf("Start failed: %v", err)
@@ -143,8 +147,7 @@ func (m *model) now() time.Time {
 // before the clock moves. Within the delay it may arrive whenever it likes.
 func (m *model) advance(d time.Duration) {
 	if m.heldAcrossRestart {
-		m.fake.ReleaseHeld()
-		m.heldAcrossRestart = false
+		m.release()
 	}
 	m.ahead.Add(int64(d))
 }
@@ -166,7 +169,7 @@ func newModel(t *testing.T, seed uint64) *model {
 	m := &model{
 		t: t, random: rand.New(rand.NewPCG(seed, 0)), fake: s3fake.New(),
 		acknowledged: make(map[string]int64), sent: make(map[string]bool),
-		pointValue: make(map[string]string), pointKnown: make(map[string]bool), restored: make(map[int]bool), counts: make(map[string]int),
+		pointValue: make(map[string]string), pointHeld: make(map[string][]string), restored: make(map[int]bool), counts: make(map[string]int),
 	}
 	t.Cleanup(m.fake.Close)
 	m.fake.CreateBucket(modelBucket)
@@ -183,9 +186,6 @@ func newModel(t *testing.T, seed uint64) *model {
 			m.stop(slot)
 		}
 	})
-	for i := range modelKeys {
-		m.pointKnown[modelKey(i)] = true
-	}
 	return m
 }
 
@@ -280,35 +280,60 @@ func (m *model) pointWrite(keyIndex int) {
 	m.sequence++
 	value := fmt.Sprintf("point-%d", m.sequence)
 	overwrite := m.pick("true", "false")
-	// The server tries a plain write three times. A fault hits either all tries, so
-	// that the client is told of it, or only the first one, so that the client sees
-	// a success: the dangerous case, because the first try may still arrive.
-	fault := m.pick("", "lose", "hold", "lose", "hold")
-	onlyFirst := overwrite == "true" && fault != "" && m.random.IntN(2) == 0
-	var tries atomic.Int32
+	fault := m.pick("", "lose", "hold")
 	_, existed := m.storedPoint(key)
-	disarm := m.arm(fault, func(r *http.Request) bool {
-		return isPointFile(r, key) && (tries.Add(1) == 1 || !onlyFirst)
-	})
+	disarm := m.arm(fault, func(r *http.Request) bool { return isPointFile(r, key) })
 	status, body := m.do(m.request(m.homeServer(keyIndex), "0", key, value, "overwrite", overwrite))
 	disarm()
 
 	switch {
 	case status == SuccessCode && fault == "":
+		// From now on this is the value, until the next write is sent. Only a write
+		// whose client was told that its outcome is unknown can still change it.
 		m.pointValue[key] = value
-	case status == SuccessCode && onlyFirst:
-		// Stored for now, but a try that was held back can replace newer content later
-		m.pointValue[key] = value
-		m.pointKnown[key] = m.pointKnown[key] && fault != "hold"
-	case status == ErrorCodeConflict && overwrite == "false" && existed:
+	case status == ErrorCodeConflict && overwrite == "false" && existed && fault == "":
 		// Refused for sure: nothing has changed
-	case status == ErrorCodeUnavailable && fault != "" && !onlyFirst:
-		m.pointKnown[key] = false
+	case status == ErrorCodeUnavailable && fault == "hold":
+		m.pointHeld[key] = append(m.pointHeld[key], value)
+	case status == ErrorCodeUnavailable && fault == "lose":
+		// The object store has carried the write out and only its answer got lost.
+		// A create-only write was carried out if there was nothing to keep.
+		if overwrite == "true" || !existed {
+			m.pointValue[key] = value
+		}
 	default:
 		m.t.Fatalf("point write of %s (overwrite %s, fault %q, existed %t) = %d %s", key, overwrite, fault, existed, status, body)
 	}
-	if overwrite == "false" && existed && fault == "" && status != ErrorCodeConflict {
-		m.t.Fatalf("create-only point write of the existing %s = %d %s, want 409", key, status, body)
+}
+
+// checkStoredPoint checks the promise for the point object of a key against the object
+// store: it holds the object of the last write that was carried out for sure. Nothing
+// that arrives late may change that, because nothing is ever sent twice; the writes
+// that are held back are the exception, and their clients were told.
+func (m *model) checkStoredPoint(key string) {
+	m.t.Helper()
+	stored, _ := m.storedPoint(key)
+	if stored != m.pointValue[key] {
+		m.t.Fatalf("the object store has %q for %s, want %q from the last write that was carried out",
+			stored, key, m.pointValue[key])
+	}
+}
+
+// release lets everything arrive that the object store holds back. A held point
+// write replaces the value then; which of several held writes of a key comes last
+// is up to the object store, but it must be one of them.
+func (m *model) release() {
+	m.t.Helper()
+	m.fake.ReleaseHeld()
+	m.heldAcrossRestart = false
+	for key, held := range m.pointHeld {
+		stored, _ := m.storedPoint(key)
+		if stored != m.pointValue[key] && !slices.Contains(held, stored) {
+			m.t.Fatalf("after the held writes %v of %s arrived the object store has %q; before it had %q",
+				held, key, stored, m.pointValue[key])
+		}
+		m.pointValue[key] = stored
+		delete(m.pointHeld, key)
 	}
 }
 
@@ -323,10 +348,7 @@ func (m *model) pointRead(keyIndex int) {
 	default:
 		m.t.Fatalf("point read of %s = %d %q, the object store has %q (exists %t)", key, status, body, stored, exists)
 	}
-	if m.pointKnown[key] && exists && stored != m.pointValue[key] {
-		m.t.Fatalf("the object store has %q for %s, the last acknowledged write was %q and no write had an unknown outcome",
-			stored, key, m.pointValue[key])
-	}
+	m.checkStoredPoint(key)
 }
 
 // lineWrite adds an object to the line of a key through a random server, sometimes with a fault.
@@ -559,8 +581,7 @@ func (m *model) step() {
 	case "point read":
 		m.pointRead(keyIndex)
 	case "release":
-		m.fake.ReleaseHeld()
-		m.heldAcrossRestart = false
+		m.release()
 	case "advance":
 		m.advance(time.Duration(m.random.Int64N(int64(modelCacheDelay))))
 	case "restore":
@@ -594,7 +615,7 @@ func TestModel(t *testing.T) {
 		}
 	}
 	// What was held back arrives at last, and nothing may break by it
-	m.fake.ReleaseHeld()
+	m.release()
 	m.checkEverything()
 	for keyIndex := range modelKeys {
 		m.pointRead(keyIndex)

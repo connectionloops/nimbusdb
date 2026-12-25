@@ -6,16 +6,6 @@ import (
 	"NimbusDb/metrics"
 	"context"
 	"errors"
-	"math/rand/v2"
-	"time"
-)
-
-const (
-	// pointWriteTries is how often a plain point write is sent at most.
-	pointWriteTries = 3
-	// defaultWriteRetryPause is the longest pause between two tries of a point write.
-	// It gives a short trouble on the way to the object store time to pass.
-	defaultWriteRetryPause = 50 * time.Millisecond
 )
 
 // The point cache keeps whole point objects in memory, so that reading an object again
@@ -30,9 +20,15 @@ const (
 //  3. A write that ends without a definite answer may still reach the object store at
 //     any later time, even after newer writes. From then on nothing read for that key
 //     can be trusted to stay true, so the key is never cached again by this process.
-//     This is also why no write is ever repeated without this code knowing: the
-//     storage client sends every write once, and the repetition of plain writes
-//     happens here, after the key has been marked.
+//
+// No write is ever sent twice, neither here nor by the storage client. A server that
+// repeats write A and answers it with success has told nobody that the first try of A
+// can still arrive: when it does, after a newer write B that was acknowledged too, the
+// object store holds the older of two acknowledged writes. With one try per request
+// the client of A gets a 503 and knows. What this server promises for a key follows:
+// as long as no write to it ended with 503 or without a reply, a read returns the
+// object of the last acknowledged write.
+//
 //  4. The marks of rule 3 are gone when the process ends, but a write it has sent may
 //     arrive after the next process has started. So a server puts nothing into the
 //     cache until db.pointCacheDelay has passed since its start. Until then every read
@@ -69,15 +65,15 @@ func (s *Server) pointWrite(ctx context.Context, req request) response {
 	}()
 
 	var err error
+	operation := metrics.StorageWrite
+	started := s.now()
 	if req.headers.Overwrite {
-		err = s.writeWithRetries(ctx, bucketName, key, data)
+		err = s.store.Write(ctx, bucketName, pointObject(key), data)
 	} else {
-		// A create-only write is sent once. A second try could not tell the object of
-		// the first from one that was there before.
-		started := s.now()
+		operation = metrics.StorageWriteIfAbsent
 		err = s.store.WriteIfAbsent(ctx, bucketName, pointObject(key), data)
-		s.observeStorage(metrics.StorageWriteIfAbsent, started, err)
 	}
+	s.observeStorage(operation, started, err)
 	definite = isDefinite(err)
 
 	_, status, description := classifyStorageError(err)
@@ -88,56 +84,6 @@ func (s *Server) pointWrite(ctx context.Context, req request) response {
 
 	s.metrics.ObservePayload(metrics.OperationWrite, len(data))
 	return response{status: SuccessCode, body: s.okBody}
-}
-
-// writeWithRetries writes a point object and tries again when the object store gave
-// no definite answer, so that a short trouble does not reach the client.
-// Before every further try the key is marked as never to be cached again: the try
-// that got no answer may still arrive, at any time, also after this write and after
-// newer ones have succeeded.
-//
-// params:
-//   - ctx: Carries the deadline of the request, which also ends the pauses
-//
-// return:
-//   - error: The answer to the last try, nil if one try succeeded
-func (s *Server) writeWithRetries(ctx context.Context, bucketName, key string, data []byte) error {
-	var err error
-	for try := 1; ; try++ {
-		started := s.now()
-		err = s.store.Write(ctx, bucketName, pointObject(key), data)
-		s.observeStorage(metrics.StorageWrite, started, err)
-		if !isWorthAnotherTry(err) {
-			return err
-		}
-		s.neverCacheAgain(bucketName, key)
-		if try == pointWriteTries || !pause(ctx, s.writeRetryPause) {
-			return err
-		}
-	}
-}
-
-// isWorthAnotherTry reports whether a point write may succeed when it is sent again.
-// A definite answer stays the same, and so does the refusal of a name.
-func isWorthAnotherTry(err error) bool {
-	return !isDefinite(err) && !errors.Is(err, blob.ErrInvalidName)
-}
-
-// pause waits for a random time between half of longest and longest. Random, so that
-// writers that failed together do not all come back together.
-//
-// return:
-//   - bool: False if the context ended, before or during the pause
-func pause(ctx context.Context, longest time.Duration) bool {
-	half := longest / 2
-	// The random part only spreads the load; nobody gains anything by guessing it.
-	timer := time.NewTimer(half + rand.N(half+1)) //nolint:gosec // not a secret
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-	case <-ctx.Done():
-	}
-	return ctx.Err() == nil
 }
 
 // neverCacheAgain marks a key whose content in the object store can change at any
