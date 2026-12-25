@@ -1,6 +1,18 @@
 # Configuration
 
-How to configure a NimbusDb instance: settings, command-line arguments, secrets and permissions.
+How to configure a NimbusDb instance: settings, command-line arguments, secrets and permissions. The words bucket,
+shard and subject are explained in the [concepts](api.md#concepts) of the API.
+
+## What you have to set
+
+Most settings have a default. To start, NimbusDb needs to know:
+
+- **Where the object store is, and a key for it:** `blob.endpoint`, `blob.accessKeyID` and `blob.secretAccessKey`. These have no
+  default. The key needs [permissions](#minio-permissions) for your buckets.
+- **Where NATS is, and how to log in:** `nats.url`, and `nats.creds` if your NATS server uses creds files.
+- **Whether the object store uses HTTPS:** set `blob.useSSL: true` if it does. The default is plain HTTP.
+
+You also have to [create the buckets](#buckets).
 
 ## Sources
 
@@ -36,10 +48,24 @@ All instances that serve the same subject prefix must use the same `shardCount` 
 
 | YAML | Environment variable | Default | Rule | Meaning |
 | --- | --- | --- | --- | --- |
-| `shardCount` | `SHARD_COUNT` | `16` | 1 to 256 | Number of shards. Clients and server calculate the [shard of a partition key](/devdocs/api.md#shards-and-partition-keys) from it. Decide it once: with another value most keys belong to another shard, and clients that still use the old one are [refused with 400](/devdocs/api.md#when-the-shard-count-changes). |
+| `shardCount` | `SHARD_COUNT` | `16` | 1 to 256 | Number of shards. Clients and server calculate the [shard of a file name](api.md#how-to-calculate-the-shard) from it. See [Choosing the shard count](#choosing-the-shard-count). |
 | `healthPort` | `HEALTH_PORT` | `8080` | 1 to 65535 | Port for `/health`, `/ready` and `/metrics`. In a container set it with `HEALTH_PORT`: the health check of the image reads only that variable, not the YAML file. |
 | `logLevel` | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn` or `error`, in any case | Logs go to stderr: readable text on a terminal, JSON otherwise |
-| `shutdownTimeout` | `SHUTDOWN_TIMEOUT` | `25s` | at least `1ms` | Limit for the whole [shutdown](/devdocs/README.md#shutdown) |
+| `shutdownTimeout` | `SHUTDOWN_TIMEOUT` | `25s` | at least `1ms` | Limit for the whole [shutdown](README.md#shutdown) |
+
+#### Choosing the shard count
+
+The rule is: **more shards than nodes you will ever run.** A node is one running NimbusDb process. 16 is fine to start, and 256
+is the maximum. The rule matters for the planned [distributed mode](README.md#planned-shard-ownership), in which the nodes
+divide the shards among themselves. NimbusDb does not check it.
+
+You can change the shard count later:
+
+- The stored objects do not move, and nothing has to be converted.
+- Restart all instances with the new value. Do not let old and new values run side by side: an instance refuses
+  most requests that were calculated with the other value.
+- Clients that still use the old value get a 400 or "no responders", and then
+  [ask for the new one](api.md#when-the-shard-count-changes).
 
 ### Object store
 
@@ -52,6 +78,9 @@ All instances that serve the same subject prefix must use the same `shardCount` 
 | `blob.deleteMarkerCleanupDelayDays` | `BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS` | `1` | 1 to 365 | Days until delete markers are removed |
 | `blob.nonCurrentVersionCleanupDelayDays` | `BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS` | `1` | 1 to 365 | Days until overwritten versions are removed |
 
+The two cleanup settings are for buckets with *versioning*. Such a bucket keeps the old version when an object is overwritten.
+When an object is deleted, it only gets a *delete marker*, and its versions stay.
+
 > The two cleanup settings have no effect yet. They are applied when NimbusDb creates a bucket, and no request does that so
 > far. See [Buckets](#buckets) for what to do until then.
 
@@ -59,9 +88,9 @@ All instances that serve the same subject prefix must use the same `shardCount` 
 
 | YAML | Environment variable | Default | Rule | Meaning |
 | --- | --- | --- | --- | --- |
-| `nats.url` | `NATS_URL` | `nats://localhost:4222` | valid URLs | One URL, or several separated by commas. The scheme `nats://` can be left out (`nats:4222`), but from the second URL on, one with credentials needs it. |
-| `nats.creds` | `NATS_CREDS` | - | content of a creds file | See [Secrets](#secrets) |
-| `nats.subjectPrefix` | `NATS_SUBJECT_PREFIX` | `nimbus` | tokens of ASCII letters, digits, `_`, `-` and `:`, separated by single dots | Start of all [subjects](/devdocs/api.md) |
+| `nats.url` | `NATS_URL` | `nats://localhost:4222` | valid URLs | One URL, or several separated by commas. The scheme `nats://` can be left out (`nats:4222`), but from the second URL on, one with credentials needs it. For a login with user and password: `nats://user:password@host:4222` |
+| `nats.creds` | `NATS_CREDS` | - | content of a creds file | Login for NATS servers that use [JWT authentication](https://docs.nats.io/learn/security/decentralized-auth). See [Secrets](#secrets). |
+| `nats.subjectPrefix` | `NATS_SUBJECT_PREFIX` | `nimbus` | tokens of ASCII letters, digits, `_`, `-` and `:`, separated by single dots | Start of all [subjects](api.md) |
 
 ### Request processing
 
@@ -71,10 +100,11 @@ All instances that serve the same subject prefix must use the same `shardCount` 
 | `db.workerQueueSize` | `DB_WORKER_QUEUE_SIZE` | `16` | 1 to 65536 | Requests that can wait for each worker. When the queue is full, new ones are refused with 503. |
 | `db.requestTimeout` | `DB_REQUEST_TIMEOUT` | `10s` | at least `1ms` | Time from receipt to reply, including the wait in the queue |
 
-Things to keep in mind when you change them:
+A *worker* carries out one storage operation at a time, and has a queue for the requests that wait for it. See
+[Why workers](README.md#why-workers). Things to keep in mind when you change these settings:
 
 - The workers hold at most `workerCount × (workerQueueSize + 1)` requests, 1088 by default. In the worst case each is as
-  large as the `max_payload` of NATS, so the defaults with 1 MiB messages can need about 1.1 GiB.
+  large as a NATS message can be (`max_payload`), so the defaults with 1 MiB messages can need about 1.1 GiB.
 - `shutdownTimeout` should be longer than `db.requestTimeout`, or a shutdown can cut off running requests.
 - Whatever stops the process should wait longer than `shutdownTimeout` before it kills it. The default fits the 30 s
   of Kubernetes.
@@ -82,7 +112,7 @@ Things to keep in mind when you change them:
 
 ### Example
 
-[`.config.yml`](/.config.yml) holds every setting and works with the local stack.
+[`.config.yml`](../.config.yml) holds every setting and works with the local stack.
 
 ## Command-line arguments
 
@@ -125,30 +155,30 @@ two places only:
 If two groups of clients must not see each other's data, give each its own NimbusDb with its own subject prefix, its own NATS
 permissions and its own MinIO key.
 
-[`deploy/compose/`](/deploy/compose) contains working examples of everything below: `nats.conf` and `storage-policy.json`.
+[`deploy/compose/`](../deploy/compose) contains working examples of everything below: `nats.conf` and `storage-policy.json`.
 
-### NATS
+### NATS permissions
 
 | Who | Subscribe | Publish |
 | --- | --- | --- |
 | NimbusDb | `{prefix}.config.getShardCount` and `{prefix}.shards.*.op` | nothing, plus `allow_responses` for one reply per request |
 | Client | its own inbox | `{prefix}.config.getShardCount` and `{prefix}.shards.*.op` |
 
-- The subscriptions can be narrowed to the queue groups in [the API](/devdocs/api.md):
+- The subscriptions can be narrowed to the queue groups in [the API](api.md):
   `"nimbus.shards.*.op shard-owners"`.
 - NATS lets `allow_responses` expire after 2 minutes by default. Set a longer `ttl` if `db.requestTimeout` is longer.
+- An *inbox* is the private subject on which a client gets its replies. NATS client libraries create it.
 - A client must not be able to subscribe to the shard subjects, or it can answer in place of NimbusDb.
 - By default every client uses inboxes below `_INBOX.`, and a client that may subscribe to `_INBOX.>` can read the replies
   meant for others. Give each application its own inbox prefix.
 - If NATS denies one of its subscriptions, NimbusDb does not start.
 
-### MinIO
+### MinIO permissions
 
 | Action | On | Why |
 | --- | --- | --- |
 | `s3:GetObject` | objects | Reads |
 | `s3:PutObject` | objects | Writes |
-
 
 That is all MinIO needs, and all `storage-policy.json` grants: with these two actions on `arn:aws:s3:::nimbus-*/*` MinIO
 answers "not found" for a missing object and for a missing `nimbus-*` bucket, and "access denied" (403) for every other
@@ -165,6 +195,7 @@ Restrict the resources to the buckets of this instance, for example `arn:aws:s3:
 
 ### Buckets
 
-Create buckets yourself until NimbusDb can do it, with versioning if you want to keep overwritten data for a while. With
-versioning, also set lifecycle rules, otherwise old versions stay forever.
-[`storage-setup.sh`](/deploy/compose/storage-setup.sh) does all of this with `mc`, with the same rules that NimbusDb will use.
+Create [buckets](api.md#bucket) yourself, before the first write. NimbusDb cannot do it yet. Turn on versioning if you want to
+keep overwritten data for a while. With versioning, also set lifecycle rules, which delete old versions after some days.
+Otherwise they stay forever.
+[`storage-setup.sh`](../deploy/compose/storage-setup.sh) does all of this with `mc`, with the same rules that NimbusDb will use.
