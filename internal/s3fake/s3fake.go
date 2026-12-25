@@ -115,6 +115,25 @@ func (s *Server) Put(bucketName, key string, data []byte) {
 	s.store(put{bucketName: bucketName, key: key, data: data})
 }
 
+// Object returns the content of one object.
+//
+// params:
+//   - bucketName: The name of an existing bucket
+//   - key: The object name
+//
+// return:
+//   - []byte: The content
+//   - bool: True if the object exists
+func (s *Server) Object(bucketName, key string) ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stored, exists := s.buckets[bucketName][key]
+	if !exists {
+		return nil, false
+	}
+	return stored.data, true
+}
+
 // Delete removes an object directly, without going through HTTP.
 //
 // params:

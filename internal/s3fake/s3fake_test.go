@@ -176,7 +176,13 @@ func TestHeadAndMetadata(t *testing.T) {
 		t.Errorf("metadata = %v, want only Nimbus-Attempt", got)
 	}
 
+	if data, exists := fake.Object("b", "key"); !exists || string(data) != "data" {
+		t.Errorf("Object = %q, %t, want the data", data, exists)
+	}
 	fake.Delete("b", "key")
+	if _, exists := fake.Object("b", "key"); exists {
+		t.Error("Object finds a deleted object")
+	}
 	expect(t, fake, 404, "NoSuchKey", http.MethodGet, "/b/key", "")
 }
 
