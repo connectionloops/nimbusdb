@@ -1,6 +1,7 @@
 # Metrics
 
-NimbusDb serves metrics in the Prometheus text format at `/metrics` on `healthPort` (default 8080).
+NimbusDb serves metrics in the classic Prometheus text format (`text/plain; version=0.0.4`) at `/metrics` on `healthPort`
+(default 8080). It is not OpenMetrics, not even for a scraper that asks for that.
 
 ## Scraping
 
@@ -36,7 +37,8 @@ open http://localhost:19090               # Prometheus (Linux: xdg-open)
 
 The standard Go (`go_*`) and process (`process_*`) metrics are included. The `go_*` metrics are specific to this
 implementation, which is written in Go: another implementation does not have them, so do not build dashboards or alerts
-that must work for every implementation on them.
+that must work for every implementation on them. Of the process metrics, every implementation has
+`process_resident_memory_bytes` (gauge) and `process_cpu_seconds_total` (counter).
 
 ### Labels
 

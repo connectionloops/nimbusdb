@@ -108,6 +108,8 @@ All on `healthPort`, for GET and HEAD:
 | `/ready` | 200 while NATS is connected and no shutdown is running, otherwise 503. Use it for readiness. |
 | `/metrics` | [Metrics](/devdocs/metrics.md) |
 
+Every other path is answered with 404.
+
 An outage of the object store does not change `/ready`. All instances share the object store, so all of them would be taken
 out at the same moment. The outage shows in 503 replies and in the metrics instead.
 

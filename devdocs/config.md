@@ -16,7 +16,8 @@ The rules:
 - Unknown keys in the YAML file are errors, so a typo cannot go unnoticed. Decimal numbers and a second
   document after `---` are errors too.
 - An empty environment variable counts as unset. Variables that are not listed below are ignored.
-- Durations need a unit: `500ms`, `10s`, `1m30s`.
+- Durations need a unit: `500ms`, `10s`, `1m30s`. The units are `h`, `m`, `s`, `ms`, `us` (or `µs`) and `ns`. Numbers
+  can have decimals (`1.5s`), and there are no spaces.
 - Every value is validated at startup. A problem in the file is reported first. After that, all invalid variables and
   values are reported together. NimbusDb then exits with code 1.
 - An error about a value of the wrong type names the environment variable, or the line in the file, but does not repeat
@@ -56,9 +57,9 @@ All instances that serve the same subject prefix must use the same `shardCount` 
 
 | YAML | Environment variable | Default | Rule | Meaning |
 | --- | --- | --- | --- | --- |
-| `nats.url` | `NATS_URL` | `nats://localhost:4222` | valid URLs | One URL, or several separated by commas. From the second on, a URL with credentials needs its scheme (`nats://`). |
+| `nats.url` | `NATS_URL` | `nats://localhost:4222` | valid URLs | One URL, or several separated by commas. The scheme `nats://` can be left out (`nats:4222`), but from the second URL on, one with credentials needs it. |
 | `nats.creds` | `NATS_CREDS` | - | content of a creds file | See [Secrets](#secrets) |
-| `nats.subjectPrefix` | `NATS_SUBJECT_PREFIX` | `nimbus` | tokens of letters, digits, `_`, `-` and `:`, separated by single dots | Start of all [subjects](/devdocs/api.md) |
+| `nats.subjectPrefix` | `NATS_SUBJECT_PREFIX` | `nimbus` | tokens of ASCII letters, digits, `_`, `-` and `:`, separated by single dots | Start of all [subjects](/devdocs/api.md) |
 
 ### Request processing
 
