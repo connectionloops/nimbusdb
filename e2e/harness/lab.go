@@ -18,7 +18,7 @@ import (
 // Images of the private labs. They match compose.yaml.
 const (
 	defaultServerImage  = "localhost/nimbusdb:dev"
-	defaultNATSImage    = "docker.io/library/nats:2.14.11-alpine@sha256:072b45f71237871f0e79137aadfcf3bec7b43dec8419f8aa3318f54f9b78c055"
+	defaultNATSImage    = "docker.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
 	defaultStorageImage = "docker.io/cleanstart/minio:0.20260330.001845@sha256:0674b6aac05e5ea44992000213727ac822a1e9f379b7f9c49e5459908ea0f255"
 )
 
