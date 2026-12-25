@@ -48,7 +48,7 @@ All instances that serve the same subject prefix must use the same `shardCount` 
 
 | YAML | Environment variable | Default | Rule | Meaning |
 | --- | --- | --- | --- | --- |
-| `shardCount` | `SHARD_COUNT` | `16` | 1 to 256 | Number of shards. Clients and server calculate the [shard of a file name](api.md#how-to-calculate-the-shard) from it. See [Choosing the shard count](#choosing-the-shard-count). |
+| `shardCount` | `SHARD_COUNT` | `16` | 1 to 256 | Number of shards. Clients and server calculate the [shard of a key](api.md#how-to-calculate-the-shard) from it. See [Choosing the shard count](#choosing-the-shard-count). |
 | `healthPort` | `HEALTH_PORT` | `8080` | 1 to 65535 | Port for `/health`, `/ready` and `/metrics`. In a container set it with `HEALTH_PORT`: the health check of the image reads only that variable, not the YAML file. |
 | `logLevel` | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn` or `error`, in any case | Logs go to stderr: readable text on a terminal, JSON otherwise |
 | `shutdownTimeout` | `SHUTDOWN_TIMEOUT` | `25s` | at least `1ms` | Limit for the whole [shutdown](README.md#shutdown) |
@@ -75,14 +75,6 @@ You can change the shard count later:
 | `blob.accessKeyID` | `BLOB_ACCESS_KEY_ID` | - | required | Access key |
 | `blob.secretAccessKey` | `BLOB_SECRET_ACCESS_KEY` | - | required | Secret key |
 | `blob.useSSL` | `BLOB_USE_SSL` | `false` | boolean | Use HTTPS. While it is `false`, a warning is logged at startup. |
-| `blob.deleteMarkerCleanupDelayDays` | `BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS` | `1` | 1 to 365 | Days until delete markers are removed |
-| `blob.nonCurrentVersionCleanupDelayDays` | `BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS` | `1` | 1 to 365 | Days until overwritten versions are removed |
-
-The two cleanup settings are for buckets with *versioning*. Such a bucket keeps the old version when an object is overwritten.
-When an object is deleted, it only gets a *delete marker*, and its versions stay.
-
-> The two cleanup settings have no effect yet. They are applied when NimbusDb creates a bucket, and no request does that so
-> far. See [Buckets](#buckets) for what to do until then.
 
 ### NATS
 
@@ -98,17 +90,61 @@ When an object is deleted, it only gets a *delete marker*, and its versions stay
 | --- | --- | --- | --- | --- |
 | `db.workerCount` | `DB_WORKER_COUNT` | `64` | 1 to 4096 | Number of workers, and so the most storage operations at the same time |
 | `db.workerQueueSize` | `DB_WORKER_QUEUE_SIZE` | `16` | 1 to 65536 | Requests that can wait for each worker. When the queue is full, new ones are refused with 503. |
-| `db.requestTimeout` | `DB_REQUEST_TIMEOUT` | `10s` | at least `1ms` | Time from receipt to reply, including the wait in the queue |
+| `db.requestTimeout` | `DB_REQUEST_TIMEOUT` | `10s` | at least `1ms` | Time from receipt to reply, including the wait in the queue. A line read fetches no more files after half of this time, and ends its page. |
+| `db.lineReaders` | `DB_LINE_READERS` | `8` | 1 to 256 | Line reads that run at the same time. As many again can wait. Further ones are refused with 503. |
+| `db.maxConcurrentReads` | `DB_MAX_CONCURRENT_READS` | `8` | 1 to 64 | Files that one line read fetches at the same time |
 
 A *worker* carries out one storage operation at a time, and has a queue for the requests that wait for it. See
 [Why workers](README.md#why-workers). Things to keep in mind when you change these settings:
 
-- The workers hold at most `workerCount × (workerQueueSize + 1)` requests, 1088 by default. In the worst case each is as
-  large as a NATS message can be (`max_payload`), so the defaults with 1 MiB messages can need about 1.1 GiB.
+- More workers and longer queues need more [memory](#memory).
 - `shutdownTimeout` should be longer than `db.requestTimeout`, or a shutdown can cut off running requests.
 - Whatever stops the process should wait longer than `shutdownTimeout` before it kills it. The default fits the 30 s
   of Kubernetes.
 - Clients should wait longer than `db.requestTimeout` for a reply.
+
+### Caches
+
+| YAML | Environment variable | Default | Rule | Meaning |
+| --- | --- | --- | --- | --- |
+| `db.pointCacheMb` | `DB_POINT_CACHE_MB` | `256` | 0 to 1048576 | Memory for the objects of points, in MiB. `0` turns this cache off. |
+| `db.pointCacheDelay` | `DB_POINT_CACHE_DELAY` | `1m` | `0s` to `1h` | Time after the start in which nothing is put into the point cache. `0s` fills it at once. |
+| `db.manifestCacheMb` | `DB_MANIFEST_CACHE_MB` | `64` | 0 to 1048576 | Memory for the ends of lines, in MiB. `0` turns this cache off. |
+
+- The **point cache** keeps whole objects, so that a repeated point read does not have to ask the object store. Its best size is
+  the size of the points that you read again and again. Objects larger than 1/8 of the budget are never cached. It is
+  only correct with [one instance](#one-instance).
+- For the time of **`db.pointCacheDelay`** after a start, every point read goes to the object store. A write from before the restart
+  may still arrive in this time, and the cache would [not notice it](README.md#when-a-point-is-not-cached).
+- The **manifest cache** keeps the number of the last file for each line, so that a line write is a single request to the object
+  store. An entry needs about 200 bytes plus the length of bucket and key: the default is enough for about 200,000 lines with
+  keys of 100 bytes. Without an entry NimbusDb has to look for the [end of the line](README.md#the-end-of-a-line) first.
+- To choose a size, look at the share of hits in the [metrics](metrics.md#useful-queries). If it is low and there are
+  many evictions, more memory helps. If there are no evictions, the cache is large enough.
+
+### Memory
+
+Add up what NimbusDb can need at the same time, with the defaults and messages of 1 MiB:
+
+| What | How much | Default |
+| --- | --- | --- |
+| Requests in the queues and workers | `workerCount × (workerQueueSize + 1) × max_payload` | 1088 MiB |
+| Files that line reads fetch | `lineReaders × maxConcurrentReads × max_payload` | 64 MiB |
+| Caches | `pointCacheMb + manifestCacheMb` | 320 MiB |
+
+This is the worst case, in which all queues are full of the largest messages. With objects of a few KiB the queues hardly
+count, and the caches decide.
+
+Go frees memory with a garbage collector, and by default the process grows to about twice of what is really in use. Measured with the
+cache code alone, a budget of 256 MiB and constant replacing of entries: the process needed up to 545 MiB. So there are two ways to
+set the memory limit of the container:
+
+- **Without more settings:** at least twice the budgets of the caches, plus the memory for line reads, plus some 100 MiB. With the
+  defaults that is about 800 MiB. If your queues can fill with large messages, add those too.
+- **With a smaller limit:** set [`GOMEMLIMIT`](https://pkg.go.dev/runtime#hdr-Environment_Variables), a variable of the Go runtime, to
+  about 90% of the limit. The garbage collector then runs more often to stay below it. In the same measurement the process needed
+  about 445 MiB with `GOMEMLIMIT=460MiB`. With `350MiB` it needed about 340 MiB, and twice as many garbage collections. The value
+  must be well above what is really in use.
 
 ### Example
 
@@ -141,6 +177,19 @@ A path is refused at startup. Watch out: the `nats` command line tool uses the s
 NimbusDb never logs `blob.accessKeyID`, `blob.secretAccessKey` or `nats.creds`. Credentials in `nats.url` are replaced by
 `xxxxx`. Special characters in a user name or password inside the URL must be percent-encoded, a comma as `%2C`.
 
+## One instance
+
+**Run exactly one instance for a subject prefix,** until the [distributed mode](README.md#planned-shard-ownership) exists. The
+point cache only knows the writes that go through its own instance. With a second one, or when something else writes to the
+bucket, it returns old objects.
+
+- Replace the instance on an update, do not overlap: stop the old one, then start the new one. In Kubernetes that is
+  `replicas: 1` with `strategy: { type: Recreate }`. The default, `RollingUpdate`, runs two for a moment.
+- If you need several instances, set `db.pointCacheMb` to `0` on all of them. Line operations are correct with several
+  instances. Then only the [order across instances](api.md#ordering) is missing.
+
+NimbusDb does not check this.
+
 ## Permissions
 
 ### Trust model
@@ -161,31 +210,36 @@ permissions and its own MinIO key.
 
 | Who | Subscribe | Publish |
 | --- | --- | --- |
-| NimbusDb | `{prefix}.config.getShardCount` and `{prefix}.shards.*.op` | nothing, plus `allow_responses` for one reply per request |
+| NimbusDb | `{prefix}.config.getShardCount` and `{prefix}.shards.*.op` | the inboxes of the clients: `_INBOX.>` |
 | Client | its own inbox | `{prefix}.config.getShardCount` and `{prefix}.shards.*.op` |
 
 - The subscriptions can be narrowed to the queue groups in [the API](api.md):
   `"nimbus.shards.*.op shard-owners"`.
-- NATS lets `allow_responses` expire after 2 minutes by default. Set a longer `ttl` if `db.requestTimeout` is longer.
 - An *inbox* is the private subject on which a client gets its replies. NATS client libraries create it.
+- **NimbusDb may publish to inboxes only.** So no client can make it send a reply to another subject, such as `{prefix}.>`. If the
+  reply subject of a request is not allowed, the client gets no reply, and NimbusDb logs an error and
+  [counts it](metrics.md#reference).
+- **Do not use `allow_responses` for NimbusDb.** NATS counts these replies for each reply subject, not for each request, so a client
+  that uses one inbox for many requests would lose replies after a while.
 - A client must not be able to subscribe to the shard subjects, or it can answer in place of NimbusDb.
 - By default every client uses inboxes below `_INBOX.`, and a client that may subscribe to `_INBOX.>` can read the replies
-  meant for others. Give each application its own inbox prefix.
+  meant for others. Give each application its own inbox prefix, and add `<prefix>.>` to what NimbusDb may publish.
 - If NATS denies one of its subscriptions, NimbusDb does not start.
 
 ### MinIO permissions
 
 | Action | On | Why |
 | --- | --- | --- |
-| `s3:GetObject` | objects | Reads |
+| `s3:GetObject` | objects | Reads, and finding the end of a line |
 | `s3:PutObject` | objects | Writes |
 
 That is all MinIO needs, and all `storage-policy.json` grants: with these two actions on `arn:aws:s3:::nimbus-*/*` MinIO
 answers "not found" for a missing object and for a missing `nimbus-*` bucket, and "access denied" (403) for every other
 bucket. Checked with the MinIO release in `compose.yaml`.
 
-AWS S3 needs one more: `s3:ListBucket` on the buckets. Without it S3 answers a read of a missing object with
-"access denied", which becomes a 403 instead of a 404.
+AWS S3 needs one more: `s3:ListBucket` on the buckets. Without it S3 answers "access denied" instead of "not found"
+for a missing object. A read then gets a 403 instead of a 404, and line operations cannot work, because NimbusDb finds the end
+of a line by asking for a file that does not exist.
 
 Not needed: `s3:GetBucketLocation` (the MinIO library asks for the region once per bucket and assumes `us-east-1` when that
 is refused), deleting, listing all buckets, creating buckets, admin rights. At startup NimbusDb tries to list the buckets
@@ -195,7 +249,9 @@ Restrict the resources to the buckets of this instance, for example `arn:aws:s3:
 
 ### Buckets
 
-Create [buckets](api.md#bucket) yourself, before the first write. NimbusDb cannot do it yet. Turn on versioning if you want to
-keep overwritten data for a while. With versioning, also set lifecycle rules, which delete old versions after some days.
-Otherwise they stay forever.
-[`storage-setup.sh`](../deploy/compose/storage-setup.sh) does all of this with `mc`, with the same rules that NimbusDb will use.
+Create [buckets](api.md#bucket) yourself, before the first write. NimbusDb cannot do it.
+
+**Leave object versioning off.** NimbusDb does not need it, see [Why no versioning](README.md#why-no-versioning). With versioning the
+old content of overwritten points stays in the bucket until something deletes it.
+
+[`storage-setup.sh`](../deploy/compose/storage-setup.sh) shows how to create a bucket and the restricted key with `mc`.
