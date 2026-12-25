@@ -3,7 +3,13 @@
 NimbusDb serves metrics in the classic Prometheus text format (`text/plain; version=0.0.4`) at `/metrics` on `healthPort`
 (default 8080). It is not OpenMetrics, not even for a scraper that asks for that.
 
+[Prometheus](https://prometheus.io/docs/introduction/overview/) is a monitoring system: it asks each instance for these numbers
+every few seconds and stores them. If counter, gauge and histogram are new to you, read about its
+[metric types](https://prometheus.io/docs/concepts/metric_types/) first.
+
 ## Scraping
+
+Tell Prometheus where your instances are:
 
 ```yaml
 scrape_configs:

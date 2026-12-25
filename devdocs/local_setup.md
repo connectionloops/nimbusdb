@@ -4,11 +4,16 @@ This guide will help you set up the NimbusDb project on your local machine.
 
 ## Prerequisites
 
-- **Go**, in the version that [`.tool-versions`](../.tool-versions) names
-- **Podman** or **Docker** with a compose command, for the local stack and the end-to-end tests
+To run NimbusDb and try it out:
+
+- **Podman** or **Docker** with a compose command
 - `make` and `curl`
-- [shellcheck](https://www.shellcheck.net/), only for `make lint`
-- [NATS CLI](https://github.com/nats-io/natscli), only to send requests by hand
+- [NATS CLI](https://github.com/nats-io/natscli), to send requests by hand
+
+To change NimbusDb, also:
+
+- **Go**, in the version that [`.tool-versions`](../.tool-versions) names
+- [shellcheck](https://www.shellcheck.net/), for `make lint`
 
 ### Go with asdf
 
@@ -61,14 +66,15 @@ cd nimbusdb
 make up
 ```
 
-`make up` builds the server image, starts NATS, MinIO and NimbusDb, creates the bucket `nimbus-data`, and returns when
-NimbusDb is ready:
+This does not need Go on your machine. `make up` builds the server image, starts NATS, MinIO and NimbusDb, creates the
+[bucket](api.md#bucket) `nimbus-data`, and returns when NimbusDb is ready. These containers together are called the *local
+stack*. Check it:
 
 ```bash
 curl http://localhost:18080/ready
 ```
 
-Now send requests with the [examples in the API doc](api.md#trying-it-out).
+The answer is `Ready`. Now send requests with the [examples in the API doc](api.md#trying-it-out).
 
 | Service | Address | Change the port with |
 | --- | --- | --- |
@@ -167,8 +173,8 @@ No server is running, the subject prefix is different, or the shard id is not be
 `SHARD_COUNT`).
 
 **A request is answered with 400 and "wrong shard"**<br />
-Every request needs a `partitionKey` header and has to go to the shard of that key. The examples in the
-[API doc](api.md#operations) use a key that fits the 16 shards of the local stack. For your own keys, or after
+Every request has to go to the shard of its file name. The examples in the [API doc](api.md#trying-it-out) use names that
+belong to shard 1 of the 16 shards of the local stack. For your own names, or after
 you changed `SHARD_COUNT`, [calculate the shard](api.md#how-to-calculate-the-shard).
 
 **`nats` talks to the wrong server or reports a problem with credentials**<br />

@@ -1,18 +1,22 @@
 # Nimbus Architecture and Development Documents
 
-- [API](api.md): the wire contract for clients and other server implementations
+- [API](api.md): concepts, examples, and the wire contract for clients and other server implementations
 - [Configuration](config.md): settings, secrets and permissions
 - [Metrics](metrics.md): what is measured, queries and alerts
 - [Local Setup](local_setup.md): run Nimbus on your machine
 - [Testing](testing.md): unit tests, benchmarks, end-to-end suites
 - [Style Guide](style_guide.md): conventions for contributors
 
-The rest of this page explains how the server works.
+The rest of this page explains how the server works. It uses the words from the [concepts](api.md#concepts) of the
+API, such as bucket, file name and shard.
 
 ## Overview
 
 NimbusDb is a stateless process between NATS and an S3 compatible object store. It keeps no data of its own: every
-acknowledged write is in the object store.
+acknowledged write is in the object store. You can run one instance or several.
+
+Inside an instance, two kinds of code work on a request. A *callback* is the function that receives the messages of a NATS
+subscription. A *worker* is a goroutine that calls the object store. Between them are queues in memory:
 
 ```
 client ── NATS ──> subscription callback ──> worker queue ──> worker ──> object store
@@ -25,12 +29,11 @@ client <── NATS ─────┴──────────────
 
 1. NATS delivers the message to the callback of its shard subscription. The callback notes the time, then checks headers and
    names. Invalid requests and collection operations are answered right there.
-2. The callback calculates the shard of the partition key, the same way the client did
+2. The callback calculates the shard of the file name, the same way the client did
    ([XXH64 mod shardCount](api.md#how-to-calculate-the-shard), in `db/shard.go`). A request that arrived on another
    shard is answered with 400.
 3. The callback picks a worker by hashing the bucket and the file name (FNV-1a), and puts the request into the queue of that
-   worker without ever waiting. This hash is internal and has nothing to do with the shard: the partition key plays no
-   part in it, so two requests for one object never overlap, whatever keys they carry.
+   worker without ever waiting. This hash is internal and has nothing to do with the shard.
 4. The worker takes requests from its queue one at a time and calls the object store. The deadline is the time of receipt
    plus `db.requestTimeout`. A request that is already late is answered with 503 without touching the object store.
 5. The worker sends the reply and records the metrics.
@@ -47,12 +50,14 @@ A panic while a worker handles a request is logged with its stack and answered w
 
 ### Backpressure
 
-When the queue of a worker is full, the request is refused with 503 at once. Overload is visible to clients right away
-instead of turning into growing latency and memory. One very busy object fills only the queue of its own worker, which it
-shares with the other objects that hash to it.
+Backpressure means telling clients to slow down when there is too much to do. When the queue of a worker is full, the
+request is refused with 503 at once. Overload is visible to clients right away instead of turning into growing latency
+and memory. One very busy object fills only the queue of its own worker, which it shares with the other objects that
+hash to it.
 
-As a last resort nats.go drops messages when callbacks cannot keep up with a subscription. Those requests get no reply.
-Callbacks never block, so this should not happen. `nimbusdb_dropped_messages_total` shows if it does.
+As a last resort the NATS library, nats.go, drops messages when callbacks cannot keep up with a subscription. Those
+requests get no reply. Callbacks never block, so this should not happen. `nimbusdb_dropped_messages_total` shows if it
+does.
 
 ### Object store access
 
@@ -123,7 +128,7 @@ out at the same moment. The outage shows in 503 replies and in the metrics inste
 | --- | --- |
 | `main.go` | Signals and exit code, nothing else |
 | `app` | Wires everything together: startup, NATS connection, readiness, shutdown |
-| `db` | The API: subscriptions, validation, the shard of a partition key (`shard.go`), workers, replies |
+| `db` | The API: subscriptions, validation, the shard of a file name (`shard.go`), workers, replies |
 | `blob` | Object store access. Turns storage errors into a few typed errors. |
 | `configurations` | Settings, validation, arguments, logging |
 | `metrics` | All metrics, in a registry of their own |
@@ -137,13 +142,15 @@ out at the same moment. The outage shows in 503 replies and in the metrics inste
 
 ## Planned: shard ownership
 
-> **Planned, not built.** This section describes the design NimbusDb is heading for. Today every instance serves all
-> shards, and `--mode distributed` is refused at startup.
+> **Planned, not built.** This section describes the design NimbusDb is heading for, called *distributed mode*. Today
+> there is only *single mode*: every instance serves all shards, and `--mode distributed` is refused at startup.
 
-The number of shards is fixed, and there are more shards than nodes. In distributed mode a Raft metadata cluster assigns
-each shard to exactly one data node, the **shard owner**. Only the owner subscribes to `{prefix}.shards.{shardId}.op`, so
-all requests of a shard are processed by one node, in the order in which they arrive. That closes the gap that several
-instances leave today: [order across instances](api.md#ordering).
+The number of shards is fixed, and there are more shards than nodes. A node is one running NimbusDb process. In
+distributed mode a metadata cluster, a group of processes that agree with each other by the
+[Raft](https://raft.github.io) protocol, assigns each shard to exactly one data node, the **shard owner**. Only the
+owner subscribes to `{prefix}.shards.{shardId}.op`, so all requests of a shard are processed by one node, and those
+for one object in the order in which they arrive. That closes the gap that several instances leave today:
+[order across instances](api.md#ordering).
 
 When nodes join, leave or fail, the metadata cluster assigns shards again. The list of shards a node serves therefore
 changes while it runs. It is runtime state, not configuration: it starts empty, is filled by the assignment, and is not
@@ -152,7 +159,7 @@ stored anywhere on the node.
 What is already in place for this:
 
 - Clients send every request to the subject of one shard, calculated from the
-  [partition key](api.md#shards-and-partition-keys), and the server checks it. Clients will not have to change.
+  [file name](api.md#how-to-calculate-the-shard), and the server checks it. Clients will not have to change.
 - The server subscribes per shard, with the shard ids from `configurations.State`. In single mode that state holds all
   shards from the start and never changes.
 - The queue group of the shard subscriptions is already called `shard-owners`.
@@ -161,14 +168,11 @@ What is missing: the metadata cluster, the assignment, and subscribing and unsub
 
 ## Known limits
 
-- **Single mode only.** Every instance serves all shards. `--mode distributed`, in which each shard has one owner, is not
-  implemented and is refused at startup. See [Planned: shard ownership](#planned-shard-ownership).
 - **No order across instances.** Several instances can share the load, but then requests for one object can overtake each
-  other. Fixing this needs shard ownership, that is, distributed mode.
-- **One key per object is not enforced.** The server checks that a partition key belongs to its shard, but it cannot
-  notice two clients that use different keys for the same object. See
-  [the API](api.md#what-the-server-checks-and-what-it-cannot-notice).
-- **No collection operations.** Types 2 and 3 are answered with 501.
+  other. Fixing this needs distributed mode, see [Planned: shard ownership](#planned-shard-ownership).
+- **No cache.** Every read goes to the object store.
+- **Only saving and reading single objects.** There is no request to delete, list or search files. Collection operations
+  (types 2 and 3) are planned and answered with 501.
 - **No way to create buckets.** `CreateBucket` in `blob` sets up versioning and cleanup, but no request reaches it. The two
   cleanup settings therefore have no effect. See [Buckets](config.md#buckets).
 - **Object size.** An object must fit into one NATS message. See [Sizes](api.md#sizes).
