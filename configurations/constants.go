@@ -49,6 +49,18 @@ const (
 
 	// DefaultDbRequestTimeout is the default time a request has from receipt to reply
 	DefaultDbRequestTimeout = 10 * time.Second
+
+	// DefaultDbLineReaders is the default number of line reads served at the same time
+	DefaultDbLineReaders = 8
+
+	// DefaultDbMaxConcurrentReads is the default number of objects one line read fetches at the same time
+	DefaultDbMaxConcurrentReads = 8
+
+	// DefaultDbPointCacheMb is the default memory for cached point objects in MiB
+	DefaultDbPointCacheMb = 256
+
+	// DefaultDbManifestCacheMb is the default memory for the known ends of lines in MiB
+	DefaultDbManifestCacheMb = 64
 )
 
 // Limits enforced when the configuration is loaded.
@@ -67,6 +79,15 @@ const (
 
 	// MaxDbWorkerQueueSize is the maximum allowed queue size of one worker
 	MaxDbWorkerQueueSize = 65536
+
+	// MaxDbLineReaders is the maximum allowed number of line readers
+	MaxDbLineReaders = 256
+
+	// MaxDbConcurrentReads is the maximum allowed number of concurrent fetches of one line read
+	MaxDbConcurrentReads = 64
+
+	// MaxDbCacheMb is the maximum allowed size of a cache in MiB (one TiB)
+	MaxDbCacheMb = 1048576
 
 	// MinTimeout is the shortest allowed value for every timeout
 	MinTimeout = time.Millisecond

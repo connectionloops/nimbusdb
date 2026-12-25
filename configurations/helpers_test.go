@@ -20,6 +20,7 @@ var envNames = []string{
 	"BLOB_ENDPOINT", "BLOB_ACCESS_KEY_ID", "BLOB_SECRET_ACCESS_KEY", "BLOB_USE_SSL",
 	"NATS_URL", "NATS_CREDS", "NATS_SUBJECT_PREFIX",
 	"DB_WORKER_COUNT", "DB_WORKER_QUEUE_SIZE", "DB_REQUEST_TIMEOUT",
+	"DB_LINE_READERS", "DB_MAX_CONCURRENT_READS", "DB_POINT_CACHE_MB", "DB_MANIFEST_CACHE_MB",
 }
 
 // isolate empties every variable NimbusDb reads and moves to an empty directory, so that

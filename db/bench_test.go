@@ -1,6 +1,7 @@
 package db
 
 import (
+	"NimbusDb/cache"
 	"context"
 	"testing"
 	"time"
@@ -73,8 +74,7 @@ func BenchmarkDispatchInvalid(b *testing.B) {
 
 // benchmarkHandle measures what a worker does with one request: deadline, storage
 // call (no-op), metrics and publishing the reply to NATS.
-func benchmarkHandle(b *testing.B, msg *nats.Msg) {
-	server := benchmarkServer(b)
+func benchmarkHandle(b *testing.B, server *Server, msg *nats.Msg) {
 	msg.Reply = "benchmark.replies"
 	headers, err := ExtractShardOperationHeaders(msg)
 	if err != nil {
@@ -88,8 +88,17 @@ func benchmarkHandle(b *testing.B, msg *nats.Msg) {
 	}
 }
 
-func BenchmarkHandleWrite(b *testing.B) { benchmarkHandle(b, benchmarkWrite()) }
+func BenchmarkPointWrite(b *testing.B) { benchmarkHandle(b, benchmarkServer(b), benchmarkWrite()) }
 
-func BenchmarkHandleRead(b *testing.B) {
-	benchmarkHandle(b, readRequest("/tenants/ts-id-2/objects/0123456789abcdef"))
+// BenchmarkPointReadHit reads an object of 1 KiB that is in the point cache.
+func BenchmarkPointReadHit(b *testing.B) {
+	benchmarkHandle(b, benchmarkServer(b), readRequest("/tenants/ts-id-2/objects/0123456789abcdef"))
+}
+
+// BenchmarkPointReadMiss reads an object of 1 KiB with the point cache switched off,
+// so every read goes to the store, which costs nothing here.
+func BenchmarkPointReadMiss(b *testing.B) {
+	server := benchmarkServer(b)
+	server.points = cache.New(0, func(object []byte) int { return len(object) })
+	benchmarkHandle(b, server, readRequest("/tenants/ts-id-2/objects/0123456789abcdef"))
 }

@@ -36,6 +36,10 @@ func validate(cfg *Config) error {
 		checkRange("db.workerCount", cfg.Db.WorkerCount, 1, MaxDbWorkerCount),
 		checkRange("db.workerQueueSize", cfg.Db.WorkerQueueSize, 1, MaxDbWorkerQueueSize),
 		checkTimeout("db.requestTimeout", cfg.Db.RequestTimeout),
+		checkRange("db.lineReaders", cfg.Db.LineReaders, 1, MaxDbLineReaders),
+		checkRange("db.maxConcurrentReads", cfg.Db.MaxConcurrentReads, 1, MaxDbConcurrentReads),
+		checkRange("db.pointCacheMb", cfg.Db.PointCacheMb, 0, MaxDbCacheMb),
+		checkRange("db.manifestCacheMb", cfg.Db.ManifestCacheMb, 0, MaxDbCacheMb),
 	)
 }
 

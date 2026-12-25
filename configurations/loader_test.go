@@ -28,6 +28,10 @@ nats:
 db:
   workerCount: 8
   workerQueueSize: 9
+  lineReaders: 3
+  maxConcurrentReads: 4
+  pointCacheMb: 5
+  manifestCacheMb: 6
   requestTimeout: 1500ms
 `
 
@@ -49,7 +53,10 @@ func fullYAMLConfig() Config {
 			Creds:         "BEGIN NATS USER JWT yaml",
 			SubjectPrefix: "yaml.prefix",
 		},
-		Db: DbConfig{WorkerCount: 8, WorkerQueueSize: 9, RequestTimeout: 1500 * time.Millisecond},
+		Db: DbConfig{
+			WorkerCount: 8, WorkerQueueSize: 9, RequestTimeout: 1500 * time.Millisecond,
+			LineReaders: 3, MaxConcurrentReads: 4, PointCacheMb: 5, ManifestCacheMb: 6,
+		},
 	}
 }
 
@@ -76,7 +83,10 @@ func TestLoad_Defaults(t *testing.T) {
 			URL:           "nats://localhost:4222",
 			SubjectPrefix: "nimbus",
 		},
-		Db: DbConfig{WorkerCount: 64, WorkerQueueSize: 16, RequestTimeout: 10 * time.Second},
+		Db: DbConfig{
+			WorkerCount: 64, WorkerQueueSize: 16, RequestTimeout: 10 * time.Second,
+			LineReaders: 8, MaxConcurrentReads: 8, PointCacheMb: 256, ManifestCacheMb: 64,
+		},
 	}
 	if *cfg != want {
 		t.Errorf("got  %+v\nwant %+v", *cfg, want)
@@ -118,6 +128,10 @@ func TestLoad_EnvOverridesYAML(t *testing.T) {
 		{"DB_WORKER_COUNT", "7", func(c *Config) { c.Db.WorkerCount = 7 }},
 		{"DB_WORKER_QUEUE_SIZE", "7", func(c *Config) { c.Db.WorkerQueueSize = 7 }},
 		{"DB_REQUEST_TIMEOUT", "7ms", func(c *Config) { c.Db.RequestTimeout = 7 * time.Millisecond }},
+		{"DB_LINE_READERS", "7", func(c *Config) { c.Db.LineReaders = 7 }},
+		{"DB_MAX_CONCURRENT_READS", "7", func(c *Config) { c.Db.MaxConcurrentReads = 7 }},
+		{"DB_POINT_CACHE_MB", "7", func(c *Config) { c.Db.PointCacheMb = 7 }},
+		{"DB_MANIFEST_CACHE_MB", "7", func(c *Config) { c.Db.ManifestCacheMb = 7 }},
 	}
 	if len(tests) != len(envNames) {
 		t.Errorf("%d variables tested, %d exist", len(tests), len(envNames))
@@ -183,6 +197,10 @@ func TestLoad_Limits(t *testing.T) {
 		{"DB_WORKER_COUNT", "db.workerCount", []string{"1", "4096"}, []string{"0", "4097", "-1"}},
 		{"DB_WORKER_QUEUE_SIZE", "db.workerQueueSize", []string{"1", "65536"}, []string{"0", "65537", "-1"}},
 		{"DB_REQUEST_TIMEOUT", "db.requestTimeout", []string{"1ms", "1h"}, []string{"0", "999us", "-1s"}},
+		{"DB_LINE_READERS", "db.lineReaders", []string{"1", "256"}, []string{"0", "257", "-1"}},
+		{"DB_MAX_CONCURRENT_READS", "db.maxConcurrentReads", []string{"1", "64"}, []string{"0", "65", "-1"}},
+		{"DB_POINT_CACHE_MB", "db.pointCacheMb", []string{"0", "1048576"}, []string{"1048577", "-1"}},
+		{"DB_MANIFEST_CACHE_MB", "db.manifestCacheMb", []string{"0", "1048576"}, []string{"1048577", "-1"}},
 	}
 	for _, tt := range tests {
 		load := func(t *testing.T, value string) error {
@@ -224,6 +242,10 @@ func TestLoad_UnparsableEnv(t *testing.T) {
 		{"DB_WORKER_COUNT", "a whole number", []string{"many"}},
 		{"DB_WORKER_QUEUE_SIZE", "a whole number", []string{"many"}},
 		{"DB_REQUEST_TIMEOUT", "a duration such as 1500ms", []string{"10", "soon"}},
+		{"DB_LINE_READERS", "a whole number", []string{"many"}},
+		{"DB_MAX_CONCURRENT_READS", "a whole number", []string{"many"}},
+		{"DB_POINT_CACHE_MB", "a whole number", []string{"1g"}},
+		{"DB_MANIFEST_CACHE_MB", "a whole number", []string{"1g"}},
 	}
 	for _, tt := range tests {
 		for _, value := range append(tt.values, secret) {
@@ -521,6 +543,7 @@ func TestLoad_Logging(t *testing.T) {
 		`"nats.url":"nats://xxxxx@a:1,nats://xxxxx@b:2"`, `"nats.credsProvided":true`,
 		`"nats.subjectPrefix":"nimbus"`, `"shutdownTimeout":"25s"`,
 		`"db.workerCount":64`, `"db.workerQueueSize":16`, `"db.requestTimeout":"10s"`,
+		`"db.lineReaders":8`, `"db.maxConcurrentReads":8`, `"db.pointCacheMb":256`, `"db.manifestCacheMb":64`,
 	} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("log does not contain %s", want)

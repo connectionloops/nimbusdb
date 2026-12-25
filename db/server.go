@@ -2,6 +2,7 @@
 package db
 
 import (
+	"NimbusDb/cache"
 	"NimbusDb/configurations"
 	"NimbusDb/metrics"
 	"context"
@@ -69,6 +70,11 @@ type Server struct {
 	// now returns the current time. Tests replace it to let a request expire without waiting.
 	now func() time.Time
 
+	// points caches point objects, see point.go.
+	points *cache.Cache[[]byte]
+	// uncacheable holds the keys whose point object must not be cached any more.
+	uncacheable *uncacheableKeys
+
 	// queues has one queue per worker. Only NATS callbacks send to them, and they are
 	// closed only after every subscription has finished its last callback.
 	queues []chan request
@@ -120,6 +126,8 @@ func NewServer(cfg *configurations.Config, nc *nats.Conn, store Store, m *metric
 		state:          state,
 		shardCount:     uint64(cfg.ShardCount),
 		now:            time.Now,
+		points:         cache.New(mebibytes(cfg.Db.PointCacheMb), func(object []byte) int { return len(object) }),
+		uncacheable:    newUncacheableKeys(),
 		queues:         queues,
 		okBody:         jsonBody(StatusResponse{Status: SuccessCode}),
 		shardCountBody: jsonBody(ShardsResponse{ShardCount: cfg.ShardCount}),
@@ -128,6 +136,11 @@ func NewServer(cfg *configurations.Config, nc *nats.Conn, store Store, m *metric
 	// The count of dropped messages lives in the subscriptions, so the metrics read it from here.
 	m.SetDroppedSource(s.Dropped)
 	return s, nil
+}
+
+// mebibytes converts a size in MiB from the configuration to bytes.
+func mebibytes(size int) int64 {
+	return int64(size) << 20
 }
 
 // Start starts the workers and subscribes to the getShardCount subject and to the
@@ -329,6 +342,11 @@ func (s *Server) process(req request) (resp response) {
 	deadline := req.received.Add(s.cfg.Db.RequestTimeout)
 	if !s.now().Before(deadline) {
 		return failure(ErrorCodeUnavailable, "request waited too long and was not processed, retry later")
+	}
+	if req.headers.OperationType == PointRead {
+		if resp, cached := s.cachedPoint(req); cached {
+			return resp
+		}
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()

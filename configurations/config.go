@@ -76,4 +76,20 @@ type DbConfig struct {
 	// RequestTimeout is the time a request has from receipt to reply, including the wait
 	// in the queue. Must be at least MinTimeout. Env: DB_REQUEST_TIMEOUT.
 	RequestTimeout time.Duration `yaml:"requestTimeout"`
+
+	// LineReaders is the number of line reads that can be served at the same time, and
+	// as many more can wait. Must be between 1 and MaxDbLineReaders. Env: DB_LINE_READERS.
+	LineReaders int `yaml:"lineReaders"`
+
+	// MaxConcurrentReads is how many objects one line read fetches from the object store
+	// at the same time. Must be between 1 and MaxDbConcurrentReads. Env: DB_MAX_CONCURRENT_READS.
+	MaxConcurrentReads int `yaml:"maxConcurrentReads"`
+
+	// PointCacheMb is the memory for cached point objects in MiB, 0 switches the cache
+	// off. Must be between 0 and MaxDbCacheMb. Env: DB_POINT_CACHE_MB.
+	PointCacheMb int `yaml:"pointCacheMb"`
+
+	// ManifestCacheMb is the memory for what is known about the ends of lines in MiB,
+	// 0 switches the cache off. Must be between 0 and MaxDbCacheMb. Env: DB_MANIFEST_CACHE_MB.
+	ManifestCacheMb int `yaml:"manifestCacheMb"`
 }

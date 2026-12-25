@@ -8,7 +8,8 @@
 #   NIMBUS_IMAGE           server image to run (default: localhost/<project name>:dev, built by `make up`)
 #   NIMBUS_NATS_PORT, NIMBUS_STORAGE_PORT, NIMBUS_HEALTH_PORT, NIMBUS_PROMETHEUS_PORT    host ports
 #   NATS_MAX_PAYLOAD       largest NATS message in bytes
-#   DB_WORKER_COUNT, DB_WORKER_QUEUE_SIZE, DB_REQUEST_TIMEOUT, SHARD_COUNT, LOG_LEVEL,
+#   DB_WORKER_COUNT, DB_WORKER_QUEUE_SIZE, DB_REQUEST_TIMEOUT, DB_LINE_READERS,
+#   DB_MAX_CONCURRENT_READS, DB_POINT_CACHE_MB, DB_MANIFEST_CACHE_MB, SHARD_COUNT, LOG_LEVEL,
 #   SHUTDOWN_TIMEOUT       passed to NimbusDb as they are; empty means "use NimbusDb's own default"
 #
 # The "z" on mounted files lets containers read them on hosts with SELinux (Fedora, RHEL). Others ignore it.
@@ -77,6 +78,10 @@ services:
       DB_WORKER_COUNT: ${DB_WORKER_COUNT:-}
       DB_WORKER_QUEUE_SIZE: ${DB_WORKER_QUEUE_SIZE:-}
       DB_REQUEST_TIMEOUT: ${DB_REQUEST_TIMEOUT:-}
+      DB_LINE_READERS: ${DB_LINE_READERS:-}
+      DB_MAX_CONCURRENT_READS: ${DB_MAX_CONCURRENT_READS:-}
+      DB_POINT_CACHE_MB: ${DB_POINT_CACHE_MB:-}
+      DB_MANIFEST_CACHE_MB: ${DB_MANIFEST_CACHE_MB:-}
     ports:
       - "127.0.0.1:${NIMBUS_HEALTH_PORT:-18080}:8080"
     # The server needs no privileges and writes nothing to disk; this proves it stays that way.

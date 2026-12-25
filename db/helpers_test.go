@@ -80,6 +80,9 @@ type fakeStore struct {
 	// hook, if set, runs at the start of every call, outside the lock.
 	// A non-nil error is returned as the result of the call.
 	hook func(ctx context.Context, operation, bucketName, fileName string) error
+	// lose, if set, selects calls that are carried out although the caller gets
+	// blob.ErrUnavailable: the answer of the object store was lost on the way.
+	lose func(operation, key string) bool
 }
 
 func newFakeStore() *fakeStore {
@@ -137,7 +140,7 @@ func (f *fakeStore) Write(ctx context.Context, bucketName, fileName string, data
 	defer f.mu.Unlock()
 	f.objects[bucketName+"/"+fileName] = data
 	f.writes = append(f.writes, bucketName+"/"+fileName+"="+string(data))
-	return nil
+	return f.answer("write", bucketName+"/"+fileName)
 }
 
 func (f *fakeStore) WriteIfAbsent(ctx context.Context, bucketName, fileName string, data []byte) error {
@@ -151,7 +154,43 @@ func (f *fakeStore) WriteIfAbsent(ctx context.Context, bucketName, fileName stri
 	}
 	f.objects[bucketName+"/"+fileName] = data
 	f.writes = append(f.writes, bucketName+"/"+fileName+"="+string(data))
+	return f.answer("write_if_absent", bucketName+"/"+fileName)
+}
+
+// answer returns the result of a call that was carried out: nil, or
+// blob.ErrUnavailable if the test wants the answer to be lost. The caller holds the lock.
+func (f *fakeStore) answer(operation, key string) error {
+	if f.lose != nil && f.lose(operation, key) {
+		return fmt.Errorf("%w: fake lost the answer", blob.ErrUnavailable)
+	}
 	return nil
+}
+
+// loseAnswers makes the calls that match lose their answer from now on.
+func (f *fakeStore) loseAnswers(lose func(operation, key string) bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lose = lose
+}
+
+// put stores an object directly, as somebody else with access to the bucket would.
+func (f *fakeStore) put(key, data string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.objects[key] = []byte(data)
+}
+
+// count returns how many calls of an operation were made for "bucket/file".
+func (f *fakeStore) count(call string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	total := 0
+	for _, made := range f.calls {
+		if made == call {
+			total++
+		}
+	}
+	return total
 }
 
 // setHook installs the hook for all following calls.
@@ -219,6 +258,10 @@ func testConfig() *configurations.Config {
 	cfg.Db.WorkerCount = 4
 	cfg.Db.WorkerQueueSize = 16
 	cfg.Db.RequestTimeout = testWait
+	cfg.Db.LineReaders = 2
+	cfg.Db.MaxConcurrentReads = 4
+	cfg.Db.PointCacheMb = 1
+	cfg.Db.ManifestCacheMb = 1
 	return cfg
 }
 

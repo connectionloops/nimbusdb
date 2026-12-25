@@ -56,9 +56,13 @@ func defaultConfig() *Config {
 			SubjectPrefix: DefaultNATSSubjectPrefix,
 		},
 		Db: DbConfig{
-			WorkerCount:     DefaultDbWorkerCount,
-			WorkerQueueSize: DefaultDbWorkerQueueSize,
-			RequestTimeout:  DefaultDbRequestTimeout,
+			WorkerCount:        DefaultDbWorkerCount,
+			WorkerQueueSize:    DefaultDbWorkerQueueSize,
+			RequestTimeout:     DefaultDbRequestTimeout,
+			LineReaders:        DefaultDbLineReaders,
+			MaxConcurrentReads: DefaultDbMaxConcurrentReads,
+			PointCacheMb:       DefaultDbPointCacheMb,
+			ManifestCacheMb:    DefaultDbManifestCacheMb,
 		},
 	}
 }
@@ -158,6 +162,10 @@ func applyEnv(cfg *Config) error {
 		override(&cfg.Db.WorkerCount, "DB_WORKER_COUNT", wholeNumber, strconv.Atoi),
 		override(&cfg.Db.WorkerQueueSize, "DB_WORKER_QUEUE_SIZE", wholeNumber, strconv.Atoi),
 		override(&cfg.Db.RequestTimeout, "DB_REQUEST_TIMEOUT", duration, time.ParseDuration),
+		override(&cfg.Db.LineReaders, "DB_LINE_READERS", wholeNumber, strconv.Atoi),
+		override(&cfg.Db.MaxConcurrentReads, "DB_MAX_CONCURRENT_READS", wholeNumber, strconv.Atoi),
+		override(&cfg.Db.PointCacheMb, "DB_POINT_CACHE_MB", wholeNumber, strconv.Atoi),
+		override(&cfg.Db.ManifestCacheMb, "DB_MANIFEST_CACHE_MB", wholeNumber, strconv.Atoi),
 	)
 }
 
@@ -216,6 +224,10 @@ func logConfig(cfg *Config) {
 		Int("db.workerCount", cfg.Db.WorkerCount).
 		Int("db.workerQueueSize", cfg.Db.WorkerQueueSize).
 		Str("db.requestTimeout", cfg.Db.RequestTimeout.String()).
+		Int("db.lineReaders", cfg.Db.LineReaders).
+		Int("db.maxConcurrentReads", cfg.Db.MaxConcurrentReads).
+		Int("db.pointCacheMb", cfg.Db.PointCacheMb).
+		Int("db.manifestCacheMb", cfg.Db.ManifestCacheMb).
 		Msg("Configuration loaded")
 
 	if !cfg.Blob.UseSSL {
