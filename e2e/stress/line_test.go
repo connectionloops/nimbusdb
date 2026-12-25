@@ -68,7 +68,7 @@ func TestLines(t *testing.T) {
 // where a server that reads ahead without a limit runs out of memory.
 func TestLargePages(t *testing.T) {
 	const clients, objects = 24, 30
-	db := harness.OpenShared(t)
+	db := withoutPointCache(t)
 	bucket := db.NewBucket()
 	line := make([][]byte, objects)
 	for i := range line {

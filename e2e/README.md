@@ -106,9 +106,9 @@ Stress. The limits catch something that is broken, not something that is slow:
 | `E2E_STRESS_DURATION` | `1m` | total time under load, split over the tests |
 | `E2E_STRESS_MAX_503_P99` | `2s` | slowest acceptable refusal, seen by ordinary clients next to the flood |
 | `E2E_STRESS_MAX_RECOVERED_P99` | `1s` | latency right after the load |
-| `E2E_STRESS_MAX_MEMORY_MIB` | `512` | peak memory with small objects |
-| `E2E_STRESS_MAX_LARGE_MEMORY_MIB` | `256` | peak memory with 100 open requests of 1 MiB |
-| `E2E_STRESS_MAX_PAGES_MEMORY_MIB` | `512` | peak memory with many readers of full pages |
+| `E2E_STRESS_MAX_MEMORY_MIB` | `512` | peak memory with small objects, without the point cache |
+| `E2E_STRESS_MAX_LARGE_MEMORY_MIB` | `256` | the same with 100 open requests of 1 MiB |
+| `E2E_STRESS_MAX_PAGES_MEMORY_MIB` | `512` | the same with many readers of full pages |
 | `E2E_STRESS_MAX_HANG_MEMORY_MIB` | `200` | peak memory with 1 MiB writes and a frozen storage |
 
 Performance:

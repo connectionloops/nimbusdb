@@ -114,6 +114,14 @@ func observeRefusals(t *testing.T, db *harness.DB, duration time.Duration) load.
 	return observed.Succeeded
 }
 
+// withoutPointCache starts a server of its own for a test that measures how much memory requests need. A point cache would
+// hide that: it may keep 256 MiB by default, on the shared stack also of objects from earlier tests. What the cache itself
+// needs is checked by TestPointCacheStaysInItsBudget.
+func withoutPointCache(t *testing.T) *harness.DB {
+	t.Helper()
+	return harness.NewLab(t).StartServer(harness.Env{"DB_POINT_CACHE_MB": "0"}).Connect()
+}
+
 // watchMemory samples the resident memory of the server until the returned function is called, which gives the peak in
 // MiB.
 func watchMemory(db *harness.DB) (peak func() float64) {
@@ -172,7 +180,7 @@ func recovers(t *testing.T, db *harness.DB) {
 
 // TestOverload keeps up to 20,000 small requests open, about twenty times what the default queues can hold.
 func TestOverload(t *testing.T) {
-	db := harness.OpenShared(t)
+	db := withoutPointCache(t)
 	keys := newKeySpace(db, 5000, 1024, requestTimeout)
 	peak := watchMemory(db)
 
@@ -261,7 +269,7 @@ func TestManyShards(t *testing.T) {
 // TestLargeObjects moves objects of the largest size that NATS can carry, more of them at once than the server has
 // workers.
 func TestLargeObjects(t *testing.T) {
-	db := harness.OpenShared(t)
+	db := withoutPointCache(t)
 	// The name of the bucket is as long as that of every other test bucket, and "key/100" is the longest object name.
 	size := db.LargestWrite(db.NewBucket(), "key/100")
 	keys := newKeySpace(db, 100, size, requestTimeout)
