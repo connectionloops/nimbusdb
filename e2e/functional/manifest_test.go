@@ -88,6 +88,10 @@ func TestFindingTheEndOfALine(t *testing.T) {
 			if requests := gate.Requests(bucket, title+"/*"); len(requests) > enough {
 				t.Errorf("%s: a write needed %d storage requests, want at most %d: %v", title, len(requests), enough, requests)
 			}
+			// Whoever knows the end hits it. Trying one number after the other would be a search with the object in the bag.
+			if puts := gate.Arrived("PUT", bucket, title+"/00*"); puts != 1 {
+				t.Errorf("%s: a write sent the object %d times, want once", title, puts)
+			}
 			gate.Forget()
 		}
 	}
@@ -234,7 +238,32 @@ func TestFailedManifestWritesDoNoHarm(t *testing.T) {
 		}
 		db.LineRead(bucket, title).Holds(line...).EndsWith(201, true)
 		db.Storage.HoldsLine(bucket, title, line...)
+		if times == 1 {
+			db.Storage.ManifestRecords(bucket, title, 192)
+		}
 	}
+}
+
+// TestManifestIsWrittenAgainAfterAConflict changes the manifest behind the back of a server, as another one does. The next
+// write of it must fail, because it would replace what the server has not seen. The one after that must work again.
+func TestManifestIsWrittenAgainAfterAConflict(t *testing.T) {
+	t.Parallel()
+	_, db := gatedServer(t, nil)
+	bucket := db.NewBucket()
+	line := harness.NumberedObjects(1, 192)
+	db.Storage.PutLine(bucket, "line", 1, line[:63]...)
+	for position := 64; position <= len(line); position++ {
+		db.LineWrite(bucket, "line", line[position-1]).IsStoredAt(position)
+		switch position {
+		case 64:
+			db.Storage.ManifestRecords(bucket, "line", 64)
+			db.Storage.Put(bucket, harness.Manifest("line"), []byte(`{"format":1,"last":32}`))
+		case 129:
+			// The line write before this one waited until the manifest was dealt with.
+			db.Storage.Holds(bucket, harness.Manifest("line"), []byte(`{"format":1,"last":32}`))
+		}
+	}
+	db.Storage.ManifestRecords(bucket, "line", 192)
 }
 
 // TestManyLinesInASmallManifestCache writes to more lines than a cache of 1 MiB can remember. The names are long, because

@@ -111,7 +111,7 @@ Performance:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `E2E_PERF_DURATION` | `10s` | length of each of the fifteen runs; short warm-ups come before them |
+| `E2E_PERF_DURATION` | `10s` | length of each of the twenty runs; short warm-ups come before them |
 | `E2E_PERF_CLIENTS` | `32` | concurrent clients in closed-loop runs |
 | `E2E_PERF_CONNECTIONS` | `4` | NATS connections they share |
 | `E2E_PERF_RATE` | `500` | requests per second in open-loop runs |
@@ -123,9 +123,11 @@ Performance:
 | `E2E_PERF_MIN_THROUGHPUT` | off | requests per second in every closed-loop run |
 | `E2E_PERF_MAX_P99` | off | for example `50ms` |
 
-The hot reads come from the point cache. The reads without a cache use a server and a storage of their own, so compare
-them only with the baseline next to them. Line operations have no baseline, because one request of theirs is several to
-the storage. Line reads use at most 8 clients, as many as the server has readers.
+The hot reads come from the point cache. A server fills it only some time after its start, `db.pointCacheDelay`, and
+the suite waits until then. The reads without a cache and the cold starts use a server and a storage of their own, so
+compare the reads only with the baseline next to them. In a cold start the server finds the end of a line it knows
+nothing about and returns the last object, for one client at a time. Line operations have no baseline, because one
+request of theirs is several to the storage. Line reads use at most 8 clients, as many as the server has readers.
 
 Baseline and server take turns in going first, so that neither profits from what the machine did before.
 

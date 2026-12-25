@@ -33,6 +33,7 @@ var variables = map[string]string{
 	"db.lineReaders":        "DB_LINE_READERS",
 	"db.maxConcurrentReads": "DB_MAX_CONCURRENT_READS",
 	"db.pointCacheMb":       "DB_POINT_CACHE_MB",
+	"db.pointCacheDelay":    "DB_POINT_CACHE_DELAY",
 	"db.manifestCacheMb":    "DB_MANIFEST_CACHE_MB",
 }
 
@@ -47,7 +48,7 @@ func workingSettings(prefix string, port int, endpoint string) settings {
 		"blob.endpoint": endpoint, "blob.accessKeyID": accessKey, "blob.secretAccessKey": secretKey, "blob.useSSL": "false",
 		"nats.url": "nats://nats:4222", "nats.creds": "", "nats.subjectPrefix": prefix,
 		"db.workerCount": "2", "db.workerQueueSize": "3", "db.requestTimeout": "3s",
-		"db.lineReaders": "1", "db.maxConcurrentReads": "2", "db.pointCacheMb": "0", "db.manifestCacheMb": "0",
+		"db.lineReaders": "1", "db.maxConcurrentReads": "2", "db.pointCacheMb": "0", "db.pointCacheDelay": "0s", "db.manifestCacheMb": "0",
 	}
 }
 
@@ -136,7 +137,8 @@ var wrongValues = settings{
 	"blob.endpoint": "http://storage:9000", "blob.accessKeyID": "nobody", "blob.secretAccessKey": "wrong-secret", "blob.useSSL": "true",
 	"nats.url": "nats://nats:1", "nats.creds": "/run/secrets/nimbusdb.creds", "nats.subjectPrefix": "a..b",
 	"db.workerCount": "4097", "db.workerQueueSize": "65537", "db.requestTimeout": "0s",
-	"db.lineReaders": "257", "db.maxConcurrentReads": "65", "db.pointCacheMb": "1048577", "db.manifestCacheMb": "1048577",
+	"db.lineReaders": "257", "db.maxConcurrentReads": "65", "db.pointCacheMb": "1048577", "db.pointCacheDelay": "61m",
+	"db.manifestCacheMb": "1048577",
 }
 
 // TestEveryKeyIsReadFromFileAndVariable takes settings that work and spoils one at a time. In the file that must stop the
@@ -237,7 +239,7 @@ func TestEverySettingHasAnEffect(t *testing.T) {
 		"blob.endpoint": "storage:1", "blob.accessKeyID": "nobody", "blob.secretAccessKey": "wrong-secret", "blob.useSSL": "true",
 		"nats.url": "nats://nats:1", "nats.creds": "", "nats.subjectPrefix": "other.prefix",
 		"db.workerCount": "7", "db.workerQueueSize": "9", "db.requestTimeout": "2m",
-		"db.lineReaders": "6", "db.maxConcurrentReads": "9", "db.pointCacheMb": "100", "db.manifestCacheMb": "100",
+		"db.lineReaders": "6", "db.maxConcurrentReads": "9", "db.pointCacheMb": "100", "db.pointCacheDelay": "2m", "db.manifestCacheMb": "100",
 	}
 	t.Run("file", func(t *testing.T) {
 		t.Parallel()
@@ -330,7 +332,8 @@ func TestTypeErrorsNameThePlaceAndHideTheValue(t *testing.T) {
 	t.Parallel()
 	typed := []string{
 		"shardCount", "healthPort", "shutdownTimeout", "blob.useSSL", "db.workerCount", "db.workerQueueSize",
-		"db.requestTimeout", "db.lineReaders", "db.maxConcurrentReads", "db.pointCacheMb", "db.manifestCacheMb",
+		"db.requestTimeout", "db.lineReaders", "db.maxConcurrentReads", "db.pointCacheMb",
+		"db.pointCacheDelay", "db.manifestCacheMb",
 	}
 	// So many comments give the settings line numbers that no time stamp contains.
 	const comments = 700

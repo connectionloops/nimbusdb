@@ -5,8 +5,10 @@ package performance
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -93,11 +95,10 @@ func newViaNimbus(t *testing.T, db *harness.DB, bucket string, s settings) viaNi
 	return nimbus
 }
 
-// readPage reads the first page of a line and checks how many objects it has. The request counts as answered when the last
-// message is here.
-func (v viaNimbus) readPage(line string, objects int) error {
+// readPage reads one page of a line and checks how many objects it has. The request counts as answered when the last message
+// is here.
+func (v viaNimbus) readPage(request *nats.Msg, objects int) error {
 	conn := v.connections[rand.IntN(len(v.connections))]
-	request := v.db.LineReadRequest(v.bucket, line)
 	request.Reply = nats.NewInbox()
 	messages, err := conn.SubscribeSync(request.Reply)
 	if err != nil {
@@ -243,6 +244,7 @@ func TestPerformance(t *testing.T) {
 	closed := func(work load.Work) load.Measurement { return load.Closed(work, s.Clients, s.Duration) }
 	open := func(work load.Work) load.Measurement { return load.Open(work, s.Rate, s.Duration) }
 
+	waitForCache(t, db, bucket)
 	// The first reads of each object fill the cache, which has room for all of them.
 	warmUp(t, s, mixed(storage), mixed(nimbus), reads(nimbus))
 	var results []result
@@ -283,49 +285,99 @@ func TestPerformance(t *testing.T) {
 	checkThresholds(t, results)
 }
 
-// withoutCache measures reads that all go to the storage. They need a server of their own without a point cache, and that has
+// withoutCache measures reads that all go to the storage, and lines that the server does not know. They need a server of their own without caches, and that has
 // a storage of its own, which is the baseline here.
 func withoutCache(t *testing.T, s settings, body []byte, reads func(store) load.Work, closed func(load.Work) load.Measurement) []result {
 	t.Helper()
 	const scenario = "read, no cache"
-	db := harness.CalmLab(t).StartServer(harness.Env{"DB_POINT_CACHE_MB": "0"}).Connect()
+	db := harness.CalmLab(t).StartServer(harness.Env{"DB_POINT_CACHE_MB": "0", "DB_MANIFEST_CACHE_MB": "0"}).Connect()
 	bucket := db.NewBucket()
 	nimbus, storage := newViaNimbus(t, db, bucket, s), newDirect(t, db.Endpoints, bucket, s.Clients)
 	prepare(t, storage, s, body)
 	warmUp(t, s, reads(storage), reads(nimbus))
-	return []result{
+	results := []result{
 		newResult(scenario, "storage", closed(reads(storage))),
 		newResult(scenario, "nimbusdb", closed(reads(nimbus))),
 	}
+	return append(results, coldStarts(t, nimbus, s)...)
+}
+
+// pages are the lines whose first page is read, by the name of the scenario.
+var pages = map[string]struct {
+	// objects and size describe the page. A page ends after 8 MiB, so none is longer than that.
+	objects, size int
+}{
+	"line read, 1000 of 100 B": {harness.MaxPageObjects, 100},
+	"line read, 500 of 10 KiB": {500, 10 << 10},
+	// The largest object of a line is a little less than 1 MiB.
+	"line read, 8 of 1 MiB": {8, 1<<20 - harness.LineWriteReserve},
 }
 
 // lines measures line writes to a single line, which one worker has to do one after the other, and to many lines, and line
-// reads of the longest page of small objects and of a page of large ones.
+// reads of pages with small, medium and large objects.
 func lines(t *testing.T, nimbus viaNimbus, s settings, body []byte, closed func(load.Work) load.Measurement) []result {
 	t.Helper()
 	db := nimbus.db
-	large := harness.RandomBytes(db.LargestLineWrite())
-	small := slices.Repeat([][]byte{body}, harness.MaxPageObjects)
-	db.Storage.PutLine(nimbus.bucket, "small-objects", 1, small...)
-	db.Storage.PutLine(nimbus.bucket, "large-objects", 1, slices.Repeat([][]byte{large}, 8)...)
 	write := func(line func() string) load.Work {
 		return func(int) error {
 			_, err := nimbus.send(db.LineWriteRequest(nimbus.bucket, line(), body))
 			return err
 		}
 	}
-	read := func(line string, objects int) load.Work {
-		return func(int) error { return nimbus.readPage(line, objects) }
-	}
-	// More readers than this would be refused.
-	fewClients := func(work load.Work) load.Measurement { return load.Closed(work, min(s.Clients, 8), s.Duration) }
+	one := func() string { return "one" }
 	many := func() string { return fmt.Sprintf("line-%d", rand.IntN(s.Objects)) }
-	return []result{
-		newResult("line write, one line", "nimbusdb", load.Closed(write(func() string { return "one" }), min(s.Clients, 16), s.Duration)),
+	results := []result{
+		// More clients would only fill the queue of the one worker.
+		newResult("line write, one line", "nimbusdb", load.Closed(write(one), min(s.Clients, 16), s.Duration)),
 		newResult("line write, many lines", "nimbusdb", closed(write(many))),
-		newResult(fmt.Sprintf("line read, %d small", len(small)), "nimbusdb", fewClients(read("small-objects", len(small)))),
-		newResult("line read, 8 large", "nimbusdb", fewClients(read("large-objects", 8))),
 	}
+	for _, scenario := range slices.Sorted(maps.Keys(pages)) {
+		page := pages[scenario]
+		db.Storage.PutLine(nimbus.bucket, scenario, 1, slices.Repeat([][]byte{harness.RandomBytes(page.size)}, page.objects)...)
+		// The server has 8 readers by default. More clients would be refused.
+		read := func(int) error { return nimbus.readPage(db.LineReadRequest(nimbus.bucket, scenario), page.objects) }
+		results = append(results, newResult(scenario, "nimbusdb", load.Closed(read, min(s.Clients, 8), s.Duration)))
+	}
+	return results
+}
+
+// coldStarts measures how long a server needs for a line that it knows nothing about, as after a restart: it finds the end
+// and reads the last object. The server remembers no line, so that every request is a cold start. One client alone shows the
+// time of a single search.
+func coldStarts(t *testing.T, nimbus viaNimbus, s settings) []result {
+	t.Helper()
+	db := nimbus.db
+	var results []result
+	for _, length := range []int{1000, 10_000} {
+		for _, manifest := range []string{"no manifest", "manifest"} {
+			scenario := fmt.Sprintf("cold start, %d, %s", length, manifest)
+			db.Storage.PutLine(nimbus.bucket, scenario, 1, harness.NumberedObjects(1, length)...)
+			if manifest == "manifest" {
+				recorded := length / harness.ManifestInterval * harness.ManifestInterval
+				db.Storage.Put(nimbus.bucket, harness.Manifest(scenario), harness.ManifestContent(recorded))
+			}
+			read := func(int) error {
+				return nimbus.readPage(db.LineReadRequest(nimbus.bucket, scenario, harness.From(length)), 1)
+			}
+			results = append(results, newResult(scenario, "nimbusdb", load.Closed(read, 1, s.Duration)))
+		}
+	}
+	return results
+}
+
+// waitForCache reads one object until a read comes from the point cache, which a server fills only some time after its start.
+func waitForCache(t *testing.T, db *harness.DB, bucket string) {
+	t.Helper()
+	db.Write(bucket, "cached", []byte("x")).IsAcknowledged()
+	hits := func() float64 { return db.HTTP.Metrics().Value(harness.CacheHits, harness.Labels{"cache": "point"}) }
+	before := hits()
+	harness.Eventually(t, 2*time.Minute, "the point cache is filled", func() error {
+		db.Read(bucket, "cached").Returns([]byte("x"))
+		if hits() == before {
+			return errors.New("no read was answered from the cache")
+		}
+		return nil
+	})
 }
 
 // warmUp lets both targets open their connections before anything is measured. The server has its own to the storage,

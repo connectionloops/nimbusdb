@@ -324,6 +324,8 @@ func (l *Lab) Launch(launch Launch) *Server {
 		"BLOB_ENDPOINT":          l.StorageAddress(),
 		"BLOB_ACCESS_KEY_ID":     labAccessKey,
 		"BLOB_SECRET_ACCESS_KEY": labSecretKey,
+		// By default the point cache stays empty for a minute. Tests of the cache should not have to wait.
+		"DB_POINT_CACHE_DELAY": "0s",
 	}
 	// The same restrictions as in compose.yaml, plus a memory limit that turns unbounded growth into a crash.
 	options := []string{"--read-only", "--cap-drop", "ALL", "--memory", cmp.Or(launch.Memory, Setting("E2E_SERVER_MEMORY", "1g"))}

@@ -127,7 +127,8 @@ func TestRequestsOnTheWrongShardNeverReachTheStorage(t *testing.T) {
 	}
 	for shard := range db.Shards {
 		file := db.FileOn(shard, "refused")
-		if requests := gate.Requests(bucket, file+"/*"); len(requests) != 0 {
+		// Anything that starts with the name counts, also what does not follow the layout.
+		if requests := gate.Requests(bucket, file+"*"); len(requests) != 0 {
 			t.Errorf("%s: the refused requests led to %v at the storage", file, requests)
 		}
 		db.Storage.IsMissing(bucket, harness.Point(file))

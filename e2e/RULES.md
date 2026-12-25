@@ -266,7 +266,7 @@ the exit code. The server's own metrics count only where the metric itself is th
 | --- | --- |
 | Written at multiples of 64 only, after the reply, and only over the version that the server knows | `TestManifestIsWrittenEvery64Objects`, `TestManifestIsWrittenAfterTheReply` |
 | A hint: missing, wrong or damaged, the files decide | `TestTheManifestIsOnlyAHint` |
-| A failed write of it does no harm | `TestFailedManifestWritesDoNoHarm` |
+| A failed write of it does no harm, and the next one works again | `TestFailedManifestWritesDoNoHarm`, `TestManifestIsWrittenAgainAfterAConflict` |
 | Another format: 500 for the line, and the file is not touched | `TestManifestOfAnotherFormat` |
 | The end is found with few requests | `TestFindingTheEndOfALine` |
 | A restart goes on with the line | `TestRestartGoesOnWithTheLine` |
@@ -279,8 +279,10 @@ the exit code. The server's own metrics count only where the metric itself is th
 | A read after an acknowledged write is never older | C `TestCachedReadYourWrite`, S `TestHotKey` |
 | Failures are not cached | `TestFailuresAreNotCached` |
 | After an unclear write the key is never cached again | `TestUnknownOutcomeEndsCaching`, `TestAnswersThatLeaveTheOutcomeOpen` |
+| The same after a write that needed a second try | `TestRetriedWriteEndsCaching` |
 | A write that certainly failed does not have this effect | `TestWritesWithAKnownFailureKeepTheCacheRight` |
 | It stays in its budget, keeps what is in use, and takes nothing above an eighth of it | `TestPointCacheBudget`, S `TestPointCacheStaysInItsBudget` |
+| Nothing is put into it before `db.pointCacheDelay` is over, so a write from before a restart is seen | `TestPointCacheIsNotFilledRightAfterTheStart`, `TestWriteThatArrivesAfterARestart` |
 | 0 switches it off; then a change in the storage shows at once | `TestPointCacheOff`, C `TestLastWriteWinsAcrossInstances` |
 
 ### Startup

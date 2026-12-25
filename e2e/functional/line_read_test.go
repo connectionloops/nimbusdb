@@ -149,6 +149,16 @@ func TestObjectsOfEverySize(t *testing.T) {
 	}
 	db.LineRead(bucket, "line").Holds(line...).EndsWith(len(line)+1, true)
 	db.Storage.HoldsLine(bucket, "line", line...)
+
+	// A file that somebody else has put there can be too large. The limit is that of line writes, even where a little more
+	// would still fit into a message. The client can go on behind it.
+	for i, size := range []int{db.LargestLineWrite() + 1, int(db.Conn.MaxPayload()) + 1} {
+		file := fmt.Sprintf("too large %d", i)
+		db.Storage.PutLine(bucket, file, 1, []byte("before"), make([]byte, size), []byte("behind"))
+		db.LineRead(bucket, file).Holds([]byte("before")).FailsWith(harness.TooLarge, 2)
+		db.LineRead(bucket, file, harness.From(2)).Holds().FailsWith(harness.TooLarge, 0)
+		db.LineRead(bucket, file, harness.From(3)).Holds([]byte("behind")).EndsWith(4, true)
+	}
 }
 
 // TestLineReadSeesFilesOfOthers puts files behind the end that the server remembers. A second instance does the same.

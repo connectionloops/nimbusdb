@@ -39,6 +39,7 @@ func TestInvalidSettingsFailStartup(t *testing.T) {
 		"DB_LINE_READERS":         {"0", "257"},
 		"DB_MAX_CONCURRENT_READS": {"0", "65"},
 		"DB_POINT_CACHE_MB":       {"-1", "1048577", "1.5", "256MB"},
+		"DB_POINT_CACHE_DELAY":    {"60", "-1s", "1h1ns", "1d"},
 		"DB_MANIFEST_CACHE_MB":    {"-1", "1048577", "1.5", "64MB"},
 	} {
 		for _, value := range values {
@@ -71,10 +72,12 @@ func TestValidSettingsAreAccepted(t *testing.T) {
 		"lowest values": {
 			"DB_WORKER_COUNT": "1", "DB_WORKER_QUEUE_SIZE": "1", "SHUTDOWN_TIMEOUT": "1ms", "DB_REQUEST_TIMEOUT": "1ms",
 			"DB_LINE_READERS": "1", "DB_MAX_CONCURRENT_READS": "1", "DB_POINT_CACHE_MB": "0", "DB_MANIFEST_CACHE_MB": "0",
+			"DB_POINT_CACHE_DELAY": "0s",
 		},
 		"most workers": {
 			"DB_WORKER_COUNT": "4096", "DB_WORKER_QUEUE_SIZE": "1", "SHUTDOWN_TIMEOUT": "1m30s", "DB_REQUEST_TIMEOUT": "1h",
 			"DB_LINE_READERS": "256", "DB_MAX_CONCURRENT_READS": "64", "DB_POINT_CACHE_MB": "1048576", "DB_MANIFEST_CACHE_MB": "1048576",
+			"DB_POINT_CACHE_DELAY": "1h",
 		},
 		"longest queue":          {"DB_WORKER_COUNT": "1", "DB_WORKER_QUEUE_SIZE": "65536"},
 		"trace":                  {"LOG_LEVEL": "trace"},

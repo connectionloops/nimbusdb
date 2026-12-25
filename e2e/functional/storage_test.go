@@ -126,8 +126,13 @@ func TestStorageErrors(t *testing.T) {
 		for result, want := range results {
 			for _, operation := range []string{"read", "write", "write_if_absent"} {
 				labels := harness.Labels{"operation": operation, "result": result}
-				if got := metrics.Value(harness.StorageDuration, labels); got != want {
-					return fmt.Errorf("%v is counted %v times, want %v", labels, got, want)
+				// The server itself repeats plain writes, and each try is a call.
+				most := want
+				if operation == "write" {
+					most = 3 * want
+				}
+				if got := metrics.Value(harness.StorageDuration, labels); got < want || got > most {
+					return fmt.Errorf("%v is counted %v times, want %v to %v", labels, got, want, most)
 				}
 			}
 		}

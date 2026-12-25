@@ -54,8 +54,8 @@ func surviveStorageOutage(t *testing.T, breakIt, repairIt func(*harness.Containe
 	}
 	unavailable := harness.Labels{"result": "unavailable"}
 	db.HTTP.WaitForMetrics("all failed storage operations are counted", func(metrics harness.Metrics) error {
-		// The page may have looked behind its only object at the same time.
-		if count := metrics.Value(harness.StorageDuration, unavailable); count < 6 || count > 7 {
+		// The page may have looked behind its only object at the same time, and the plain write can have three tries.
+		if count := metrics.Value(harness.StorageDuration, unavailable); count < 6 || count > 9 {
 			return fmt.Errorf("the metrics count %v unavailable storage operations, want one for each request", count)
 		}
 		return nil

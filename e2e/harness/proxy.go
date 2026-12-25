@@ -364,8 +364,28 @@ type LateRequest struct {
 // return:
 //   - *LateRequest: The request, once it has come.
 func (g *Gate) Postpone(method, bucket, key string) *LateRequest {
+	return g.catch(method, bucket, key, func(_ http.ResponseWriter, request *http.Request) { <-request.Context().Done() })
+}
+
+// Detour catches the next request for a key and breaks its connection at once, so that the server can try again while the
+// first request is still on its way.
+//
+// params:
+//   - t: The running test.
+//   - method: GET, HEAD or PUT.
+//   - bucket: The bucket.
+//   - key: The key in the bucket.
+//
+// return:
+//   - *LateRequest: The request, once it has come.
+func (g *Gate) Detour(t testing.TB, method, bucket, key string) *LateRequest {
+	return g.catch(method, bucket, key, func(answer http.ResponseWriter, _ *http.Request) { DropConnection(t, answer) })
+}
+
+// catch keeps the next request for a key and lets a function deal with the server that waits for the answer.
+func (g *Gate) catch(method, bucket, key string, respond func(http.ResponseWriter, *http.Request)) *LateRequest {
 	late := &LateRequest{caught: make(chan struct{})}
-	g.Treat(method, bucket, key, 1, func(_ http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
+	g.Treat(method, bucket, key, 1, func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
 		body, _ := io.ReadAll(request.Body)
 		late.land = func() int {
 			again := request.Clone(context.Background())
@@ -375,7 +395,7 @@ func (g *Gate) Postpone(method, bucket, key string) *LateRequest {
 			return answer.Code
 		}
 		close(late.caught)
-		<-request.Context().Done()
+		respond(answer, request)
 	})
 	return late
 }

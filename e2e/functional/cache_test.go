@@ -1,9 +1,11 @@
 package functional
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"nimbusdb-e2e/harness"
 )
@@ -160,6 +162,23 @@ func TestUnknownOutcomeEndsCaching(t *testing.T) {
 	}
 }
 
+// TestRetriedWriteEndsCaching covers a write that needed a second try. The client hears 200, but the first try may still be on
+// its way. When it arrives, even after a newer write, reads must show what the storage then holds.
+func TestRetriedWriteEndsCaching(t *testing.T) {
+	t.Parallel()
+	gate, db := gatedServer(t, nil)
+	bucket := db.NewBucket()
+	late := gate.Detour(t, "PUT", bucket, harness.Point("f"))
+	db.Write(bucket, "f", []byte("first")).IsAcknowledged()
+	db.Read(bucket, "f").Returns([]byte("first"))
+	db.Write(bucket, "f", []byte("second")).IsAcknowledged()
+	asksTheStorage(t, gate, db, bucket, "f", []byte("second"), 3, 3)
+	if status := late.Land(t); status != http.StatusOK {
+		t.Fatalf("the storage answered the late write with %d, want 200", status)
+	}
+	asksTheStorage(t, gate, db, bucket, "f", []byte("first"), 3, 3)
+}
+
 // TestAnswersThatLeaveTheOutcomeOpen does the same for outcomes that come at once but say nothing certain.
 func TestAnswersThatLeaveTheOutcomeOpen(t *testing.T) {
 	t.Parallel()
@@ -183,6 +202,84 @@ func TestAnswersThatLeaveTheOutcomeOpen(t *testing.T) {
 		db.Write(bucket, title, []byte("next")).IsAcknowledged()
 		asksTheStorage(t, gate, db, bucket, title, []byte("next"), 3, 3)
 	}
+}
+
+// waitUntilCached reads a point until a read needs no storage request.
+func waitUntilCached(t *testing.T, gate *harness.Gate, db *harness.DB, bucket, file string, content []byte, limit time.Duration) {
+	t.Helper()
+	harness.Eventually(t, limit, "the point comes from the cache", func() error {
+		before := gate.Arrived("GET", bucket, harness.Point(file))
+		db.Read(bucket, file).Returns(content)
+		if asked := gate.Arrived("GET", bucket, harness.Point(file)) - before; asked != 0 {
+			return errors.New("the storage was asked")
+		}
+		return nil
+	})
+}
+
+// TestPointCacheIsNotFilledRightAfterTheStart covers db.pointCacheDelay. A server that has just started cannot know which
+// writes of its predecessor are still on their way. Until the delay is over every read asks the storage.
+func TestPointCacheIsNotFilledRightAfterTheStart(t *testing.T) {
+	t.Parallel()
+	const delay = 8 * time.Second
+	before := time.Now()
+	gate, db := gatedServer(t, harness.Env{"DB_POINT_CACHE_DELAY": delay.String()})
+	bucket := db.NewBucket()
+	db.Write(bucket, "f", []byte("x")).IsAcknowledged()
+	asksTheStorage(t, gate, db, bucket, "f", []byte("x"), 3, 3)
+	// A write whose first try is lost now still ends the caching of its object for good.
+	late := gate.Detour(t, "PUT", bucket, harness.Point("marked"))
+	db.Write(bucket, "marked", []byte("first")).IsAcknowledged()
+	db.Write(bucket, "marked", []byte("second")).IsAcknowledged()
+	waitUntilCached(t, gate, db, bucket, "f", []byte("x"), delay+10*time.Second)
+	if waited := time.Since(before); waited < delay {
+		t.Errorf("the cache was filled %v after the start, want at least %v", waited, delay)
+	}
+	asksTheStorage(t, gate, db, bucket, "f", []byte("x"), 3, 0)
+	asksTheStorage(t, gate, db, bucket, "marked", []byte("second"), 3, 3)
+	if status := late.Land(t); status != http.StatusOK {
+		t.Fatalf("the storage answered the late write with %d, want 200", status)
+	}
+	asksTheStorage(t, gate, db, bucket, "marked", []byte("first"), 3, 3)
+
+	// The default is a minute, which this test does not wait for.
+	gate, db = gatedServer(t, harness.Env{"DB_POINT_CACHE_DELAY": ""})
+	bucket = db.NewBucket()
+	db.Write(bucket, "f", []byte("x")).IsAcknowledged()
+	asksTheStorage(t, gate, db, bucket, "f", []byte("x"), 3, 3)
+}
+
+// TestWriteThatArrivesAfterARestart keeps a write on its way while the server ends and a new one starts, which has never
+// heard of it. Within the delay it reaches the storage. The new server must return what is there then.
+func TestWriteThatArrivesAfterARestart(t *testing.T) {
+	t.Parallel()
+	const delay = 15 * time.Second
+	lab := harness.CalmLab(t)
+	gate := lab.GateStorage()
+	server := lab.StartServer(harness.Env{
+		"DB_POINT_CACHE_DELAY": delay.String(), "DB_REQUEST_TIMEOUT": "2s", "NATS_SUBJECT_PREFIX": "late-after-restart",
+	})
+	db := server.Connect()
+	bucket := db.NewBucket()
+	db.Write(bucket, "f", []byte("old")).IsAcknowledged()
+	late := gate.Postpone("PUT", bucket, harness.Point("f"))
+	db.Write(bucket, "f", []byte("late")).FailsWith(harness.Busy)
+	server.Terminate()
+	server.ExitCode(30 * time.Second)
+
+	restarted := time.Now()
+	server.Start()
+	server.WaitUntilReady()
+	db.Read(bucket, "f").Returns([]byte("old"))
+	db.Read(bucket, "f").Returns([]byte("old"))
+	if status := late.Land(t); status != http.StatusOK {
+		t.Fatalf("the storage answered the late write with %d, want 200", status)
+	}
+	if since := time.Since(restarted); since > delay {
+		t.Fatalf("the write arrived %v after the start, the test proves nothing", since)
+	}
+	db.Read(bucket, "f").Returns([]byte("late"))
+	waitUntilCached(t, gate, db, bucket, "f", []byte("late"), delay+10*time.Second)
 }
 
 // TestPointCacheOff proves that a budget of 0 means no cache at all, which is what several instances need.
