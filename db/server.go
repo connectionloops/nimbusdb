@@ -84,6 +84,9 @@ type Server struct {
 	shardCount uint64
 	// now returns the current time. Tests replace it to let a request expire without waiting.
 	now func() time.Time
+	// fillPointsFrom is the time from which point reads may fill the point cache. It is
+	// set by Start and only read afterwards.
+	fillPointsFrom time.Time
 	// writeRetryPause is the longest pause between two tries of a point write.
 	// It is a field so that tests do not have to wait.
 	writeRetryPause time.Duration
@@ -190,6 +193,7 @@ func mebibytes(size int) int64 {
 // return:
 //   - error: An error if a subscription could not be made or was denied
 func (s *Server) Start() error {
+	s.fillPointsFrom = s.now().Add(s.cfg.Db.PointCacheDelay)
 	for _, queue := range s.queues {
 		s.workers.Add(1)
 		go s.runWorker(queue)

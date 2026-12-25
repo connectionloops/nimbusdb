@@ -62,6 +62,7 @@ func defaultConfig() *Config {
 			LineReaders:        DefaultDbLineReaders,
 			MaxConcurrentReads: DefaultDbMaxConcurrentReads,
 			PointCacheMb:       DefaultDbPointCacheMb,
+			PointCacheDelay:    DefaultDbPointCacheDelay,
 			ManifestCacheMb:    DefaultDbManifestCacheMb,
 		},
 	}
@@ -165,6 +166,7 @@ func applyEnv(cfg *Config) error {
 		override(&cfg.Db.LineReaders, "DB_LINE_READERS", wholeNumber, strconv.Atoi),
 		override(&cfg.Db.MaxConcurrentReads, "DB_MAX_CONCURRENT_READS", wholeNumber, strconv.Atoi),
 		override(&cfg.Db.PointCacheMb, "DB_POINT_CACHE_MB", wholeNumber, strconv.Atoi),
+		override(&cfg.Db.PointCacheDelay, "DB_POINT_CACHE_DELAY", duration, time.ParseDuration),
 		override(&cfg.Db.ManifestCacheMb, "DB_MANIFEST_CACHE_MB", wholeNumber, strconv.Atoi),
 	)
 }
@@ -227,6 +229,7 @@ func logConfig(cfg *Config) {
 		Int("db.lineReaders", cfg.Db.LineReaders).
 		Int("db.maxConcurrentReads", cfg.Db.MaxConcurrentReads).
 		Int("db.pointCacheMb", cfg.Db.PointCacheMb).
+		Str("db.pointCacheDelay", cfg.Db.PointCacheDelay.String()).
 		Int("db.manifestCacheMb", cfg.Db.ManifestCacheMb).
 		Msg("Configuration loaded")
 

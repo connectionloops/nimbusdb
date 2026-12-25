@@ -31,6 +31,7 @@ db:
   lineReaders: 3
   maxConcurrentReads: 4
   pointCacheMb: 5
+  pointCacheDelay: 90s
   manifestCacheMb: 6
   requestTimeout: 1500ms
 `
@@ -56,6 +57,7 @@ func fullYAMLConfig() Config {
 		Db: DbConfig{
 			WorkerCount: 8, WorkerQueueSize: 9, RequestTimeout: 1500 * time.Millisecond,
 			LineReaders: 3, MaxConcurrentReads: 4, PointCacheMb: 5, ManifestCacheMb: 6,
+			PointCacheDelay: 90 * time.Second,
 		},
 	}
 }
@@ -86,6 +88,7 @@ func TestLoad_Defaults(t *testing.T) {
 		Db: DbConfig{
 			WorkerCount: 64, WorkerQueueSize: 16, RequestTimeout: 10 * time.Second,
 			LineReaders: 8, MaxConcurrentReads: 8, PointCacheMb: 256, ManifestCacheMb: 64,
+			PointCacheDelay: time.Minute,
 		},
 	}
 	if *cfg != want {
@@ -132,6 +135,7 @@ func TestLoad_EnvOverridesYAML(t *testing.T) {
 		{"DB_MAX_CONCURRENT_READS", "7", func(c *Config) { c.Db.MaxConcurrentReads = 7 }},
 		{"DB_POINT_CACHE_MB", "7", func(c *Config) { c.Db.PointCacheMb = 7 }},
 		{"DB_MANIFEST_CACHE_MB", "7", func(c *Config) { c.Db.ManifestCacheMb = 7 }},
+		{"DB_POINT_CACHE_DELAY", "7s", func(c *Config) { c.Db.PointCacheDelay = 7 * time.Second }},
 	}
 	if len(tests) != len(envNames) {
 		t.Errorf("%d variables tested, %d exist", len(tests), len(envNames))
@@ -201,6 +205,7 @@ func TestLoad_Limits(t *testing.T) {
 		{"DB_MAX_CONCURRENT_READS", "db.maxConcurrentReads", []string{"1", "64"}, []string{"0", "65", "-1"}},
 		{"DB_POINT_CACHE_MB", "db.pointCacheMb", []string{"0", "1048576"}, []string{"1048577", "-1"}},
 		{"DB_MANIFEST_CACHE_MB", "db.manifestCacheMb", []string{"0", "1048576"}, []string{"1048577", "-1"}},
+		{"DB_POINT_CACHE_DELAY", "db.pointCacheDelay", []string{"0", "0s", "1ns", "1h"}, []string{"-1ns", "1h0m0.000000001s", "61m"}},
 	}
 	for _, tt := range tests {
 		load := func(t *testing.T, value string) error {
@@ -246,6 +251,7 @@ func TestLoad_UnparsableEnv(t *testing.T) {
 		{"DB_MAX_CONCURRENT_READS", "a whole number", []string{"many"}},
 		{"DB_POINT_CACHE_MB", "a whole number", []string{"1g"}},
 		{"DB_MANIFEST_CACHE_MB", "a whole number", []string{"1g"}},
+		{"DB_POINT_CACHE_DELAY", "a duration such as 1500ms", []string{"60", "later"}},
 	}
 	for _, tt := range tests {
 		for _, value := range append(tt.values, secret) {
@@ -544,6 +550,7 @@ func TestLoad_Logging(t *testing.T) {
 		`"nats.subjectPrefix":"nimbus"`, `"shutdownTimeout":"25s"`,
 		`"db.workerCount":64`, `"db.workerQueueSize":16`, `"db.requestTimeout":"10s"`,
 		`"db.lineReaders":8`, `"db.maxConcurrentReads":8`, `"db.pointCacheMb":256`, `"db.manifestCacheMb":64`,
+		`"db.pointCacheDelay":"1m0s"`,
 	} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("log does not contain %s", want)

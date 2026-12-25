@@ -59,6 +59,10 @@ const (
 	// DefaultDbPointCacheMb is the default memory for cached point objects in MiB
 	DefaultDbPointCacheMb = 256
 
+	// DefaultDbPointCacheDelay is the default time after the start in which nothing is
+	// put into the point cache
+	DefaultDbPointCacheDelay = time.Minute
+
 	// DefaultDbManifestCacheMb is the default memory for the known ends of lines in MiB
 	DefaultDbManifestCacheMb = 64
 )
@@ -88,6 +92,9 @@ const (
 
 	// MaxDbCacheMb is the maximum allowed size of a cache in MiB (one TiB)
 	MaxDbCacheMb = 1048576
+
+	// MaxDbPointCacheDelay is the longest allowed time without filling the point cache
+	MaxDbPointCacheDelay = time.Hour
 
 	// MinTimeout is the shortest allowed value for every timeout
 	MinTimeout = time.Millisecond

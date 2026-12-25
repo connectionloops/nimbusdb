@@ -133,6 +133,7 @@ func TestNewServer_PausesBetweenTheTriesOfAWrite(t *testing.T) {
 // from its cache.
 func TestPointWrite_LateFirstTryIsNotHiddenByTheCache(t *testing.T) {
 	m := newModel(t, 1)
+	m.advance(modelCacheDelay) // the servers fill their caches from now on
 	key := modelKey(0)
 	home := m.homeServer(0)
 	read := func() string {

@@ -89,6 +89,12 @@ type DbConfig struct {
 	// off. Must be between 0 and MaxDbCacheMb. Env: DB_POINT_CACHE_MB.
 	PointCacheMb int `yaml:"pointCacheMb"`
 
+	// PointCacheDelay is how long after its start the server puts nothing into the point
+	// cache. A write that an earlier process sent may still arrive during that time, and
+	// this process does not know which keys that concerns. 0 fills the cache at once.
+	// Must be between 0 and MaxDbPointCacheDelay. Env: DB_POINT_CACHE_DELAY.
+	PointCacheDelay time.Duration `yaml:"pointCacheDelay"`
+
 	// ManifestCacheMb is the memory for what is known about the ends of lines in MiB,
 	// 0 switches the cache off. Must be between 0 and MaxDbCacheMb. Env: DB_MANIFEST_CACHE_MB.
 	ManifestCacheMb int `yaml:"manifestCacheMb"`

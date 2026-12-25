@@ -33,6 +33,14 @@ const (
 //     This is also why no write is ever repeated without this code knowing: the
 //     storage client sends every write once, and the repetition of plain writes
 //     happens here, after the key has been marked.
+//  4. The marks of rule 3 are gone when the process ends, but a write it has sent may
+//     arrive after the next process has started. So a server puts nothing into the
+//     cache until db.pointCacheDelay has passed since its start. Until then every read
+//     asks the object store.
+//
+// What remains: a write that is under way for longer than db.pointCacheDelay and
+// outlives the process that sent it can still be hidden by the cache of the next
+// process. That is a known limit; a longer delay makes it smaller.
 //
 // All this holds for one process. A second process that serves the same keys has its
 // own cache and would not see the writes of the first.
@@ -206,7 +214,7 @@ func (s *Server) pointRead(ctx context.Context, req request) response {
 
 	// The cache and the reply share these bytes. Nobody changes them: the store made
 	// them for this call, and NATS only copies them to the connection.
-	if !s.uncacheable.has(bucketName, key) {
+	if !s.uncacheable.has(bucketName, key) && !s.now().Before(s.fillPointsFrom) {
 		s.points.Set(cache.Key{Bucket: bucketName, Name: key}, data)
 	}
 	s.metrics.ObservePayload(metrics.OperationRead, len(data))

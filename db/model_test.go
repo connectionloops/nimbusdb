@@ -50,6 +50,10 @@ const (
 	modelKeys    = 5
 	modelServers = 2
 	modelSteps   = 400
+	// modelCacheDelay is the time after its start in which a server of the model fills
+	// no point cache. It is long, and the model moves its clock in large steps, so
+	// that the seconds a run really takes do not count.
+	modelCacheDelay = time.Hour
 )
 
 // modelServer is one NimbusDb server of the model with its own subject prefix, so
@@ -81,6 +85,12 @@ type model struct {
 	// on only the object store says what the value is.
 	pointValue map[string]string
 	pointKnown map[string]bool
+	// ahead is how far the clock of the servers is ahead of the real one, in
+	// nanoseconds. Only the model moves it, between two requests.
+	ahead atomic.Int64
+	// heldAcrossRestart is true while a write may be held back that was sent before
+	// the last restart of a server.
+	heldAcrossRestart bool
 	// restored holds the keys whose manifest was made newer than their files.
 	restored map[int]bool
 	// counts tells how often each kind of step ran, for the log.
@@ -97,6 +107,7 @@ func modelConfig(fake *s3fake.Server, natsURL, prefix string) *configurations.Co
 	cfg.Blob.SecretAccessKey = "model-secret"
 	cfg.Db.LineReaders = 2
 	cfg.Db.MaxConcurrentReads = 4
+	cfg.Db.PointCacheDelay = modelCacheDelay
 	return cfg
 }
 
@@ -112,11 +123,30 @@ func (m *model) start(slot *modelServer) {
 	if err != nil {
 		m.t.Fatalf("NewServer failed: %v", err)
 	}
+	server.writeRetryPause = time.Millisecond
+	server.now = m.now
 	if err := server.Start(); err != nil {
 		m.t.Fatalf("Start failed: %v", err)
 	}
-	server.writeRetryPause = time.Millisecond
 	slot.server = server
+}
+
+// now is the clock of the servers of the model.
+func (m *model) now() time.Time {
+	return time.Now().Add(time.Duration(m.ahead.Load()))
+}
+
+// advance moves the clock of the servers forward.
+// A server trusts its point cache once modelCacheDelay has passed since its start,
+// because it takes every write of the process before it to have arrived by then. The
+// model keeps to that: a write from before a restart that is still held back arrives
+// before the clock moves. Within the delay it may arrive whenever it likes.
+func (m *model) advance(d time.Duration) {
+	if m.heldAcrossRestart {
+		m.fake.ReleaseHeld()
+		m.heldAcrossRestart = false
+	}
+	m.ahead.Add(int64(d))
 }
 
 // stop shuts the server of a slot down.
@@ -509,8 +539,8 @@ func (m *model) step() {
 	keyIndex := m.random.IntN(modelKeys)
 	kind := []string{
 		"line write", "line write", "line write", "line write", "line read", "line read", "burst",
-		"point write", "point write", "point read", "point read", "point read", "release", "restart", "restore",
-	}[m.random.IntN(15)]
+		"point write", "point write", "point read", "point read", "point read", "release", "restart", "restore", "advance",
+	}[m.random.IntN(16)]
 	// Restarts are rare: a server that has just started knows nothing, and most
 	// trouble needs a server that knows something that is no longer true.
 	if (kind == "restart" || kind == "restore") && m.random.IntN(4) > 0 {
@@ -530,14 +560,16 @@ func (m *model) step() {
 		m.pointRead(keyIndex)
 	case "release":
 		m.fake.ReleaseHeld()
+		m.heldAcrossRestart = false
+	case "advance":
+		m.advance(time.Duration(m.random.Int64N(int64(modelCacheDelay))))
 	case "restore":
 		m.restore(keyIndex)
 	case "restart":
-		// A server forgets with a restart which keys it must not cache. That is safe
-		// as long as no write from before the restart arrives after it, which is what
-		// the model assumes here: what is held back arrives before a server stops.
-		// A write that arrives after the restart can be hidden by the new cache.
-		m.fake.ReleaseHeld()
+		// A server forgets with a restart which keys it must not cache. What is held
+		// back now may arrive after the restart, as long as the server still waits
+		// before it fills its cache: see advance.
+		m.heldAcrossRestart = true
 		slot := m.anyServer()
 		m.stop(slot)
 		m.start(slot)

@@ -224,15 +224,17 @@ func TestShutdown_AnswersMessagesStillPendingInTheClientLibrary(t *testing.T) {
 	// The first callback is held up at its first step, reading the clock.
 	// Everything sent after it piles up inside nats.go.
 	entered, gate := make(chan struct{}), make(chan struct{})
-	var held atomic.Bool
+	// Start reads the clock too, so the hold is armed only after it.
+	var armed, held atomic.Bool
 	h.server.now = func() time.Time {
-		if held.CompareAndSwap(false, true) {
+		if armed.Load() && held.CompareAndSwap(false, true) {
 			close(entered)
 			<-gate
 		}
 		return time.Now()
 	}
 	h.start()
+	armed.Store(true)
 
 	const count = 50
 	var replies []func() *nats.Msg

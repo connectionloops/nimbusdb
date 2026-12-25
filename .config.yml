@@ -24,4 +24,5 @@ db:
   lineReaders: 8
   maxConcurrentReads: 8
   pointCacheMb: 256
+  pointCacheDelay: 1m
   manifestCacheMb: 64
