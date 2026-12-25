@@ -5,6 +5,7 @@ import (
 	"NimbusDb/cache"
 	"NimbusDb/configurations"
 	"context"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +21,9 @@ type nopStore struct {
 	data []byte
 	// lineLength is the number of objects every line has.
 	lineLength int
+	// slow makes every Read take a random time between 0.5 and 5 ms, as an object
+	// store on a network does.
+	slow bool
 }
 
 // Read returns the data for every point object and for the line objects up to lineLength.
@@ -29,6 +33,9 @@ func (s nopStore) Read(_ context.Context, _, fileName string, _ int64) ([]byte, 
 		if position > s.lineLength {
 			return nil, blob.ErrNotFound
 		}
+	}
+	if s.slow {
+		time.Sleep(500*time.Microsecond + rand.N(4500*time.Microsecond))
 	}
 	return s.data, nil
 }
@@ -139,10 +146,16 @@ func BenchmarkLineWrite(b *testing.B) {
 
 // benchmarkLineReadPage measures what a line reader does for one page: fetching the
 // objects from the store (no-op) and publishing them and the final message to NATS.
-func benchmarkLineReadPage(b *testing.B, objects, size int) {
+//
+// params:
+//   - objects: The number of objects of the page
+//   - size: The size of each object in bytes
+//   - atOnce: The number of objects fetched at the same time
+//   - slow: Whether the store takes its time, see nopStore
+func benchmarkLineReadPage(b *testing.B, objects, size, atOnce int, slow bool) {
 	natsURL := startNATS(b, &natsserver.Options{MaxPayload: 2 << 20}).ClientURL()
-	server := newHarnessOn(b, natsURL, func(cfg *configurations.Config) { cfg.Db.MaxConcurrentReads = 8 }).server
-	server.store = nopStore{data: make([]byte, size), lineLength: objects}
+	server := newHarnessOn(b, natsURL, func(cfg *configurations.Config) { cfg.Db.MaxConcurrentReads = atOnce }).server
+	server.store = nopStore{data: make([]byte, size), lineLength: objects, slow: slow}
 
 	msg := lineReadRequest("/tenants/ts-id-2/events")
 	msg.Reply = "benchmark.replies"
@@ -163,6 +176,16 @@ func benchmarkLineReadPage(b *testing.B, objects, size int) {
 	}
 }
 
-func BenchmarkLineReadPage1000x100B(b *testing.B) { benchmarkLineReadPage(b, 1000, 100) }
+func BenchmarkLineReadPage1000x100B(b *testing.B) { benchmarkLineReadPage(b, 1000, 100, 8, false) }
 
-func BenchmarkLineReadPage8x1MiB(b *testing.B) { benchmarkLineReadPage(b, 8, 1<<20) }
+func BenchmarkLineReadPage8x1MiB(b *testing.B) { benchmarkLineReadPage(b, 8, 1<<20, 8, false) }
+
+// The two benchmarks with a slow store show what fetching at the same time is worth:
+// one after the other the page would take about 2.75 s.
+func BenchmarkLineReadPageSlowStore8AtOnce(b *testing.B) {
+	benchmarkLineReadPage(b, 1000, 100, 8, true)
+}
+
+func BenchmarkLineReadPageSlowStore16AtOnce(b *testing.B) {
+	benchmarkLineReadPage(b, 1000, 100, 16, true)
+}
