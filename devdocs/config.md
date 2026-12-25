@@ -16,6 +16,8 @@ The rules:
 - Unknown keys in the YAML file are errors, so a typo cannot go unnoticed. Decimal numbers and a second
   document after `---` are errors too.
 - An empty environment variable counts as unset. Variables that are not listed below are ignored.
+- Whole numbers are written in decimal digits, and booleans as `true` or `false`. Do not rely on other spellings, even
+  if one happens to work.
 - Durations need a unit: `500ms`, `10s`, `1m30s`. The units are `h`, `m`, `s`, `ms`, `us` (or `µs`) and `ns`. Numbers
   can have decimals (`1.5s`), and there are no spaces.
 - Every value is validated at startup. A problem in the file is reported first. After that, all invalid variables and

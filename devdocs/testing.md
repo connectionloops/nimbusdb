@@ -53,8 +53,8 @@ make e2e-resilience   # outages of NATS, the object store and the server
 make down             # stop the local stack and delete its data
 ```
 
-What each suite proves, how to run single tests, all settings and the list of contract rules with their tests are in
-[e2e/README.md](/e2e/README.md).
+What each suite proves, how to run single tests and all settings are in [e2e/README.md](/e2e/README.md). Every documented
+rule and the test that proves it are in [e2e/RULES.md](/e2e/RULES.md).
 
 To see how much of the server the suites reach:
 

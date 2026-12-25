@@ -52,7 +52,12 @@ that must work for every implementation on them. Of the process metrics, every i
 
 Bucket names, file names and error texts are never labels. Clients could create any number of series with them.
 
-The common series exist from the start with the value 0, so `rate()` and alerts work before the first request.
+The common series exist from the start with the value 0, so `rate()` and alerts work before the first request:
+
+- `nimbusdb_requests_total`: `write` and `read` with every status they can have, and `get_shard_count` with 200
+- `nimbusdb_request_duration_seconds`: every operation
+- `nimbusdb_payload_bytes`: `write` and `read`
+- `nimbusdb_storage_operation_duration_seconds`: every operation with every result it can have
 
 ### Buckets
 
