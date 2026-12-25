@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -511,6 +512,46 @@ func TestWrites_AreNotRepeatedByTheTransport(t *testing.T) {
 				t.Error("the write carries an idempotency header, which allows the transport to send it again")
 			}
 		})
+	}
+}
+
+// The control for the test above: the same situation with a GET, sent through the
+// same kind of transport without the MinIO client in between, is sent twice. So the
+// object store hanging up on a used connection really is what makes the transport
+// try again, and the single PUT above is the transport's decision and not luck.
+func TestWrites_ControlTheTransportDoesRepeatAGet(t *testing.T) {
+	fake := s3fake.New()
+	t.Cleanup(fake.Close)
+	fake.CreateBucket("bucket")
+	fake.Put("bucket", "key", []byte("x"))
+	transport, err := newTransport(testConfig(fake))
+	if err != nil {
+		t.Fatalf("newTransport failed: %v", err)
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	raw := &http.Client{Transport: transport}
+	url := "http://" + fake.Endpoint() + "/bucket/key"
+
+	// The connection is in the pool after this
+	warmUp, err := raw.Get(url)
+	if err != nil {
+		t.Fatalf("GET failed: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, warmUp.Body)
+	_ = warmUp.Body.Close()
+
+	var gets atomic.Int32
+	fake.LoseAnswers(func(*http.Request) bool {
+		gets.Add(1)
+		return true
+	})
+	if lost, err := raw.Get(url); err == nil {
+		_ = lost.Body.Close()
+		t.Fatal("the GET got an answer although every answer is lost")
+	}
+	// Once on the used connection, once more on a new one; then the transport gives up
+	if gets.Load() != 2 {
+		t.Errorf("the object store received the GET %d times, want 2: the transport did not try again", gets.Load())
 	}
 }
 
