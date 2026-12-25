@@ -89,6 +89,7 @@ func TestStart_FailsWhenASubscriptionIsDenied(t *testing.T) {
 				Permissions: &natsserver.Permissions{Subscribe: &natsserver.SubjectPermission{Deny: []string{denied}}},
 			}}}).ClientURL()
 			cfg := testConfig()
+			cfg.ShardCount = 4
 			nc := connect(t, natsURL, nats.UserInfo("nimbus", "secret"))
 			server, err := NewServer(cfg, nc, newFakeStore(), metrics.New(metrics.BuildInfo{}), allShards(cfg))
 			if err != nil {

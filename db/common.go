@@ -44,9 +44,6 @@ const (
 	// maxFileNameLength is the longest object name in bytes that S3 accepts.
 	maxFileNameLength = 1024
 
-	// maxPartitionKeyLength is the longest partition key in bytes.
-	maxPartitionKeyLength = 1024
-
 	// unknownOperationType marks a request whose type header is missing or not known.
 	unknownOperationType = -1
 )
@@ -66,12 +63,8 @@ var (
 	errFileCharacters   = errors.New("invalid 'fileName' header: contains a control character or a backslash")
 	errFileSegments     = errors.New("invalid 'fileName' header: contains an empty, '.' or '..' path segment")
 	errInvalidOverwrite = errors.New("invalid 'overwrite' header: must be true or false")
-	errMissingKey       = errors.New("missing 'partitionKey' header")
-	errKeyTooLong       = errors.New("invalid 'partitionKey' header: longer than 1024 bytes")
-	errKeyNotUTF8       = errors.New("invalid 'partitionKey' header: not valid UTF-8")
-	errKeyCharacters    = errors.New("invalid 'partitionKey' header: contains a control character")
-	errWrongShard       = errors.New("wrong shard for this 'partitionKey' header: " +
-		"the shard id is XXH64(partitionKey) modulo the shard count, calculated with unsigned numbers")
+	errWrongShard       = errors.New("wrong shard for this 'fileName' header: the shard id is XXH64 of the file name, " +
+		"without its leading slash, modulo the shard count, calculated with unsigned numbers")
 )
 
 // response is the outcome of one request, ready to be sent.
@@ -175,36 +168,7 @@ func ExtractShardOperationHeaders(msg *nats.Msg) (ShardOperationHeaders, error) 
 		headers.Overwrite = owStr == "true"
 	}
 
-	// --- partitionKey ---
-	headers.PartitionKey = h.Get("partitionKey")
-	return headers, validatePartitionKey(headers.PartitionKey)
-}
-
-// validatePartitionKey checks the form of a partition key: 1 to 1024 bytes of valid
-// UTF-8 without control characters. Whether the key belongs to the shard the request
-// was sent to is checked by the callback, which knows its shard.
-//
-// params:
-//   - key: The value of the partitionKey header
-//
-// return:
-//   - error: The reason the key is not accepted
-func validatePartitionKey(key string) error {
-	if key == "" {
-		return errMissingKey
-	}
-	if len(key) > maxPartitionKeyLength {
-		return errKeyTooLong
-	}
-	if !utf8.ValidString(key) {
-		return errKeyNotUTF8
-	}
-	for _, r := range key {
-		if unicode.IsControl(r) {
-			return errKeyCharacters
-		}
-	}
-	return nil
+	return headers, nil
 }
 
 // normaliseFileName validates an object name and returns the form used for storage.

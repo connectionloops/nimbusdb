@@ -14,40 +14,30 @@ func TestExtractShardOperationHeaders_Valid(t *testing.T) {
 		headers []string
 		want    ShardOperationHeaders
 	}{
-		{"write", []string{"type", "0", "bucketName", "my-bucket", "fileName", "dir/file", "partitionKey", "tenant-8"},
-			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true, "tenant-8"}},
-		{"write with leading slash", []string{"type", "0", "bucketName", "my-bucket", "fileName", "/dir/file", "partitionKey", "tenant-8"},
-			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true, "tenant-8"}},
-		{"write overwrite true", []string{"type", "0", "bucketName", "my-bucket", "fileName", "f", "overwrite", "true", "partitionKey", "tenant-8"},
-			ShardOperationHeaders{PointWrite, "f", "my-bucket", true, "tenant-8"}},
-		{"write overwrite false", []string{"type", "0", "bucketName", "my-bucket", "fileName", "f", "overwrite", "false", "partitionKey", "tenant-8"},
-			ShardOperationHeaders{PointWrite, "f", "my-bucket", false, "tenant-8"}},
-		{"read", []string{"type", "1", "bucketName", "my-bucket", "fileName", "f", "partitionKey", "tenant-8"},
-			ShardOperationHeaders{PointRead, "f", "my-bucket", true, "tenant-8"}},
-		{"read ignores overwrite", []string{"type", "1", "bucketName", "my-bucket", "fileName", "f", "overwrite", "nonsense", "partitionKey", "tenant-8"},
-			ShardOperationHeaders{PointRead, "f", "my-bucket", true, "tenant-8"}},
+		{"write", []string{"type", "0", "bucketName", "my-bucket", "fileName", "dir/file"},
+			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true}},
+		{"write with leading slash", []string{"type", "0", "bucketName", "my-bucket", "fileName", "/dir/file"},
+			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true}},
+		{"write overwrite true", []string{"type", "0", "bucketName", "my-bucket", "fileName", "f", "overwrite", "true"},
+			ShardOperationHeaders{PointWrite, "f", "my-bucket", true}},
+		{"write overwrite false", []string{"type", "0", "bucketName", "my-bucket", "fileName", "f", "overwrite", "false"},
+			ShardOperationHeaders{PointWrite, "f", "my-bucket", false}},
+		{"read", []string{"type", "1", "bucketName", "my-bucket", "fileName", "f"},
+			ShardOperationHeaders{PointRead, "f", "my-bucket", true}},
+		{"read ignores overwrite", []string{"type", "1", "bucketName", "my-bucket", "fileName", "f", "overwrite", "nonsense"},
+			ShardOperationHeaders{PointRead, "f", "my-bucket", true}},
 		{"collection write needs only the type", []string{"type", "2"},
-			ShardOperationHeaders{CollectionWrite, "", "", true, ""}},
+			ShardOperationHeaders{CollectionWrite, "", "", true}},
 		{"collection read needs only the type", []string{"type", "3", "fileName", "//"},
-			ShardOperationHeaders{CollectionRead, "", "", true, ""}},
-		{"unicode name", []string{"type", "1", "bucketName", "my-bucket", "fileName", "dir/日本語 file.txt", "partitionKey", "tenant-8"},
-			ShardOperationHeaders{PointRead, "dir/日本語 file.txt", "my-bucket", true, "tenant-8"}},
-		{"dots inside segments", []string{"type", "1", "bucketName", "my.bucket", "fileName", "a.b/..c/d../.e", "partitionKey", "tenant-8"},
-			ShardOperationHeaders{PointRead, "a.b/..c/d../.e", "my.bucket", true, "tenant-8"}},
-		{"white space around a name", []string{"type", "1", "bucketName", "my-bucket", "fileName", " a ", "partitionKey", "tenant-8"},
-			ShardOperationHeaders{PointRead, " a ", "my-bucket", true, "tenant-8"}},
-		{"longest partition key", []string{"type", "1", "bucketName", "my-bucket", "fileName", "f", "partitionKey", strings.Repeat("k", 1024)},
-			ShardOperationHeaders{PointRead, "f", "my-bucket", true, strings.Repeat("k", 1024)}},
-		{"longest partition key in bytes", []string{"type", "1", "bucketName", "my-bucket", "fileName", "f", "partitionKey", strings.Repeat("ü", 512)},
-			ShardOperationHeaders{PointRead, "f", "my-bucket", true, strings.Repeat("ü", 512)}},
-		{"partition key of one byte", []string{"type", "0", "bucketName", "my-bucket", "fileName", "f", "partitionKey", "a"},
-			ShardOperationHeaders{PointWrite, "f", "my-bucket", true, "a"}},
-		{"partition key with anything but control characters", []string{"type", "0", "bucketName", "my-bucket", "fileName", "f", "partitionKey", ` a/../b\ 東京//. `},
-			ShardOperationHeaders{PointWrite, "f", "my-bucket", true, ` a/../b\ 東京//. `}},
-		{"collection read ignores a bad partition key", []string{"type", "3", "partitionKey", "a\nb"},
-			ShardOperationHeaders{CollectionRead, "", "", true, ""}},
-		{"longest name", []string{"type", "1", "bucketName", "my-bucket", "fileName", "/" + strings.Repeat("a", 1024), "partitionKey", "tenant-8"},
-			ShardOperationHeaders{PointRead, strings.Repeat("a", 1024), "my-bucket", true, "tenant-8"}},
+			ShardOperationHeaders{CollectionRead, "", "", true}},
+		{"unicode name", []string{"type", "1", "bucketName", "my-bucket", "fileName", "dir/日本語 file.txt"},
+			ShardOperationHeaders{PointRead, "dir/日本語 file.txt", "my-bucket", true}},
+		{"dots inside segments", []string{"type", "1", "bucketName", "my.bucket", "fileName", "a.b/..c/d../.e"},
+			ShardOperationHeaders{PointRead, "a.b/..c/d../.e", "my.bucket", true}},
+		{"white space around a name", []string{"type", "1", "bucketName", "my-bucket", "fileName", " a "},
+			ShardOperationHeaders{PointRead, " a ", "my-bucket", true}},
+		{"longest name", []string{"type", "1", "bucketName", "my-bucket", "fileName", "/" + strings.Repeat("a", 1024)},
+			ShardOperationHeaders{PointRead, strings.Repeat("a", 1024), "my-bucket", true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -64,7 +54,7 @@ func TestExtractShardOperationHeaders_Valid(t *testing.T) {
 
 func TestExtractShardOperationHeaders_Invalid(t *testing.T) {
 	valid := func(name, value string) []string {
-		headers := map[string]string{"type": "0", "bucketName": "my-bucket", "fileName": "file", "partitionKey": "tenant-8"}
+		headers := map[string]string{"type": "0", "bucketName": "my-bucket", "fileName": "file"}
 		headers[name] = value
 		var list []string
 		for key, value := range headers {
@@ -124,18 +114,6 @@ func TestExtractShardOperationHeaders_Invalid(t *testing.T) {
 		{"overwrite is f", valid("overwrite", "f"), errInvalidOverwrite, PointWrite},
 		{"overwrite is True", valid("overwrite", "True"), errInvalidOverwrite, PointWrite},
 		{"overwrite is FALSE", valid("overwrite", "FALSE"), errInvalidOverwrite, PointWrite},
-		{"no partition key", valid("partitionKey", ""), errMissingKey, PointWrite},
-		{"no partition key on a read", []string{"type", "1", "bucketName", "my-bucket", "fileName", "file"}, errMissingKey, PointRead},
-		{"partition key header in other case", []string{"type", "1", "bucketName", "my-bucket", "fileName", "file", "PartitionKey", "tenant-8"}, errMissingKey, PointRead},
-		{"partition key too long", valid("partitionKey", strings.Repeat("k", 1025)), errKeyTooLong, PointWrite},
-		{"partition key too long in bytes", valid("partitionKey", strings.Repeat("ü", 513)), errKeyTooLong, PointWrite},
-		{"partition key not UTF-8", valid("partitionKey", "a\xffb"), errKeyNotUTF8, PointWrite},
-		{"partition key with newline", valid("partitionKey", "a\nb"), errKeyCharacters, PointWrite},
-		{"partition key with NUL", valid("partitionKey", "a\x00b"), errKeyCharacters, PointWrite},
-		{"partition key with DEL", valid("partitionKey", "a\x7fb"), errKeyCharacters, PointWrite},
-		{"partition key with C1 control", valid("partitionKey", "a\u0085b"), errKeyCharacters, PointWrite},
-		{"overwrite is checked before the partition key", []string{"type", "0", "bucketName", "my-bucket", "fileName", "file", "overwrite", "maybe"}, errInvalidOverwrite, PointWrite},
-		{"file name is checked before the partition key", []string{"type", "0", "bucketName", "my-bucket", "fileName", "a//b"}, errFileSegments, PointWrite},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

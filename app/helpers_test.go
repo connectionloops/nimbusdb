@@ -83,7 +83,7 @@ func startS3(t *testing.T) *s3fake.Server {
 // testConfig returns a configuration for the given NATS and S3 servers.
 // The HTTP server gets a free port.
 func testConfig(natsURL string, fake *s3fake.Server) *configurations.Config {
-	cfg := &configurations.Config{ShardCount: 2, HealthPort: 0, LogLevel: "debug"}
+	cfg := &configurations.Config{ShardCount: 1, HealthPort: 0, LogLevel: "debug"}
 	cfg.NATS.URL = natsURL
 	cfg.NATS.SubjectPrefix = "nimbus"
 	cfg.ShutdownTimeout = testWait
@@ -136,14 +136,12 @@ func stopAtEnd(t *testing.T, app *App) {
 	})
 }
 
-// shardRequest builds a request for shard 0 of bucket "bucket". Its partition key
-// belongs to shard 0 of the 2 shards of testConfig.
+// shardRequest builds a request for shard 0 of bucket "bucket".
 func shardRequest(operationType, fileName, body string) *nats.Msg {
 	msg := nats.NewMsg("nimbus.shards.0.op")
 	msg.Header.Set("type", operationType)
 	msg.Header.Set("bucketName", "bucket")
 	msg.Header.Set("fileName", fileName)
-	msg.Header.Set("partitionKey", "tenant-8")
 	msg.Data = []byte(body)
 	return msg
 }

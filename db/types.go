@@ -29,7 +29,4 @@ type ShardOperationHeaders struct {
 	BucketName string
 	// Overwrite is the "overwrite" header. False turns a write into a create-only write.
 	Overwrite bool
-	// PartitionKey is the validated "partitionKey" header. The client has chosen the
-	// shard with it, see ShardOf.
-	PartitionKey string
 }

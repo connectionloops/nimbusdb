@@ -33,7 +33,7 @@ func TestApp_ServesRequestsHealthAndMetrics(t *testing.T) {
 		t.Errorf("object store has %q, want the written data", bucket.Objects["dir/file"])
 	}
 	reply, err := env.client.Request("nimbus.config.getShardCount", nil, testWait)
-	if err != nil || string(reply.Data) != `{"shardCount":2}` {
+	if err != nil || string(reply.Data) != `{"shardCount":1}` {
 		t.Fatalf("getShardCount = %v, error %v", reply, err)
 	}
 
@@ -356,6 +356,7 @@ func TestNew_FailsWhenASubscriptionIsDenied(t *testing.T) {
 	}}})
 	port := server.Addr().(*net.TCPAddr).Port
 	cfg := testConfig(fmt.Sprintf("nats://nimbus:secret@127.0.0.1:%d", port), startS3(t))
+	cfg.ShardCount = 2
 
 	_, err := New(t.Context(), cfg, Options{})
 	if !errors.Is(err, nats.ErrPermissionViolation) {
