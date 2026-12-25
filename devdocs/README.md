@@ -25,11 +25,15 @@ client <── NATS ─────┴──────────────
 
 1. NATS delivers the message to the callback of its shard subscription. The callback notes the time, then checks headers and
    names. Invalid requests and collection operations are answered right there.
-2. The callback picks a worker by hashing the bucket and the file name (FNV-1a), and puts the request into the queue of that
-   worker without ever waiting. This hash is internal and has nothing to do with the shard hash of the clients.
-3. The worker takes requests from its queue one at a time and calls the object store. The deadline is the time of receipt
+2. The callback calculates the shard of the partition key, the same way the client did
+   ([XXH64 mod shardCount](/devdocs/api.md#how-to-calculate-the-shard), in `db/shard.go`). A request that arrived on another
+   shard is answered with 400.
+3. The callback picks a worker by hashing the bucket and the file name (FNV-1a), and puts the request into the queue of that
+   worker without ever waiting. This hash is internal and has nothing to do with the shard: the partition key plays no
+   part in it, so two requests for one object never overlap, whatever keys they carry.
+4. The worker takes requests from its queue one at a time and calls the object store. The deadline is the time of receipt
    plus `db.requestTimeout`. A request that is already late is answered with 503 without touching the object store.
-4. The worker sends the reply and records the metrics.
+5. The worker sends the reply and records the metrics.
 
 `getShardCount` is answered in its own callback, so it keeps working while the workers are busy.
 
@@ -119,7 +123,7 @@ out at the same moment. The outage shows in 503 replies and in the metrics inste
 | --- | --- |
 | `main.go` | Signals and exit code, nothing else |
 | `app` | Wires everything together: startup, NATS connection, readiness, shutdown |
-| `db` | The API: subscriptions, validation, workers, replies |
+| `db` | The API: subscriptions, validation, the shard of a partition key (`shard.go`), workers, replies |
 | `blob` | Object store access. Turns storage errors into a few typed errors. |
 | `configurations` | Settings, validation, arguments, logging |
 | `metrics` | All metrics, in a registry of their own |
@@ -131,13 +135,39 @@ out at the same moment. The outage shows in 503 replies and in the metrics inste
 
 `db` knows the object store only through the interface `db.Store`, and `app` is the only package that knows all the others.
 
+## Planned: shard ownership
+
+> **Planned, not built.** This section describes the design NimbusDb is heading for. Today every instance serves all
+> shards, and `--mode distributed` is refused at startup.
+
+The number of shards is fixed, and there are more shards than nodes. In distributed mode a Raft metadata cluster assigns
+each shard to exactly one data node, the **shard owner**. Only the owner subscribes to `{prefix}.shards.{shardId}.op`, so
+all requests of a shard are processed by one node, in the order in which they arrive. That closes the gap that several
+instances leave today: [order across instances](/devdocs/api.md#ordering).
+
+When nodes join, leave or fail, the metadata cluster assigns shards again. The list of shards a node serves therefore
+changes while it runs. It is runtime state, not configuration: it starts empty, is filled by the assignment, and is not
+stored anywhere on the node.
+
+What is already in place for this:
+
+- Clients send every request to the subject of one shard, calculated from the
+  [partition key](/devdocs/api.md#shards-and-partition-keys), and the server checks it. Clients will not have to change.
+- The server subscribes per shard, with the shard ids from `configurations.State`. In single mode that state holds all
+  shards from the start and never changes.
+- The queue group of the shard subscriptions is already called `shard-owners`.
+
+What is missing: the metadata cluster, the assignment, and subscribing and unsubscribing while requests are running.
+
 ## Known limits
 
 - **Single mode only.** Every instance serves all shards. `--mode distributed`, in which each shard has one owner, is not
-  implemented and is refused at startup.
+  implemented and is refused at startup. See [Planned: shard ownership](#planned-shard-ownership).
 - **No order across instances.** Several instances can share the load, but then requests for one object can overtake each
   other. Fixing this needs shard ownership, that is, distributed mode.
-- **No shard hash yet.** It has to be decided before the first client. See [Shards](/devdocs/api.md#shards).
+- **One key per object is not enforced.** The server checks that a partition key belongs to its shard, but it cannot
+  notice two clients that use different keys for the same object. See
+  [the API](/devdocs/api.md#what-the-server-checks-and-what-it-cannot-notice).
 - **No collection operations.** Types 2 and 3 are answered with 501.
 - **No way to create buckets.** `CreateBucket` in `blob` sets up versioning and cleanup, but no request reaches it. The two
   cleanup settings therefore have no effect. See [Buckets](/devdocs/config.md#buckets).

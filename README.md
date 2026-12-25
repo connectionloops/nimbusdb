@@ -54,7 +54,9 @@ Then try the examples in the [API Doc](/devdocs/api.md#trying-it-out). `make dow
 
 ## API
 
-See [API Doc](/devdocs/api.md)
+See [API Doc](/devdocs/api.md). In short: clients talk to NimbusDb over NATS request-reply. Every request carries a
+partition key, and the client sends it to the shard that the key belongs to
+([shards and partition keys](/devdocs/api.md#shards-and-partition-keys)).
 
 ## Operation
 

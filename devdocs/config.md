@@ -36,7 +36,7 @@ All instances that serve the same subject prefix must use the same `shardCount` 
 
 | YAML | Environment variable | Default | Rule | Meaning |
 | --- | --- | --- | --- | --- |
-| `shardCount` | `SHARD_COUNT` | `16` | 1 to 256 | Number of shard subjects. Clients calculate shard ids from it, so changing it later changes the shard of most objects. |
+| `shardCount` | `SHARD_COUNT` | `16` | 1 to 256 | Number of shards. Clients and server calculate the [shard of a partition key](/devdocs/api.md#shards-and-partition-keys) from it. Decide it once: with another value most keys belong to another shard, and clients that still use the old one are [refused with 400](/devdocs/api.md#when-the-shard-count-changes). |
 | `healthPort` | `HEALTH_PORT` | `8080` | 1 to 65535 | Port for `/health`, `/ready` and `/metrics`. In a container set it with `HEALTH_PORT`: the health check of the image reads only that variable, not the YAML file. |
 | `logLevel` | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn` or `error`, in any case | Logs go to stderr: readable text on a terminal, JSON otherwise |
 | `shutdownTimeout` | `SHUTDOWN_TIMEOUT` | `25s` | at least `1ms` | Limit for the whole [shutdown](/devdocs/README.md#shutdown) |

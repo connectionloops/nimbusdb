@@ -163,7 +163,13 @@ podman compose logs nimbusdb storage-setup
 The last log line says why. Usually a setting is invalid, or NATS or MinIO cannot be reached.
 
 **`nats` answers "no responders"**<br />
-No server is running, the subject prefix is different, or the shard id is not below the shard count.
+No server is running, the subject prefix is different, or the shard id is not below the shard count (16 unless you set
+`SHARD_COUNT`).
+
+**A request is answered with 400 and "wrong shard"**<br />
+Every request needs a `partitionKey` header and has to go to the shard of that key. The examples in the
+[API doc](/devdocs/api.md#operations) use a key that fits the 16 shards of the local stack. For your own keys, or after
+you changed `SHARD_COUNT`, [calculate the shard](/devdocs/api.md#how-to-calculate-the-shard).
 
 **`nats` talks to the wrong server or reports a problem with credentials**<br />
 Use the helper from the [API doc](/devdocs/api.md#trying-it-out), which ignores your selected context. Also unset `NATS_CREDS`
