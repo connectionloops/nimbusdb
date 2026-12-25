@@ -3,46 +3,80 @@ package configurations
 import "time"
 
 const (
-	// DefaultShardCount is the default number of shards
-	DefaultShardCount uint16 = 16
-
-	// MaxShardCount is the maximum allowed number of shards
-	MaxShardCount uint16 = 256
-
-	// MinShardCount is the minimum allowed number of shards
-	MinShardCount uint16 = 1
-
-	// DefaultHealthPort is the default port for the health check server
-	DefaultHealthPort int = 8080
-
-	// DefaultDeleteMarkerCleanupDelayDays is the default delay in days before delete markers are cleaned up
-	DefaultDeleteMarkerCleanupDelayDays int = 1
-
-	// DefaultNonCurrentVersionCleanupDelayDays is the default delay in days before non-current versions are cleaned up
-	DefaultNonCurrentVersionCleanupDelayDays int = 1
-
-	// DefaultNATSSubjectPrefix is the default subject prefix for NATS
-	DefaultNATSSubjectPrefix string = "nimbus"
-
-	// DefaultNATSURL is the default NATS server URL
-	DefaultNATSURL string = "nats://localhost:4222"
-
-	// DefaultDbChannelBufferSize is the default channel buffer size for the database operations
-	DefaultDbChannelBufferSize int = 256
-
-	// DefaultLogLevel is the default logging level
-	DefaultLogLevel string = LogLevelInfo
-
-	// DefaultNATSDrainTimeout is the default timeout for NATS drain operation
-	DefaultNATSDrainTimeout = 30 * time.Second
-
-	// DefaultNATSShutdownGracePeriod is the default grace period to wait for in-flight messages during shutdown
-	DefaultNATSShutdownGracePeriod = 100 * time.Millisecond
-
-	// DefaultBlobOperationTimeout is the default timeout for blob operations
-	DefaultBlobOperationTimeout = 30 * time.Second
-
+	// AppName is the name of the application, as shown to humans
 	AppName = "NimbusDb"
 
+	// SystemHandlersQueueGroup is the NATS queue group shared by all nodes for system requests
 	SystemHandlersQueueGroup = "common_config_qg"
+)
+
+// Log levels accepted in Config.LogLevel. Higher ones are left out because NimbusDb logs
+// failures as errors: with "fatal" or "panic" a failed start would be silent.
+const (
+	LogLevelTrace = "trace"
+	LogLevelDebug = "debug"
+	LogLevelInfo  = "info"
+	LogLevelWarn  = "warn"
+	LogLevelError = "error"
+)
+
+// Defaults for settings that neither the YAML file nor the environment sets.
+const (
+	// DefaultShardCount is the default number of shards
+	DefaultShardCount = 16
+
+	// DefaultHealthPort is the default port of the health and metrics server
+	DefaultHealthPort = 8080
+
+	// DefaultLogLevel is the default logging level
+	DefaultLogLevel = LogLevelInfo
+
+	// DefaultShutdownTimeout is the default limit for the whole graceful shutdown.
+	// It stays below the 30s Kubernetes waits by default before it kills a pod.
+	DefaultShutdownTimeout = 25 * time.Second
+
+	// DefaultDeleteMarkerCleanupDelayDays is the default delay in days before delete markers are cleaned up
+	DefaultDeleteMarkerCleanupDelayDays = 1
+
+	// DefaultNonCurrentVersionCleanupDelayDays is the default delay in days before non-current versions are cleaned up
+	DefaultNonCurrentVersionCleanupDelayDays = 1
+
+	// DefaultNATSURL is the default NATS server URL
+	DefaultNATSURL = "nats://localhost:4222"
+
+	// DefaultNATSSubjectPrefix is the default subject prefix for NATS
+	DefaultNATSSubjectPrefix = "nimbus"
+
+	// DefaultDbWorkerCount is the default number of workers
+	DefaultDbWorkerCount = 64
+
+	// DefaultDbWorkerQueueSize is the default number of requests that can wait for one worker
+	DefaultDbWorkerQueueSize = 16
+
+	// DefaultDbRequestTimeout is the default time a request has from receipt to reply
+	DefaultDbRequestTimeout = 10 * time.Second
+)
+
+// Limits enforced when the configuration is loaded.
+const (
+	// MinShardCount is the minimum allowed number of shards
+	MinShardCount = 1
+
+	// MaxShardCount is the maximum allowed number of shards
+	MaxShardCount = 256
+
+	// MaxPort is the highest TCP port
+	MaxPort = 65535
+
+	// MaxCleanupDelayDays is the longest allowed lifecycle cleanup delay (one year)
+	MaxCleanupDelayDays = 365
+
+	// MaxDbWorkerCount is the maximum allowed number of workers
+	MaxDbWorkerCount = 4096
+
+	// MaxDbWorkerQueueSize is the maximum allowed queue size of one worker
+	MaxDbWorkerQueueSize = 65536
+
+	// MinTimeout is the shortest allowed value for every timeout
+	MinTimeout = time.Millisecond
 )

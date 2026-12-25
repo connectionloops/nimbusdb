@@ -1,20 +1,25 @@
-# This is an example configuration file for NimbusDb.
-# No real secrets are stored in this file.
-# Actual secrets are injected through env variables.
-# This file just shows your shape of yml based configuration
+# Example configuration for running NimbusDb on your machine against the stack in compose.yaml.
+# Stop the nimbusdb container of that stack first, or both instances share the requests.
+#
+# The credentials below only work in that local stack. Never put real secrets in this file: set them
+# as environment variables, which override the values here (see devdocs/config.md).
 
 shardCount: 16
-logLevel: "debug"
-nats:
-  url: "{NATS_URL}"
-  creds: "{NATS_CREDS}"
-  subjectPrefix: "nimbus"
+healthPort: 8080
+logLevel: debug
+shutdownTimeout: 25s
 blob:
-  endpoint: "{BLOB_ENDPOINT}"
-  accessKeyID: "admin"
-  secretAccessKey: "{BLOB_SECRET_ACCESS_KEY}"
+  endpoint: localhost:19000
+  accessKeyID: nimbusdb
+  secretAccessKey: throwaway-nimbusdb-secret
   useSSL: false
   deleteMarkerCleanupDelayDays: 1
   nonCurrentVersionCleanupDelayDays: 1
+nats:
+  url: nats://nimbusdb-server:throwaway-server-password@localhost:14222
+  # creds: the content of a creds file, only needed when the server asks for one
+  subjectPrefix: nimbus
 db:
-  channelBufferSize: 256
+  workerCount: 64
+  workerQueueSize: 16
+  requestTimeout: 10s

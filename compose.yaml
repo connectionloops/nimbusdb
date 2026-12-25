@@ -1,0 +1,109 @@
+# A complete NimbusDb stack for local work and for the end-to-end suite in e2e/.
+# Works the same with `docker compose` and with `podman compose` when docker-compose is its provider (podman-compose is
+# not supported, see devdocs/local_setup.md); `make up` and `make down` wrap it.
+#
+# Every credential below is a throwaway for a stack that only listens on 127.0.0.1. Never reuse them.
+#
+# Settings you can override from the environment:
+#   NIMBUS_IMAGE           server image to run (default: localhost/<project name>:dev, built by `make up`)
+#   NIMBUS_NATS_PORT, NIMBUS_STORAGE_PORT, NIMBUS_HEALTH_PORT, NIMBUS_PROMETHEUS_PORT    host ports
+#   NATS_MAX_PAYLOAD       largest NATS message in bytes
+#   DB_WORKER_COUNT, DB_WORKER_QUEUE_SIZE, DB_REQUEST_TIMEOUT, SHARD_COUNT, LOG_LEVEL,
+#   SHUTDOWN_TIMEOUT       passed to NimbusDb as they are; empty means "use NimbusDb's own default"
+#
+# The "z" on mounted files lets containers read them on hosts with SELinux (Fedora, RHEL). Others ignore it.
+name: nimbusdb
+
+services:
+  nats:
+    image: docker.io/library/nats:2.14.11-alpine@sha256:072b45f71237871f0e79137aadfcf3bec7b43dec8419f8aa3318f54f9b78c055
+    command: ["nats-server", "--config", "/etc/nats/nats.conf"]
+    environment:
+      NATS_MAX_PAYLOAD: ${NATS_MAX_PAYLOAD:-1048576}
+    volumes:
+      - ./deploy/compose/nats.conf:/etc/nats/nats.conf:ro,z
+    ports:
+      - "127.0.0.1:${NIMBUS_NATS_PORT:-14222}:4222"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  # The object store of production. Its image has no shell or client, so it cannot check its own health:
+  # storage-setup waits for it from outside.
+  storage:
+    image: docker.io/cleanstart/minio:0.20260330.001845@sha256:0674b6aac05e5ea44992000213727ac822a1e9f379b7f9c49e5459908ea0f255
+    # The only directory in the image that belongs to its user (65532). A new volume takes over that owner,
+    # so the data is writable without running as root.
+    command: ["server", "/home/clnstrt"]
+    environment: &storage-admin
+      MINIO_ROOT_USER: storage-admin
+      MINIO_ROOT_PASSWORD: throwaway-admin-secret
+    volumes:
+      - storage-data:/home/clnstrt
+    ports:
+      - "127.0.0.1:${NIMBUS_STORAGE_PORT:-19000}:9000"
+
+  # Runs once: waits for storage, creates the bucket and the restricted key NimbusDb uses, then exits.
+  storage-setup:
+    image: docker.io/pgsty/mc:RELEASE.2026-12-16T00-00-00Z@sha256:6dbd022bd3c11bad8242646240b8fcd28f6facc1121b3616f6d0a49771f05080
+    entrypoint: ["sh", "/setup/storage-setup.sh"]
+    environment:
+      <<: *storage-admin
+      NIMBUS_ACCESS_KEY: &nimbus-access-key nimbusdb
+      NIMBUS_SECRET_KEY: &nimbus-secret-key throwaway-nimbusdb-secret
+    volumes:
+      - ./deploy/compose/storage-setup.sh:/setup/storage-setup.sh:ro,z
+      - ./deploy/compose/storage-policy.json:/setup/storage-policy.json:ro,z
+    depends_on:
+      - storage
+
+  nimbusdb:
+    image: ${NIMBUS_IMAGE:-localhost/${COMPOSE_PROJECT_NAME:-nimbusdb}:dev}
+    build:
+      context: .
+    environment:
+      NATS_URL: nats://nimbusdb-server:throwaway-server-password@nats:4222
+      BLOB_ENDPOINT: storage:9000
+      BLOB_ACCESS_KEY_ID: *nimbus-access-key
+      BLOB_SECRET_ACCESS_KEY: *nimbus-secret-key
+      HEALTH_PORT: 8080
+      SHARD_COUNT: ${SHARD_COUNT:-}
+      LOG_LEVEL: ${LOG_LEVEL:-}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-}
+      DB_WORKER_COUNT: ${DB_WORKER_COUNT:-}
+      DB_WORKER_QUEUE_SIZE: ${DB_WORKER_QUEUE_SIZE:-}
+      DB_REQUEST_TIMEOUT: ${DB_REQUEST_TIMEOUT:-}
+    ports:
+      - "127.0.0.1:${NIMBUS_HEALTH_PORT:-18080}:8080"
+    # The server needs no privileges and writes nothing to disk; this proves it stays that way.
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    # Longer than NimbusDb's own shutdown limit (25s), so a drain is never cut short by a kill.
+    stop_grace_period: 30s
+    # No health check here: it would have to run a tool inside the image, and any server image must work.
+    # deploy/compose/wait-ready.sh waits for /ready from outside instead.
+    depends_on:
+      nats:
+        condition: service_healthy
+      storage-setup:
+        condition: service_completed_successfully
+
+  # Only started with `--profile metrics`.
+  prometheus:
+    image: docker.io/prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9
+    profiles: ["metrics"]
+    volumes:
+      - ./deploy/compose/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z
+    ports:
+      - "127.0.0.1:${NIMBUS_PROMETHEUS_PORT:-19090}:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+volumes:
+  storage-data:

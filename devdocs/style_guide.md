@@ -23,18 +23,17 @@ All exported functions, structs, and fields should have documentation comments f
 ### Function Comments
 
 ```go
-// Load loads the configuration from the given path.
-// If the path is empty, it will load the configuration from the environment variables.
-// If the path is not empty, it will load the configuration from the YAML file.
-// The configuration is loaded from the YAML file first, and then the environment variables are used to override the configuration.
-// The environment variables are used to override the configuration by prefixing the environment variable name with the prefix "NIMBUS_DB_".
+// Load builds the configuration: defaults first, then the YAML file, then environment variables.
+// It validates the result and logs it without secrets. Invalid environment variables and
+// invalid values are reported together. Errors never contain secrets.
 //
 // params:
-//   - path: The path to the YAML configuration file. If empty, only environment variables will be used.
+//   - path: The path to the YAML configuration file, which must exist. If empty,
+//     DefaultConfigPath is used if that file exists.
 //
 // return:
 //   - *Config: The loaded configuration struct.
-//   - error: An error if the configuration could not be loaded.
+//   - error: An error if the configuration could not be loaded or is invalid.
 func Load(path string) (*Config, error) {
     // ...
 }
@@ -52,13 +51,12 @@ func Load(path string) (*Config, error) {
 ### Struct Comments
 
 ```go
-// Config holds the application configuration loaded from YAML files
-// and environment variables. Environment variables take precedence
-// over values in the YAML file.
+// Config holds the configuration for NimbusDb, loaded from a YAML file and
+// environment variables. Environment variables take precedence over the file.
 type Config struct {
-    // ShardCount specifies the number of database shards to use.
-    // Must be between MinShardCount and MaxShardCount.
-    ShardCount uint16 `koanf:"shardCount" env:"SHARD_COUNT"`
+    // ShardCount is the total number of shards in the cluster.
+    // Must be between MinShardCount and MaxShardCount. Env: SHARD_COUNT.
+    ShardCount int `yaml:"shardCount"`
 }
 ```
 
@@ -67,3 +65,40 @@ type Config struct {
 - Start with the struct name and describe what it represents
 - Document fields with comments placed directly above each field
 - Explain constraints, defaults, or important behavior for fields
+
+### Other Comments
+
+- Give unexported functions a comment too. The params and return sections are optional there.
+- Explain why something is done, not what the next line does.
+
+## Code Conventions
+
+`make lint` checks most of these (rules in [`.golangci.yml`](/.golangci.yml)):
+
+- Format with `gofmt`.
+- No package-level state that changes at runtime. Pass dependencies in.
+- Only `main` ends the process. Everything else returns errors.
+- Match errors with `errors.Is` and `errors.As`, never by their text.
+- Every `//nolint` names the linter and gives a reason.
+- Error texts for clients never contain library errors, host names or URLs. Those go to the log, but secrets never do.
+
+## Tests
+
+- Write unit tests for every functionality. `make cover` must pass, see [Testing](/devdocs/testing.md#coverage).
+- A test for a fix must fail without the fix.
+- Do not wait with sleeps, and do not use outside services or fixed ports.
+
+## Commit Messages
+
+Use [Conventional Commits](https://www.conventionalcommits.org). They decide the next version when `main` is released:
+
+| Commit | Version |
+| --- | --- |
+| `feat!: ...`, `fix(api)!: ...` or a `BREAKING CHANGE:` footer | major |
+| `feat: ...` or `feat(scope): ...` | minor |
+| everything else | patch |
+
+## Documentation
+
+A change to the API, a setting or a metric also changes [api.md](/devdocs/api.md), [config.md](/devdocs/config.md) or
+[metrics.md](/devdocs/metrics.md) in the same pull request. State each fact in one place and link to it from others.

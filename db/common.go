@@ -1,192 +1,214 @@
 package db
 
 import (
-	"NimbusDb/blob"
-	"NimbusDb/configurations"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
-	"sync"
-	"sync/atomic"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/minio/minio-go/v7/pkg/s3utils"
 	"github.com/nats-io/nats.go"
 )
 
+// Status codes sent in the nimbusStatus header and in the JSON body of replies.
+// See devdocs/api.md for what a client should do with each of them.
 const (
-	// ErrorCodeBadRequest represents a client error (400)
-	ErrorCodeBadRequest = 400
-	// ErrorCodeInternalServerError represents a server error (500)
-	ErrorCodeInternalServerError = 500
-
+	// SuccessCode means the request was carried out (200).
 	SuccessCode = 200
+	// ErrorCodeBadRequest means a header or name is missing or invalid, or the
+	// object store does not accept the name (400).
+	ErrorCodeBadRequest = 400
+	// ErrorCodeForbidden means the storage key may not use this bucket or object (403).
+	ErrorCodeForbidden = 403
+	// ErrorCodeNotFound means the object or the bucket does not exist (404).
+	ErrorCodeNotFound = 404
+	// ErrorCodeConflict means overwrite=false and the object exists (409).
+	ErrorCodeConflict = 409
+	// ErrorCodeTooLarge means the object does not fit into one NATS reply (413).
+	ErrorCodeTooLarge = 413
+	// ErrorCodeInternalServerError means an unexpected failure or a recovered panic (500).
+	ErrorCodeInternalServerError = 500
+	// ErrorCodeNotImplemented is the answer to collection operations (501).
+	ErrorCodeNotImplemented = 501
+	// ErrorCodeUnavailable means busy, too late or storage unreachable; retry with backoff (503).
+	ErrorCodeUnavailable = 503
 )
 
+const (
+	// StatusHeader is the reply header that carries the status code.
+	// It lets a client tell a failure from object data without looking at the body.
+	StatusHeader = "nimbusStatus"
+
+	// maxFileNameLength is the longest object name in bytes that S3 accepts.
+	maxFileNameLength = 1024
+
+	// unknownOperationType marks a request whose type header is missing or not known.
+	unknownOperationType = -1
+)
+
+// The reasons a request is refused as invalid. Their texts go to the client.
+// They are fixed texts on purpose: echoing header values back would let a
+// client put arbitrary bytes into replies and logs.
 var (
-	// globalConfig holds the configuration for system handlers.
-	// It is set once during initialization and never modified.
-	globalConfig *configurations.Config
-	// globalNATSConn holds the NATS connection for system handlers.
-	// It is set once during initialization and never modified.
-	globalNATSConn *nats.Conn
-	// globalBlobClient holds the blob client for system handlers.
-	// It is set once during initialization and never modified.
-	globalBlobClient *blob.Client
-	// initOnce ensures InitializeGlobals can only be called once.
-	initOnce sync.Once
+	errMissingType      = errors.New("missing 'type' header")
+	errInvalidType      = errors.New("invalid 'type' header: must be 0, 1, 2 or 3")
+	errMissingBucket    = errors.New("missing 'bucketName' header")
+	errInvalidBucket    = errors.New("invalid 'bucketName' header: not a valid S3 bucket name")
+	errMissingFile      = errors.New("missing 'fileName' header")
+	errFileBlank        = errors.New("invalid 'fileName' header: consists of white space only")
+	errFileTooLong      = errors.New("invalid 'fileName' header: longer than 1024 bytes")
+	errFileNotUTF8      = errors.New("invalid 'fileName' header: not valid UTF-8")
+	errFileCharacters   = errors.New("invalid 'fileName' header: contains a control character or a backslash")
+	errFileSegments     = errors.New("invalid 'fileName' header: contains an empty, '.' or '..' path segment")
+	errInvalidOverwrite = errors.New("invalid 'overwrite' header: must be true or false")
 )
 
-var (
-	// globalState holds the runtime state of this node.
-	// Uses atomic.Value for lock-free reads and thread-safe writes.
-	globalState atomic.Value // *configurations.State
-)
-
-// ShardOperationHeaders contains the extracted headers from a shard operation request.
-type ShardOperationHeaders struct {
-	OperationType int
-	FileName      string
-	BucketName    string
-	Overwrite     bool
+// response is the outcome of one request, ready to be sent.
+type response struct {
+	// status is the status code for the nimbusStatus header.
+	status int
+	// body is the reply body: object data for a successful read, JSON otherwise.
+	body []byte
 }
 
-type DbResponse struct {
-	Error  string `json:"error"`
-	Status int    `json:"status"`
-}
-
-// InitializeGlobals sets the global configuration, NATS connection, and blob client for use by handlers.
-// This should be called once during application startup before starting handlers.
-// Subsequent calls to this function will be ignored (idempotent).
+// failure builds the response for a request that was not carried out.
 //
 // params:
-//   - cfg: The application configuration containing NATS and shard settings
-//   - nc: The NATS connection to use for subscriptions
-//   - blobClient: The blob client to use for storage operations
-func InitializeGlobals(cfg *configurations.Config, nc *nats.Conn, blobClient *blob.Client) {
-	initOnce.Do(func() {
-		globalConfig = cfg
-		globalNATSConn = nc
-		globalBlobClient = blobClient
-	})
-}
-
-// InitializeSingleModeState initializes the global state for single mode.
-// It creates a state with all shard IDs from 0 to ShardCount-1.
-// This function is thread-safe.
-func InitializeSingleModeState() {
-	shardIds := []uint16{}
-	for shardID := uint16(0); shardID < globalConfig.ShardCount; shardID++ {
-		shardIds = append(shardIds, shardID)
-	}
-	SetGlobalState(configurations.NewState(shardIds))
-}
-
-// GetGlobalState returns the current global state.
-// This function is thread-safe for concurrent reads (lock-free).
-// Multiple goroutines can call this simultaneously without blocking.
-// The returned State object is effectively immutable (shardIDs field is unexported).
-// This is optimized for read-heavy workloads with zero allocations.
+//   - status: The status code, one of the ErrorCode constants
+//   - description: The text for the client. It must not contain internal details
+//     such as library errors, host names or URLs; those belong in the log.
 //
 // return:
-//   - *configurations.State: The current global state, or nil if not initialized
-func GetGlobalState() *configurations.State {
-	val := globalState.Load()
-	if val == nil {
-		return nil
-	}
-	return val.(*configurations.State)
+//   - response: The response with the JSON body {"error":description,"status":status}
+func failure(status int, description string) response {
+	return response{status: status, body: jsonBody(StatusResponse{Error: description, Status: status})}
 }
 
-// SetGlobalState sets the global state to the provided state.
-// This function is thread-safe for concurrent writes.
+// jsonBody encodes a reply body. The reply types contain only strings and
+// integers, so encoding them cannot fail.
+func jsonBody(value any) []byte {
+	b, _ := json.Marshal(value)
+	return b
+}
+
+// newStatusHeaders builds the reply headers for every status code once.
+// Replies share these maps instead of allocating one per reply; nats.go only reads them.
+func newStatusHeaders() map[int]nats.Header {
+	statuses := []int{
+		SuccessCode, ErrorCodeBadRequest, ErrorCodeForbidden, ErrorCodeNotFound, ErrorCodeConflict, ErrorCodeTooLarge,
+		ErrorCodeInternalServerError, ErrorCodeNotImplemented, ErrorCodeUnavailable,
+	}
+	headers := make(map[int]nats.Header, len(statuses))
+	for _, status := range statuses {
+		headers[status] = nats.Header{StatusHeader: []string{strconv.Itoa(status)}}
+	}
+	return headers
+}
+
+// ExtractShardOperationHeaders extracts and validates the headers of a shard operation request.
+// Names are validated here, once, and the returned names are the ones to use from then on.
+// For collection operations only the type is extracted, because they are not implemented
+// and their other headers have no defined meaning yet.
+// Header names are case-sensitive.
 //
-// params:
-//   - state: The new state to set
-func SetGlobalState(state *configurations.State) {
-	globalState.Store(state)
-}
-
-// RespondWithNatsError responds with a NATS native error using headers.
-// This provides a standardized, reusable error response format across all handlers.
-// Uses NATS native error headers as per NATS best practices.
-// Retryability can be determined by the error code: 4xx errors are typically not retriable,
-// while 5xx errors may be retriable depending on the specific error.
-// params:
-//   - msg: The NATS message to respond to
-//   - errorCode: The error code (e.g., "400" for bad request, "500" for server error)
-//   - errorDescription: The error description/message
-//
-// return:
-//   - nil
-func RespondWithNatsError(msg *nats.Msg, status int, description string) {
-	resp := DbResponse{
-		Error:  description,
-		Status: status,
-	}
-	b, _ := json.Marshal(resp)
-	msg.Respond(b)
-}
-
-func RespondWithNatsSuccess(msg *nats.Msg) {
-	resp := DbResponse{
-		Error:  "",
-		Status: SuccessCode,
-	}
-	b, _ := json.Marshal(resp)
-	msg.Respond(b)
-
-}
-
-// extractShardOperationHeaders extracts and validates required headers from a NATS message.
-// It extracts operation type, fileName, and bucketName from the message headers.
-// Optimized for performance by using direct map access and explicit base parsing.
 // params:
 //   - msg: The NATS message containing the operation request
 //
 // return:
-//   - *ShardOperationHeaders: The extracted headers
-//   - error: An error if any required header is missing or invalid
-func ExtractShardOperationHeaders(msg *nats.Msg) (*ShardOperationHeaders, error) {
+//   - ShardOperationHeaders: The extracted headers. On error only OperationType is meaningful.
+//   - error: An error if a required header is missing or invalid. Its text is safe to send to the client.
+func ExtractShardOperationHeaders(msg *nats.Msg) (ShardOperationHeaders, error) {
 	h := msg.Header
+	headers := ShardOperationHeaders{OperationType: unknownOperationType, Overwrite: true}
 
 	// --- type ---
 	opStr := h.Get("type")
 	if opStr == "" {
-		return nil, errors.New("missing 'type' header")
+		return headers, errMissingType
 	}
-	op, err := strconv.Atoi(opStr)
-	if err != nil {
-		return nil, fmt.Errorf("invalid 'type' header: %s", opStr)
+	// Exactly one digit: other spellings of the same number, such as "+1" or "01",
+	// are refused, so that every implementation of the API accepts the same values
+	if len(opStr) != 1 || opStr[0] < '0'+PointWrite || opStr[0] > '0'+CollectionRead {
+		return headers, errInvalidType
 	}
-
-	// --- fileName ---
-	fn := h.Get("fileName")
-	if fn == "" {
-		return nil, errors.New("missing 'fileName' header")
+	op := int(opStr[0] - '0')
+	headers.OperationType = op
+	if op == CollectionWrite || op == CollectionRead {
+		return headers, nil
 	}
 
 	// --- bucketName ---
 	bn := h.Get("bucketName")
 	if bn == "" {
-		return nil, errors.New("missing 'bucketName' header")
+		return headers, errMissingBucket
+	}
+	if s3utils.CheckValidBucketNameStrict(bn) != nil {
+		return headers, errInvalidBucket
+	}
+	headers.BucketName = bn
+
+	// --- fileName ---
+	var err error
+	headers.FileName, err = normaliseFileName(h.Get("fileName"))
+	if err != nil {
+		return headers, err
 	}
 
-	// --- overwrite (default true) ---
+	// --- overwrite (default true, writes only) ---
+	// Exactly "true" or "false", for the same reason as the exact type values
 	owStr := h.Get("overwrite")
-	ow := true // backward-compatible default
-	if owStr != "" {
-		ow, err = strconv.ParseBool(owStr)
-		if err != nil {
-			return nil, fmt.Errorf("invalid 'overwrite' header: %s", owStr)
+	if op == PointWrite && owStr != "" {
+		if owStr != "true" && owStr != "false" {
+			return headers, errInvalidOverwrite
+		}
+		headers.Overwrite = owStr == "true"
+	}
+
+	return headers, nil
+}
+
+// normaliseFileName validates an object name and returns the form used for storage.
+// One leading slash is removed, because the object store treats "/a" and "a" as the
+// same object and NimbusDb must agree with it when it orders requests per object.
+// Names the object store would reject or silently change are refused here:
+// empty names, names of white space only, invalid UTF-8, more than 1024 bytes, control
+// characters, backslashes and empty, "." or ".." path segments (so also "a//b" and a
+// trailing slash).
+//
+// params:
+//   - name: The value of the fileName header
+//
+// return:
+//   - string: The normalised name
+//   - error: The reason the name is not accepted
+func normaliseFileName(name string) (string, error) {
+	name = strings.TrimPrefix(name, "/")
+	if name == "" {
+		return "", errMissingFile
+	}
+	// The storage client takes a name of white space only for an empty one
+	if strings.TrimSpace(name) == "" {
+		return "", errFileBlank
+	}
+	if len(name) > maxFileNameLength {
+		return "", errFileTooLong
+	}
+	if !utf8.ValidString(name) {
+		return "", errFileNotUTF8
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) || r == '\\' {
+			return "", errFileCharacters
 		}
 	}
-
-	// return the struct pointer (single heap alloc)
-	return &ShardOperationHeaders{
-		OperationType: op,
-		FileName:      fn,
-		BucketName:    bn,
-		Overwrite:     ow,
-	}, nil
+	for rest, more := name, true; more; {
+		var segment string
+		segment, rest, more = strings.Cut(rest, "/")
+		if segment == "" || segment == "." || segment == ".." {
+			return "", errFileSegments
+		}
+	}
+	return name, nil
 }

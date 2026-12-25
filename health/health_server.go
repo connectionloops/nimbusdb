@@ -1,113 +1,131 @@
+// Package health serves the HTTP endpoints for liveness, readiness and metrics.
 package health
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
-	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog/log"
 )
 
 const (
-	// HealthPath is the path for the health endpoint
+	// HealthPath answers 200 as long as the process is alive
 	HealthPath = "/health"
-	// ReadinessPath is the path for the readiness endpoint
+
+	// ReadinessPath answers 200 when this instance can take requests, 503 otherwise
 	ReadinessPath = "/ready"
+
+	// MetricsPath serves the metrics
+	MetricsPath = "/metrics"
 )
 
-var (
-	// isReady indicates if the application is ready to serve traffic
-	// Using atomic operations for thread-safe access
-	isReady int32
-)
+// Server is the HTTP server for health, readiness and metrics.
+type Server struct {
+	// httpServer holds the routes and timeouts.
+	httpServer *http.Server
 
-// SetReady sets the readiness status of the application.
-// This function is thread-safe.
-func SetReady(ready bool) {
-	if ready {
-		atomic.StoreInt32(&isReady, 1)
-	} else {
-		atomic.StoreInt32(&isReady, 0)
-	}
+	// listener is the bound port. Nil until Start succeeds.
+	listener net.Listener
 }
 
-// IsReady returns the current readiness status.
-// This function is thread-safe.
-func IsReady() bool {
-	return atomic.LoadInt32(&isReady) == 1
-}
-
-// StartHealthServer starts a lightweight HTTP server for health and readiness checks.
-// The server runs in a separate goroutine and listens on the specified port.
+// NewServer creates a server. Call Start to make it listen.
 //
 // params:
-//   - ctx: Context for graceful shutdown
-//   - port: Port number to listen on
-func StartHealthServer(ctx context.Context, port int) {
+//   - port: Port number to listen on. 0 picks a free one, see Addr.
+//   - ready: Reports whether this instance can take requests. Called from several goroutines.
+//   - metrics: The handler for MetricsPath.
+//
+// return:
+//   - *Server: The server, not listening yet.
+func NewServer(port int, ready func() bool, metrics http.Handler) *Server {
+	// A GET pattern also matches HEAD, and the mux answers 405 to all other methods
 	mux := http.NewServeMux()
-	mux.HandleFunc(HealthPath, handleHealth)
-	mux.HandleFunc(ReadinessPath, handleReadiness)
+	mux.HandleFunc("GET "+HealthPath, handleHealth)
+	mux.HandleFunc("GET "+ReadinessPath, func(w http.ResponseWriter, _ *http.Request) {
+		handleReadiness(w, ready())
+	})
+	mux.Handle("GET "+MetricsPath, metrics)
 
-	server := &http.Server{
+	return &Server{httpServer: &http.Server{
 		Addr:         fmt.Sprintf(":%d", port),
 		Handler:      mux,
 		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 5 * time.Second,
-		IdleTimeout:  15 * time.Second,
-	}
-
-	// Start server in a goroutine
-	go func() {
-		log.Info().Int("port", port).Msg("Starting health check server")
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Error().Err(err).Msg("Health check server failed")
-		}
-	}()
-
-	// Graceful shutdown
-	go func() {
-		<-ctx.Done()
-		log.Info().Msg("Shutting down health check server")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			log.Error().Err(err).Msg("Error shutting down health check server")
-		}
-	}()
+		WriteTimeout: 10 * time.Second,
+		IdleTimeout:  60 * time.Second,
+	}}
 }
 
-// handleHealth handles the /health endpoint
-func handleHealth(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
+// Start binds the port and serves requests in the background. Binding happens before
+// it returns, so that a port that is already taken fails the startup.
+//
+// return:
+//   - error: An error if the port could not be bound.
+func (s *Server) Start() error {
+	listener, err := net.Listen("tcp", s.httpServer.Addr)
+	if err != nil {
+		return fmt.Errorf("failed to start health server: %w", err)
 	}
-	w.Header().Set("Content-Type", "text/plain")
-	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write([]byte("OK")); err != nil {
-		log.Error().Err(err).Msg("Failed to write health response")
+	s.listener = listener
+	log.Info().Str("address", s.Addr()).Msg("Health server started")
+	go s.serve()
+	return nil
+}
+
+// serve answers requests until Shutdown is called.
+func (s *Server) serve() {
+	if err := s.httpServer.Serve(s.listener); !errors.Is(err, http.ErrServerClosed) {
+		log.Error().Err(err).Msg("Health server failed")
 	}
 }
 
-// handleReadiness handles the /ready endpoint
-func handleReadiness(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
+// Addr returns the address the server listens on, e.g. "[::]:8080".
+//
+// return:
+//   - string: The address, or an empty string if the server has not been started.
+func (s *Server) Addr() string {
+	if s.listener == nil {
+		return ""
 	}
+	return s.listener.Addr().String()
+}
 
-	w.Header().Set("Content-Type", "text/plain")
-	if IsReady() {
-		w.WriteHeader(http.StatusOK)
-		if _, err := w.Write([]byte("Ready")); err != nil {
-			log.Error().Err(err).Msg("Failed to write readiness response")
-		}
+// Shutdown stops listening and waits for running requests to finish.
+//
+// params:
+//   - ctx: Limits the wait.
+//
+// return:
+//   - error: An error if requests were still running when ctx ended.
+func (s *Server) Shutdown(ctx context.Context) error {
+	if err := s.httpServer.Shutdown(ctx); err != nil {
+		return fmt.Errorf("failed to stop health server: %w", err)
+	}
+	return nil
+}
+
+// handleHealth handles the /health endpoint.
+func handleHealth(w http.ResponseWriter, _ *http.Request) {
+	respond(w, http.StatusOK, "OK")
+}
+
+// handleReadiness handles the /ready endpoint.
+func handleReadiness(w http.ResponseWriter, ready bool) {
+	if ready {
+		respond(w, http.StatusOK, "Ready")
 	} else {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		if _, err := w.Write([]byte("Not Ready")); err != nil {
-			log.Error().Err(err).Msg("Failed to write readiness response")
-		}
+		respond(w, http.StatusServiceUnavailable, "Not Ready")
 	}
+}
+
+// respond writes a plain text response. A write error only means that the client is
+// gone, so there is nothing to do about it.
+func respond(w http.ResponseWriter, status int, text string) {
+	w.Header().Set("Content-Type", "text/plain")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, text)
 }

@@ -1,0 +1,11 @@
+# Added on top of compose.yaml by COVER=1. Shows how much of the server the end-to-end tests reach:
+#
+#   make e2e COVER=1
+#   podman compose stop nimbusdb               the server writes its counters to .coverage/ on shutdown
+#   go tool covdata percent -i=.coverage
+services:
+  nimbusdb:
+    environment:
+      GOCOVERDIR: /coverage
+    volumes:
+      - ./.coverage:/coverage:z

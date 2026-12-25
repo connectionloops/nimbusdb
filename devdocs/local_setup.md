@@ -4,241 +4,183 @@ This guide will help you set up the NimbusDb project on your local machine.
 
 ## Prerequisites
 
-### Go Installation
+- **Go**, in the version that [`.tool-versions`](/.tool-versions) names
+- **Podman** or **Docker** with a compose command, for the local stack and the end-to-end tests
+- `make` and `curl`
+- [shellcheck](https://www.shellcheck.net/), only for `make lint`
+- [NATS CLI](https://github.com/nats-io/natscli), only to send requests by hand
 
-This project requires **Go 1.25** or later.
+### Go with asdf
 
-#### Recommended: Using asdf (Version Manager)
-
-If you work with multiple Go projects that require different Go versions, we recommend using [asdf](https://asdf-vm.com/) to manage Go versions.
-
-##### Installing asdf
-
-**macOS:**
+We use [asdf](https://asdf-vm.com/) to manage Go versions. Install version 0.16 or later as described in its
+[getting started guide](https://asdf-vm.com/guide/getting-started.html). On macOS, or on Linux with Homebrew:
 
 ```bash
 brew install asdf
 ```
 
-**Linux:**
+asdf does not support Windows itself. Use WSL2.
+
+Put its shims at the front of your `PATH`, in `~/.zshrc` or `~/.bash_profile`, and open a new shell:
 
 ```bash
-git clone https://github.com/asdf-vm/asdf.git ~/.asdf --branch v0.14.0
-echo '. "$HOME/.asdf/asdf.sh"' >> ~/.bashrc
-echo '. "$HOME/.asdf/completions/asdf.bash"' >> ~/.bashrc
-source ~/.bashrc
+export PATH="${ASDF_DATA_DIR:-$HOME/.asdf}/shims:$PATH"
 ```
 
-**Windows (using WSL/Git Bash):**
+Then, from the project root:
 
 ```bash
-git clone https://github.com/asdf-vm/asdf.git ~/.asdf --branch v0.14.0
-echo '. "$HOME/.asdf/asdf.sh"' >> ~/.bashrc
-echo '. "$HOME/.asdf/completions/asdf.bash"' >> ~/.bashrc
-source ~/.bashrc
-```
-
-##### Installing the Go Plugin
-
-```bash
-asdf plugin add golang
-```
-
-##### Basic asdf Usage
-
-```bash
-# Install a specific Go version
-asdf install golang 1.25.0
-
-# Set the global Go version (applies to all projects)
-asdf global golang 1.25.0
-
-# Set the local Go version (for this project only)
-asdf local golang 1.25.0
-
-# List installed Go versions
-asdf list golang
-
-# List all available Go versions
-asdf list all golang
-
-# Show current Go version
-asdf current golang
-
-# Update Go plugin to see latest versions
-asdf plugin update golang
-```
-
-This project already has a `.tool-versions` file (which asdf will automatically pickup).
-
-##### Verify Go Installation
-
-From project root,
-
-```bash
+asdf plugin add golang https://github.com/asdf-community/asdf-golang.git
+asdf install        # installs the version from .tool-versions
 go version
 ```
 
-Should output something like: `go version go1.25.0 darwin/amd64`
+Repeat `asdf install` whenever `.tool-versions` changes. `asdf set golang <version>` changes the file. Keep the version in
+`go.mod`, `e2e/go.mod`, `Dockerfile` and `deploy/linux-docker/Dockerfile` the same.
 
-#### Alternative: Direct Go Installation
+You can also [install Go directly](https://go.dev/doc/install). A different Go version then downloads the right one by
+itself, unless `GOTOOLCHAIN` is set to `local`.
 
-If you prefer a direct installation or don't need version management:
+### Containers
 
-**macOS:**
-
-```bash
-brew install go
-```
-
-**Linux:**
+The Makefile uses `docker` if it finds it, otherwise `podman`. To choose:
 
 ```bash
-# Ubuntu/Debian
-sudo apt-get update
-sudo apt-get install -y golang-go
-
-# Fedora
-sudo dnf install -y golang
+export ENGINE=podman
 ```
 
-**Windows:**
+Podman needs [`docker-compose`](https://github.com/docker/compose/releases) as its compose provider, and on macOS a running
+machine (`podman machine start`). The similarly named `podman-compose` is not supported: it can keep the old server running
+after a rebuild. `podman compose version` shows which one you have. Podman prefers `docker-compose` when both are installed.
 
-1. Download the installer from [golang.org/dl](https://go.dev/dl/)
-2. Run the installer and follow the prompts
-3. Verify installation: `go version`
-
-**From Source:**
-Follow the instructions at [golang.org/doc/install/source](https://go.dev/doc/install/source)
-
-## Project Setup
-
-### Clone the Repository
+## First run
 
 ```bash
-git clone <repository-url>
-cd NimbusDb
+git clone https://github.com/connectionloops/nimbusdb.git
+cd nimbusdb
+make up
 ```
 
-### Install Dependencies
-
-The project uses Go modules. Dependencies will be automatically downloaded when you build or test the project.
-
-To explicitly download dependencies:
+`make up` builds the server image, starts NATS, MinIO and NimbusDb, creates the bucket `nimbus-data`, and returns when
+NimbusDb is ready:
 
 ```bash
-go mod download
+curl http://localhost:18080/ready
 ```
 
-To verify dependencies are correct:
+Now send requests with the [examples in the API doc](/devdocs/api.md#trying-it-out).
+
+| Service | Address | Change the port with |
+| --- | --- | --- |
+| NATS | `localhost:14222` | `NIMBUS_NATS_PORT` |
+| MinIO (S3 API) | `localhost:19000` | `NIMBUS_STORAGE_PORT` |
+| NimbusDb health, readiness, metrics | `localhost:18080` | `NIMBUS_HEALTH_PORT` |
+| Prometheus, only with `COMPOSE_PROFILES=metrics` | `localhost:19090` | `NIMBUS_PROMETHEUS_PORT` |
+
+The stack listens on your machine only. Its credentials are in `compose.yaml` and `deploy/compose/nats.conf`, and the other
+settings you can change at the top of `compose.yaml`.
+
+`make up` again after a code change rebuilds and replaces the server. `make down` stops everything and deletes the data.
+
+## Run from source
+
+[`.config.yml`](/.config.yml) matches the local stack. Stop the server container first, otherwise NATS shares the requests
+between both servers:
 
 ```bash
-go mod verify
+make up
+podman compose stop nimbusdb    # or docker
+go run .
 ```
 
-### Configuration & Secrets
+This server uses port 8080 for health and metrics. Stop it with Ctrl+C.
 
-- A sample configuration file is given `.config.yml`
-- However secrets are recommended to be injected by a secret manager
-- If you are a Connection Loops employee then doppler file is already added for you. just run `doppler setup` to set it up.
-- To run the project with secrets being injected from doppler, run `doppler run -- go run .`
+`make build` creates the binary `bin/nimbusdb`.
 
-### Build the Project
+## Configuration and secrets
+
+All settings are described in [Configuration](/devdocs/config.md). Never put real secrets into `.config.yml`. Set them as
+environment variables, which win over the file, best from a secret manager.
+
+If you are a Connection Loops employee, the Doppler project is already set up in `doppler.yaml`:
 
 ```bash
-go build
+doppler setup
+doppler run -- go run .
 ```
 
-This will create an executable in the current directory.
+## Everyday commands
 
-### Run the Application
+`make` lists all targets. The ones you need most:
 
 ```bash
-go run main.go
+gofmt -l -w .   # format
+make test       # unit tests
+make lint       # linters for Go, workflows and scripts
+make ci         # everything a pull request has to pass
 ```
 
-Or if you've built it:
+More about tests in [Testing](/devdocs/testing.md).
+
+## Run on a real Docker engine
+
+CI uses Docker on Linux. If you only have Podman, for example on a Mac, `deploy/linux-docker/run.sh` gives you the same Docker
+and Compose versions inside one Podman container. Use it when a test passes for you and fails in CI, or after changing how
+containers are started:
 
 ```bash
-./NimbusDb
+deploy/linux-docker/run.sh make e2e              # copies this checkout in, with uncommitted changes, and runs there
+deploy/linux-docker/run.sh make down
+podman stop nimbusdb-linux-docker                # keep it for next time
+deploy/linux-docker/run.sh down                  # or delete it with everything inside
 ```
 
-> Please make sure to supply the needed secrets see Configuration & Secrets section above.
-
-## Running Tests
-
-### Run All Tests
-
-```bash
-go test ./...
-```
-
-### Run Tests in a Specific Package
-
-```bash
-go test ./configurations
-```
-
-### Run Tests with Verbose Output
-
-```bash
-go test -v ./...
-```
-
-### Run Tests with Coverage
-
-```bash
-# Run tests and generate coverage report
-go test -cover ./...
-
-# Generate detailed coverage report
-go test -coverprofile=coverage.out ./...
-go tool cover -html=coverage.out
-```
-
-This will open a coverage report in your browser showing which lines are covered by tests.
-
-### Run Specific Test Functions
-
-```bash
-# Run a specific test function
-go test -run TestLoad_FromYAML ./configurations
-
-# Run tests matching a pattern
-go test -run TestLoad ./configurations
-```
-
-### Run Tests in Watch Mode
-
-For continuous testing during development, you can use tools like:
-
-**Using `entr` (Linux/macOS):**
-
-```bash
-# Install entr
-brew install entr  # macOS
-# or: sudo apt-get install entr  # Linux
-
-# Watch and run tests
-find . -name "*.go" | entr -c go test ./...
-```
-
-**Using `air` (with test configuration):**
-Install [air](https://github.com/cosmtrek/air) for a more full-featured testing experience.
-
-## Format with `gofmt`
-
-Run
-
-```bash
-gofmt -l -w .
-```
-
-to auto-format code.
+The container is **privileged**, because Docker cannot run inside a container otherwise. A privileged container has full
+control over the machine it runs on: with Podman on a Mac that is the virtual machine, on Linux it is your own computer. Run
+only code you trust in it. It may use 5 GB of memory (`LINUX_DOCKER_MEMORY`), so do not run other tests beside it.
 
 ## Troubleshooting
 
-WIP
+**`go version` shows the wrong version, or `go: go.mod requires go >= ...`**<br />
+Another Go comes first in your `PATH`. `which -a go` should list the asdf shim first. If the version is not installed yet, run
+`asdf install`.
+
+**`asdf global` or `asdf local` is an unknown command**<br />
+They were removed in asdf 0.16. Use `asdf install`, and `asdf set` to change a version.
+
+**`make up` fails because a port is in use**<br />
+Set another port, for example `NIMBUS_HEALTH_PORT=28080 make up`. The end-to-end tests then need the matching `E2E_*`
+settings from [e2e/README.md](/e2e/README.md#settings).
+
+**`make up` does not get ready**<br />
+Look at the logs of the server and of the one-shot container that prepares MinIO:
+
+```bash
+podman compose logs nimbusdb storage-setup
+```
+
+**NimbusDb exits right after the start**<br />
+The last log line says why. Usually a setting is invalid, or NATS or MinIO cannot be reached.
+
+**`nats` answers "no responders"**<br />
+No server is running, the subject prefix is different, or the shard id is not below the shard count.
+
+**`nats` talks to the wrong server or reports a problem with credentials**<br />
+Use the helper from the [API doc](/devdocs/api.md#trying-it-out), which ignores your selected context. Also unset `NATS_CREDS`
+for the CLI: it expects a path there, NimbusDb expects the content.
+
+**A second checkout on the same machine**<br />
+Give it a project name and ports of its own, in every shell where you use it. The project name also names the containers, the
+data and the image, so the two do not touch each other:
+
+```bash
+export COMPOSE_PROJECT_NAME=nimbus2
+export NIMBUS_NATS_PORT=24222 NIMBUS_STORAGE_PORT=29000 NIMBUS_HEALTH_PORT=28080
+make up
+make down
+```
+
+The end-to-end tests then need the matching `E2E_*` settings from [e2e/README.md](/e2e/README.md#settings).
 
 ## Additional Resources
 

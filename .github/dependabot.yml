@@ -1,11 +1,35 @@
-# To get started with Dependabot version updates, you'll need to specify which
-# package ecosystems to update and where the package manifests are located.
-# Please see the documentation for all configuration options:
-# https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
-
+# Weekly updates for Go modules, workflow actions, and the images in Dockerfile and compose.yaml.
+#
+# Not covered, so update these by hand:
+#   .tool-versions                   the Go version, together with the places devdocs/local_setup.md lists
+#   Makefile                         golangci-lint, govulncheck and actionlint
+#   e2e/harness/lab.go               the same images as compose.yaml; `make lint` fails while they differ
+#   deploy/linux-docker/Dockerfile   follows the versions of GitHub's machines
+# https://docs.github.com/code-security/dependabot/working-with-dependabot/dependabot-options-reference
 version: 2
 updates:
-  - package-ecosystem: "gomod" # See documentation for possible values
-    directory: "/" # Location of package manifests
+  - package-ecosystem: gomod
+    directories: ["/", "/e2e"]
     schedule:
-      interval: "weekly"
+      interval: weekly
+    groups:
+      go:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker # Dockerfile
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker-compose # compose.yaml
+    directory: /
+    schedule:
+      interval: weekly
