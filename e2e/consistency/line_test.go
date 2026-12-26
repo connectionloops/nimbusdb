@@ -12,8 +12,8 @@ import (
 	"nimbusdb-e2e/load"
 )
 
-// roomyLines leaves room for all line requests of appendTogether. It has up to 19 line reads open at one server, and by
-// default 8 run, 8 wait and the next one gets a 503. With 32 readers there is one for each.
+// roomyLines leaves room for all line requests of appendTogether. It has up to 19 line reads open at one server. With 32 readers
+// there is one for each, so no 503 is possible, whatever the default is.
 var roomyLines = harness.Env{"DB_WORKER_QUEUE_SIZE": "4096", "DB_LINE_READERS": "32"}
 
 // TestLineWritersOfOneServer lets many clients append to a few lines at once.

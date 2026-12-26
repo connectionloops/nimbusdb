@@ -334,13 +334,13 @@ func TestFullLineReaders(t *testing.T) {
 	db.LineRead(bucket, "other").EndsWith(6, true)
 }
 
-// TestDefaultLineReaders measures the defaults: 8 readers, as many waiting pages, and 8 files at a time for each.
+// TestDefaultLineReaders measures the defaults: 16 readers, as many waiting pages, and 8 files at a time for each.
 func TestDefaultLineReaders(t *testing.T) {
 	t.Parallel()
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "1m"}).Connect()
-	fillLineReaders(t, gate, db, db.NewBucket(), 8, 8)()
+	fillLineReaders(t, gate, db, db.NewBucket(), 16, 8)()
 }
 
 // TestClientDisappearsDuringAPage lets clients go away in the middle of their pages. The server must neither wait for them

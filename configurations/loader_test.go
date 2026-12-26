@@ -87,7 +87,7 @@ func TestLoad_Defaults(t *testing.T) {
 		},
 		Db: DbConfig{
 			WorkerCount: 64, WorkerQueueSize: 16, RequestTimeout: 10 * time.Second,
-			LineReaders: 8, MaxConcurrentReads: 8, PointCacheMb: 256, ManifestCacheMb: 64,
+			LineReaders: 16, MaxConcurrentReads: 8, PointCacheMb: 256, ManifestCacheMb: 64,
 			PointCacheDelay: time.Minute,
 		},
 	}
@@ -549,7 +549,7 @@ func TestLoad_Logging(t *testing.T) {
 		`"nats.url":"nats://xxxxx@a:1,nats://xxxxx@b:2"`, `"nats.credsProvided":true`,
 		`"nats.subjectPrefix":"nimbus"`, `"shutdownTimeout":"25s"`,
 		`"db.workerCount":64`, `"db.workerQueueSize":16`, `"db.requestTimeout":"10s"`,
-		`"db.lineReaders":8`, `"db.maxConcurrentReads":8`, `"db.pointCacheMb":256`, `"db.manifestCacheMb":64`,
+		`"db.lineReaders":16`, `"db.maxConcurrentReads":8`, `"db.pointCacheMb":256`, `"db.manifestCacheMb":64`,
 		`"db.pointCacheDelay":"1m0s"`,
 	} {
 		if !strings.Contains(logged, want) {

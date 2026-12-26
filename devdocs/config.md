@@ -91,7 +91,7 @@ You can change the shard count later:
 | `db.workerCount` | `DB_WORKER_COUNT` | `64` | 1 to 4096 | Number of workers, and so the most storage operations at the same time |
 | `db.workerQueueSize` | `DB_WORKER_QUEUE_SIZE` | `16` | 1 to 65536 | Requests that can wait for each worker. When the queue is full, new ones are refused with 503. |
 | `db.requestTimeout` | `DB_REQUEST_TIMEOUT` | `10s` | at least `1ms` | Time from receipt to reply, including the wait in the queue. A line read fetches no more files after half of this time, and ends its page. |
-| `db.lineReaders` | `DB_LINE_READERS` | `8` | 1 to 256 | Line reads that run at the same time. As many again can wait. Further ones are refused with 503. |
+| `db.lineReaders` | `DB_LINE_READERS` | `16` | 1 to 256 | Line reads that run at the same time. As many again can wait. Further ones are refused with 503. |
 | `db.maxConcurrentReads` | `DB_MAX_CONCURRENT_READS` | `8` | 1 to 64 | Files that one line read fetches at the same time |
 
 A *worker* carries out one storage operation at a time, and has a queue for the requests that wait for it. See
@@ -129,20 +129,24 @@ Add up what NimbusDb can need at the same time, with the defaults and messages o
 | What | How much | Default |
 | --- | --- | --- |
 | Requests in the queues and workers | `workerCount × (workerQueueSize + 1) × max_payload` | 1088 MiB |
-| Files that line reads fetch | `lineReaders × maxConcurrentReads × max_payload` | 64 MiB |
+| Files that line reads fetch | `lineReaders × maxConcurrentReads × max_payload` | 128 MiB |
 | Caches | `pointCacheMb + manifestCacheMb` | 320 MiB |
 
 This is the worst case, in which all queues are full of the largest messages. With objects of a few KiB the queues hardly
 count, and the caches decide.
 
-Go frees memory with a garbage collector, and by default the process grows to about twice of what is really in use. Measured with the
-cache code alone, a budget of 256 MiB and constant replacing of entries: the process needed up to 545 MiB. So there are two ways to
-set the memory limit of the container:
+Go frees memory with a garbage collector, and by default the process grows to about twice of what is really in use. Two measurements:
 
-- **Without more settings:** at least twice the budgets of the caches, plus the memory for line reads, plus some 100 MiB. With the
-  defaults that is about 800 MiB. If your queues can fill with large messages, add those too.
+- The cache code alone, with a budget of 256 MiB and constant replacing of entries: the process needed up to 545 MiB.
+- Line reads of 1 MiB objects by 64 clients, with nearly empty caches: the container needed up to 169 MiB with 8 line readers,
+  312 MiB with 16 and 589 MiB with 32.
+
+So there are two ways to set the memory limit of the container:
+
+- **Without more settings:** at least twice the budgets of the caches, plus twice the files of line reads, plus some 100 MiB. With
+  the defaults that is about 1000 MiB. If your queues can fill with large messages, add those too.
 - **With a smaller limit:** set [`GOMEMLIMIT`](https://pkg.go.dev/runtime#hdr-Environment_Variables), a variable of the Go runtime, to
-  about 90% of the limit. The garbage collector then runs more often to stay below it. In the same measurement the process needed
+  about 90% of the limit. The garbage collector then runs more often to stay below it. In the measurement of the cache the process needed
   about 445 MiB with `GOMEMLIMIT=460MiB`. With `350MiB` it needed about 340 MiB, and twice as many garbage collections. The value
   must be well above what is really in use.
 

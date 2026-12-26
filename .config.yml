@@ -21,7 +21,7 @@ db:
   workerCount: 64
   workerQueueSize: 16
   requestTimeout: 10s
-  lineReaders: 8
+  lineReaders: 16
   maxConcurrentReads: 8
   pointCacheMb: 256
   pointCacheDelay: 1m
