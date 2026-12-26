@@ -94,7 +94,7 @@ func TestLargePages(t *testing.T) {
 	if len(results.Succeeded) == 0 {
 		t.Error("no page was served")
 	}
-	// 8 readers with 8 files of 1 MiB each, which exist more than once on their way, and what waits for NATS.
+	// By default 16 readers with 8 files of 1 MiB each, which exist more than once on their way, and what waits for NATS.
 	if limit := harness.Number(t, "E2E_STRESS_MAX_PAGES_MEMORY_MIB", 512); memory == 0 || memory > limit {
 		t.Errorf("peak memory %.0f MiB, want more than 0 and at most %.0f MiB", memory, limit)
 	}

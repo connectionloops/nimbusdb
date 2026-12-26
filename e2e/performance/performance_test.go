@@ -338,16 +338,16 @@ func lines(t *testing.T, nimbus viaNimbus, s settings, body []byte, closed func(
 	for _, scenario := range slices.Sorted(maps.Keys(pages)) {
 		page := pages[scenario]
 		db.Storage.PutLine(nimbus.bucket, scenario, 1, slices.Repeat([][]byte{harness.RandomBytes(page.size)}, page.objects)...)
-		// The server has 8 readers by default. More clients would be refused.
+		// 8 clients read 64 objects at the same time, which already keeps the storage busy.
 		read := func(int) error { return nimbus.readPage(db.LineReadRequest(nimbus.bucket, scenario), page.objects) }
 		results = append(results, newResult(scenario, "nimbusdb", load.Closed(read, min(s.Clients, 8), s.Duration)))
 	}
 	return results
 }
 
-// crowds reads one object of a line at a time, with more and more clients. By default 8 line reads run and 8 wait, so the
-// larger crowds see refusals. They are what this measures, and no failure. A client that is refused asks again at once, so
-// the share of refusals is higher than with clients that wait a little.
+// crowds reads one object of a line at a time, with more and more clients. By default 16 line reads run and 16 wait, so
+// the largest crowd sees refusals. They are what this measures, and no failure. A client that is refused asks again at once,
+// so the share of refusals is higher than with clients that wait a little.
 func crowds(t *testing.T, nimbus viaNimbus, s settings) []result {
 	t.Helper()
 	const line, length = "crowded", harness.MaxPageObjects

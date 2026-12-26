@@ -131,11 +131,11 @@ The hot reads come from the point cache. A server fills it only some time after 
 the suite waits until then. The reads without a cache and the cold starts use a server and a storage of their own, so
 compare the reads only with the baseline next to them. In a cold start the server finds the end of a line it knows
 nothing about and returns the last object, for one client at a time. Line operations have no baseline, because one
-request of theirs is several to the storage. The reads of long pages use at most 8 clients, as many as the server has
-readers.
+request of theirs is several to the storage. The reads of long pages use at most 8 clients, which already keep the
+storage busy.
 
-`line read, 1 object, N clients` shows what happens when more clients come than `db.lineReaders` has room for: by default 8
-line reads run, 8 wait, and further ones get a 503. The column `503 %` is the share of the requests that were refused.
+`line read, 1 object, N clients` shows what happens when more clients come than `db.lineReaders` has room for: by default 16
+line reads run, 16 wait, and further ones get a 503. The column `503 %` is the share of the requests that were refused.
 In these four runs a refusal does not count for `E2E_PERF_MAX_ERROR_PERCENT`. A refused client asks again at once, so the
 share is higher than with clients that wait a little. Look at the pages per second as well.
 

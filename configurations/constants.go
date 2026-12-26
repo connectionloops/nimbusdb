@@ -51,7 +51,7 @@ const (
 	DefaultDbRequestTimeout = 10 * time.Second
 
 	// DefaultDbLineReaders is the default number of line reads served at the same time
-	DefaultDbLineReaders = 8
+	DefaultDbLineReaders = 16
 
 	// DefaultDbMaxConcurrentReads is the default number of objects one line read fetches at the same time
 	DefaultDbMaxConcurrentReads = 8
