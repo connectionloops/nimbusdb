@@ -150,6 +150,32 @@ So there are two ways to set the memory limit of the container:
   about 445 MiB with `GOMEMLIMIT=460MiB`. With `350MiB` it needed about 340 MiB, and twice as many garbage collections. The value
   must be well above what is really in use.
 
+### Measured speed
+
+These numbers show the proportions. They are **not a promise**: your hardware, network and object store decide. The load client,
+NATS, MinIO and NimbusDb shared one virtual machine with 8 cores. All objects had 4 KiB. The settings were the defaults, except
+for the point cache: it worked right after the start (`db.pointCacheDelay: 0s`), and was off for the second row. The numbers are
+medians of three runs of 10 seconds.
+
+| Operation | Clients | Per second | Half within | 99% within |
+| --- | --- | --- | --- | --- |
+| Point read from the cache | 32 | 76,800 | 0.4 ms | 1.1 ms |
+| Point read from the object store | 32 | 14,700 | 1.9 ms | 6.1 ms |
+| Point write | 32 | 2,800 | 9.3 ms | 38 ms |
+| Line write, many keys | 32 | 3,600 | 7.3 ms | 29 ms |
+| Line write, one key | 16 | 1,060 | 13 ms | 27 ms |
+| Line read, page of 1 object | 8 | 6,200 | 1.2 ms | 3.3 ms |
+| Line read, page of 100 objects | 8 | 194 | 40 ms | 64 ms |
+
+- **Point writes** were almost as fast as MinIO alone, which reached 2,900 per second.
+- **Line writes to one key** run one after another, so more clients do not make them faster.
+- **Line readers:** the table was measured when the default of `db.lineReaders` was 8, but none of its rows needs more than 8. With 32
+  clients that repeated refused requests at once, 8 readers refused 38% of the requests for pages of 1 object, and 98% for pages of
+  100 objects. 16 readers refused none, and served 9,600 instead of 7,000 pages of 1 object per second, and 210 instead of 142 pages
+  of 100 objects. 32 readers were not faster.
+
+To measure your own setup, see [Stress and performance](testing.md#stress-and-performance).
+
 ### Example
 
 [`.config.yml`](../.config.yml) holds every setting and works with the local stack.
