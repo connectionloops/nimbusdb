@@ -691,9 +691,9 @@ slash:
 **hint**, and the files are the truth: it can be missing, and `last` can be too low. Whoever reads the manifest first checks that
 file `last` exists, and starts at the beginning if it does not. From there it looks for the end of the line. NimbusDb writes the
 manifest only now and then, so a short line has none. It is replaced with a compare-and-swap (`If-Match`). A manifest that is not
-valid JSON counts as missing, and is replaced the next time. A manifest with another `format` is never
-overwritten. A server that finds one when it looks for the end of the line answers the request with 500. While it still has the
-end of the line in memory, it does not look.
+valid JSON counts as missing, and is replaced the next time. A manifest with another `format` is never overwritten. A server
+that finds one when it looks for the end of the line answers the request with 500. While it still has the end of the line in
+memory, it does not look. A manifest larger than 4096 bytes counts as one of another format.
 
 ### Replies
 
