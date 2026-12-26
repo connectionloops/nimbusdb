@@ -173,8 +173,8 @@ No server is running, the subject prefix is different, or the shard id is not be
 `SHARD_COUNT`).
 
 **A request is answered with 400 and "wrong shard"**<br />
-Every request has to go to the shard of its file name. The examples in the [API doc](api.md#trying-it-out) use names that
-belong to shard 1 of the 16 shards of the local stack. For your own names, or after
+Every request has to go to the shard of its key. The examples in the [API doc](api.md#trying-it-out) fit the 16
+shards of the local stack. For your own keys, or after
 you changed `SHARD_COUNT`, [calculate the shard](api.md#how-to-calculate-the-shard).
 
 **`nats` talks to the wrong server or reports a problem with credentials**<br />

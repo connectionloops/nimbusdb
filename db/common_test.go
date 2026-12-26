@@ -15,29 +15,31 @@ func TestExtractShardOperationHeaders_Valid(t *testing.T) {
 		want    ShardOperationHeaders
 	}{
 		{"write", []string{"type", "0", "bucketName", "my-bucket", "fileName", "dir/file"},
-			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true}},
+			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true, 0, 0}},
 		{"write with leading slash", []string{"type", "0", "bucketName", "my-bucket", "fileName", "/dir/file"},
-			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true}},
+			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true, 0, 0}},
 		{"write overwrite true", []string{"type", "0", "bucketName", "my-bucket", "fileName", "f", "overwrite", "true"},
-			ShardOperationHeaders{PointWrite, "f", "my-bucket", true}},
+			ShardOperationHeaders{PointWrite, "f", "my-bucket", true, 0, 0}},
 		{"write overwrite false", []string{"type", "0", "bucketName", "my-bucket", "fileName", "f", "overwrite", "false"},
-			ShardOperationHeaders{PointWrite, "f", "my-bucket", false}},
+			ShardOperationHeaders{PointWrite, "f", "my-bucket", false, 0, 0}},
 		{"read", []string{"type", "1", "bucketName", "my-bucket", "fileName", "f"},
-			ShardOperationHeaders{PointRead, "f", "my-bucket", true}},
+			ShardOperationHeaders{PointRead, "f", "my-bucket", true, 0, 0}},
 		{"read ignores overwrite", []string{"type", "1", "bucketName", "my-bucket", "fileName", "f", "overwrite", "nonsense"},
-			ShardOperationHeaders{PointRead, "f", "my-bucket", true}},
-		{"collection write needs only the type", []string{"type", "2"},
-			ShardOperationHeaders{CollectionWrite, "", "", true}},
-		{"collection read needs only the type", []string{"type", "3", "fileName", "//"},
-			ShardOperationHeaders{CollectionRead, "", "", true}},
+			ShardOperationHeaders{PointRead, "f", "my-bucket", true, 0, 0}},
+		{"line write", []string{"type", "2", "bucketName", "my-bucket", "fileName", "/visits/42"},
+			ShardOperationHeaders{LineWrite, "visits/42", "my-bucket", true, 0, 0}},
+		{"line write ignores overwrite", []string{"type", "2", "bucketName", "my-bucket", "fileName", "f", "overwrite", "maybe"},
+			ShardOperationHeaders{LineWrite, "f", "my-bucket", true, 0, 0}},
+		{"line read", []string{"type", "3", "bucketName", "my-bucket", "fileName", "f"},
+			ShardOperationHeaders{LineRead, "f", "my-bucket", true, 1, 1000}},
 		{"unicode name", []string{"type", "1", "bucketName", "my-bucket", "fileName", "dir/日本語 file.txt"},
-			ShardOperationHeaders{PointRead, "dir/日本語 file.txt", "my-bucket", true}},
+			ShardOperationHeaders{PointRead, "dir/日本語 file.txt", "my-bucket", true, 0, 0}},
 		{"dots inside segments", []string{"type", "1", "bucketName", "my.bucket", "fileName", "a.b/..c/d../.e"},
-			ShardOperationHeaders{PointRead, "a.b/..c/d../.e", "my.bucket", true}},
+			ShardOperationHeaders{PointRead, "a.b/..c/d../.e", "my.bucket", true, 0, 0}},
 		{"white space around a name", []string{"type", "1", "bucketName", "my-bucket", "fileName", " a "},
-			ShardOperationHeaders{PointRead, " a ", "my-bucket", true}},
-		{"longest name", []string{"type", "1", "bucketName", "my-bucket", "fileName", "/" + strings.Repeat("a", 1024)},
-			ShardOperationHeaders{PointRead, strings.Repeat("a", 1024), "my-bucket", true}},
+			ShardOperationHeaders{PointRead, " a ", "my-bucket", true, 0, 0}},
+		{"longest name", []string{"type", "1", "bucketName", "my-bucket", "fileName", "/" + strings.Repeat("a", 1000)},
+			ShardOperationHeaders{PointRead, strings.Repeat("a", 1000), "my-bucket", true, 0, 0}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -93,7 +95,7 @@ func TestExtractShardOperationHeaders_Invalid(t *testing.T) {
 		{"file is a slash and a space", valid("fileName", "/ "), errFileBlank, PointWrite},
 		{"file is a no-break space", valid("fileName", "\u00a0"), errFileBlank, PointWrite},
 		{"file is Unicode white space", valid("fileName", "\u2003\u3000 \u2028"), errFileBlank, PointWrite},
-		{"file too long", valid("fileName", strings.Repeat("a", 1025)), errFileTooLong, PointWrite},
+		{"file too long", valid("fileName", strings.Repeat("a", 1001)), errFileTooLong, PointWrite},
 		{"file not UTF-8", valid("fileName", "a\xffb"), errFileNotUTF8, PointWrite},
 		{"file with newline", valid("fileName", "a\nb"), errFileCharacters, PointWrite},
 		{"file with NUL", valid("fileName", "a\x00b"), errFileCharacters, PointWrite},
@@ -128,6 +130,57 @@ func TestExtractShardOperationHeaders_Invalid(t *testing.T) {
 	}
 }
 
+// The paths under a key are fixed by the layout, and the longest key with the longest
+// file of ours must fit into the 1024 bytes that S3 allows for a path.
+func TestLayout(t *testing.T) {
+	paths := map[string]string{
+		pointObject("visits/42"):            "visits/42/0.bin",
+		lineObject("visits/42", 1):          "visits/42/0000000001.bin",
+		lineObject("visits/42", 1234567):    "visits/42/0001234567.bin",
+		lineObject("visits/42", 9999999999): "visits/42/9999999999.bin",
+		manifestObject("visits/42"):         "visits/42/manifest.json",
+	}
+	for got, want := range paths {
+		if got != want {
+			t.Errorf("path = %q, want %q", got, want)
+		}
+	}
+	longest := strings.Repeat("k", maxFileNameLength)
+	for _, path := range []string{pointObject(longest), lineObject(longest, 9999999999), manifestObject(longest)} {
+		if len(path) > 1024 {
+			t.Errorf("a path of the longest key has %d bytes, S3 allows 1024", len(path))
+		}
+	}
+}
+
+// The names of NimbusDb's own files are refused as path segments, exactly and
+// case-sensitively, wherever they are in the name and for every operation.
+func TestReservedSegments(t *testing.T) {
+	reserved := []string{
+		"manifest.json", "0.bin", "7.bin", "0000000001.bin", "12345678901234567890.bin",
+		"a/0.bin", "0.bin/a", "a/manifest.json/b", "/manifest.json", "a/b/42.bin",
+	}
+	allowed := []string{
+		"x0.bin", "0.bin2", "0.BIN", "Manifest.json", ".bin", "0x.bin", "0.bin.bak", "-1.bin", "1 .bin",
+		"manifest.jso", "manifest.json2", "amanifest.json", "manifest", "0", "bin", "1.2.bin",
+		"\u0661.bin", "a/x0.bin/b", "0.binx/manifest.jsonx",
+	}
+	for _, operationType := range []string{"0", "1", "2", "3"} {
+		for _, name := range reserved {
+			msg := shardRequest("", "type", operationType, "bucketName", "my-bucket", "fileName", name)
+			if _, err := ExtractShardOperationHeaders(msg); !errors.Is(err, errFileReserved) {
+				t.Errorf("type %s, name %q: error = %v, want %v", operationType, name, err, errFileReserved)
+			}
+		}
+		for _, name := range allowed {
+			msg := shardRequest("", "type", operationType, "bucketName", "my-bucket", "fileName", name)
+			if _, err := ExtractShardOperationHeaders(msg); err != nil {
+				t.Errorf("type %s, name %q: error = %v, want none", operationType, name, err)
+			}
+		}
+	}
+}
+
 func TestExtractShardOperationHeaders_MessageWithoutHeaders(t *testing.T) {
 	_, err := ExtractShardOperationHeaders(&nats.Msg{Subject: "nimbus.shards.0.op"})
 	if !errors.Is(err, errMissingType) {
@@ -146,7 +199,7 @@ func TestNewStatusHeaders_CoversEveryStatus(t *testing.T) {
 	headers := newStatusHeaders()
 	for status, want := range map[int]string{
 		SuccessCode: "200", ErrorCodeBadRequest: "400", ErrorCodeForbidden: "403", ErrorCodeNotFound: "404", ErrorCodeConflict: "409",
-		ErrorCodeTooLarge: "413", ErrorCodeInternalServerError: "500", ErrorCodeNotImplemented: "501", ErrorCodeUnavailable: "503",
+		ErrorCodeTooLarge: "413", ErrorCodeInternalServerError: "500", ErrorCodeUnavailable: "503",
 	} {
 		if got := headers[status].Get(StatusHeader); got != want {
 			t.Errorf("header for %d = %q, want %q", status, got, want)

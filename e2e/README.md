@@ -11,10 +11,10 @@ outside. It is also the checklist for another implementation.
 | Suite | What it proves | Needs | Takes about |
 |---|---|---|---|
 | `functional` | Every operation, status code, header and name rule, HTTP endpoint, metric, setting and permission works as documented; shutdown answers everything | stack, image | 2 min |
-| `consistency` | Reads see earlier writes, ordered requests stay ordered, create-only writes have one winner even across instances, nothing is processed twice | stack, image | 30 s |
+| `consistency` | Reads see earlier writes, ordered requests stay ordered, create-only writes have one winner and lines no gap even across instances, nothing is processed twice | stack, image | 30 s |
 | `resilience` | Outages of NATS, storage or a server give honest answers and heal without a manual step; no acknowledged write is lost | image | 4 min |
 | `stress` | Overload gives quick 503s; no reply is lost, doubled or mixed up; memory stays bounded; service is normal again right after | stack, image | 1.5 min |
-| `performance` | Nothing by itself: it measures throughput and latency, with the storage alone as a baseline | stack | 1.5 min |
+| `performance` | Nothing by itself: it measures throughput and latency, with the storage alone as a baseline | stack, image | 5 min |
 
 "Stack" is the shared stack from `compose.yaml`. "Image" is the server image, from which tests start private copies when
 they need special settings or have to break something. Private copies run in their own network with their own NATS and
@@ -48,6 +48,10 @@ go test -count=1 -p 1 -timeout 30m ./...        # everything, one suite after th
 
 `-count=1` stops Go from showing an old result. `-v` shows the measurements. `-p 1` matters for everything at once:
 suites that run side by side disturb each other's numbers.
+
+The `Makefile` runs at most 8 tests of a suite at the same time (`PARALLEL=4` for fewer). Go alone takes as many as your
+computer has CPUs. If the containers run in a smaller virtual machine, as on a Mac, add `-parallel 8` to the direct commands.
+Do not run several suites side by side there: together they can bring the container engine to a halt.
 
 Before the first test, a suite checks that the shared stack runs the image in `NIMBUS_IMAGE`, so that you never test an
 old server by mistake. It asks the container command for this. The check is left out with `E2E_CONTAINER_CLI=none` and
@@ -102,15 +106,16 @@ Stress. The limits catch something that is broken, not something that is slow:
 | `E2E_STRESS_DURATION` | `1m` | total time under load, split over the tests |
 | `E2E_STRESS_MAX_503_P99` | `2s` | slowest acceptable refusal, seen by ordinary clients next to the flood |
 | `E2E_STRESS_MAX_RECOVERED_P99` | `1s` | latency right after the load |
-| `E2E_STRESS_MAX_MEMORY_MIB` | `512` | peak memory with small objects |
-| `E2E_STRESS_MAX_LARGE_MEMORY_MIB` | `256` | peak memory with 100 open requests of 1 MiB |
+| `E2E_STRESS_MAX_MEMORY_MIB` | `512` | peak memory with small objects, without the point cache |
+| `E2E_STRESS_MAX_LARGE_MEMORY_MIB` | `256` | the same with 100 open requests of 1 MiB |
+| `E2E_STRESS_MAX_PAGES_MEMORY_MIB` | `512` | the same with many readers of full pages |
 | `E2E_STRESS_MAX_HANG_MEMORY_MIB` | `200` | peak memory with 1 MiB writes and a frozen storage |
 
 Performance:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `E2E_PERF_DURATION` | `10s` | length of each of the nine runs; a short warm-up comes before them |
+| `E2E_PERF_DURATION` | `10s` | length of each of the 24 runs; short warm-ups come before them |
 | `E2E_PERF_CLIENTS` | `32` | concurrent clients in closed-loop runs |
 | `E2E_PERF_CONNECTIONS` | `4` | NATS connections they share |
 | `E2E_PERF_RATE` | `500` | requests per second in open-loop runs |
@@ -121,6 +126,18 @@ Performance:
 | `E2E_PERF_MAX_ERROR_PERCENT` | `1` | failed requests, of NimbusDb and of the storage baseline |
 | `E2E_PERF_MIN_THROUGHPUT` | off | requests per second in every closed-loop run |
 | `E2E_PERF_MAX_P99` | off | for example `50ms` |
+
+The hot reads come from the point cache. A server fills it only some time after its start, `db.pointCacheDelay`, and
+the suite waits until then. The reads without a cache and the cold starts use a server and a storage of their own, so
+compare the reads only with the baseline next to them. In a cold start the server finds the end of a line it knows
+nothing about and returns the last object, for one client at a time. Line operations have no baseline, because one
+request of theirs is several to the storage. The reads of long pages use at most 8 clients, as many as the server has
+readers.
+
+`line read, 1 object, N clients` shows what happens when more clients come than `db.lineReaders` has room for: by default 8
+line reads run, 8 wait, and further ones get a 503. The column `503 %` is the share of the requests that were refused.
+In these four runs a refusal does not count for `E2E_PERF_MAX_ERROR_PERCENT`. A refused client asks again at once, so the
+share is higher than with clients that wait a little. Look at the pages per second as well.
 
 Baseline and server take turns in going first, so that neither profits from what the machine did before.
 
@@ -146,7 +163,9 @@ podman run --rm --network nimbusdb_default -v /tmp/e2e:/e2e -w /e2e \
   parser is strict on purpose: keys, types and digits must be exactly the documented ones.
 - Starting containers is what takes time. Tests that only need a server with settings of its own share one lab
   (`CalmLab`), and each server there has its own subject prefix. Whoever stops or freezes NATS or the storage takes a
-  private lab (`NewLab`). To make the storage hang for one server only, use `GateStorage`. To try a setting that only has
+  private lab (`NewLab`). To make the storage hang for one server only, use `GateStorage`.
+  The gate also counts requests and treats chosen ones: it answers in place of the storage, delays, loses the answer,
+  repeats a request, or lets it arrive long after the server gave up. To try a setting that only has
   to be accepted or refused, use `Server.Accepts` and `Server.Refuses`, which start a second process in a running
   container.
 - A request goes to the shard of its file name, so different names spread over all shards by themselves. `FileOn` finds a
@@ -156,7 +175,12 @@ podman run --rm --network nimbusdb_default -v /tmp/e2e:/e2e -w /e2e \
   nothing may be run inside it.
 - On a busy machine, mostly on macOS, a container cannot always reach a proxy in the test process for some seconds. The
   server then gives up at startup, as documented, and the harness starts it again and says so in the log of the test.
+- `line.go` and `layout.go` in `harness` know lines: the page of a line read is checked message by message (`PageRules`),
+  and `Storage.Line` reads the files of a line and its manifest without the server.
+- The point cache only knows the writes of its own server. Tests with several instances switch it off, and so do tests that
+  change a point behind the server's back, or they use a new name each time.
 - `load`: `Audit` accounts for every request of a flood; `Closed` and `Open` measure. `Ledger` numbers every write, and
   compares the storage with them afterwards: it finds a write that was acknowledged and then lost, or replaced by an
   older one. It demands exactly the order that the documentation promises, and no more.
+  `LineLedger` does the same for lines: every acknowledged object once and at its position, no gap, nothing twice.
 - Tests share no buckets, so they run in parallel wherever the machine is not the thing being tested.

@@ -30,12 +30,21 @@ var (
 	ErrUnavailable = errors.New("storage unavailable")
 )
 
+// statusClientClosedRequest is the HTTP status 499.
+const statusClientClosedRequest = 499
+
 // typedError returns the typed error for an answer of the object store, or nil if
 // the answer is none of the failures callers tell apart.
-// "Try again later" has many spellings in S3: every 5xx status, 408 and 429, and
+// "Try again later" has many spellings in S3: every 5xx status, 408, 429 and 499, and
 // codes such as RequestTimeout, which comes with status 400. ConditionalRequestConflict
 // is one of them too: AWS answers 409 with it when conditional writes to one object
 // overlap, and says that the request should be sent again.
+//
+// The list has to hold at least what the MinIO client takes for worth another try
+// (retryableS3Codes and retryableHTTPStatusCodes in its retry.go). Writes are sent
+// once here, so the client does not hide these answers any more, and one that is
+// missing from this list reaches the caller as an unexpected error: a 500 where a
+// 503 is due.
 func typedError(response minio.ErrorResponse) error {
 	switch response.Code {
 	case minio.NoSuchKey, minio.NoSuchBucket:
@@ -48,13 +57,19 @@ func typedError(response minio.ErrorResponse) error {
 		return ErrInvalidName
 	case "RequestTimeout", "SlowDown", "SlowDownRead", "SlowDownWrite", "ServiceUnavailable",
 		"Throttling", "ThrottlingException", "RequestThrottled", "RequestLimitExceeded", "TooManyRequests",
-		"ConditionalRequestConflict":
+		"ConditionalRequestConflict", "RequestError", "InternalError",
+		// The credentials have run out. Whoever renews them makes the next request work.
+		"ExpiredToken", "ExpiredTokenException":
 		return ErrUnavailable
 	}
 	switch {
 	case response.StatusCode >= http.StatusInternalServerError,
 		response.StatusCode == http.StatusRequestTimeout,
-		response.StatusCode == http.StatusTooManyRequests:
+		response.StatusCode == http.StatusTooManyRequests,
+		// MinIO answers the requests that are open when it shuts down with 499,
+		// "client disconnected before response was ready". The status is not a
+		// standard one (it comes from nginx) and has no name in net/http.
+		response.StatusCode == statusClientClosedRequest:
 		return ErrUnavailable
 	}
 	return nil

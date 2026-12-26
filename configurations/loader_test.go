@@ -21,8 +21,6 @@ blob:
   accessKeyID: yaml-key
   secretAccessKey: yaml-secret
   useSSL: true
-  deleteMarkerCleanupDelayDays: 2
-  nonCurrentVersionCleanupDelayDays: 3
 nats:
   url: nats://yaml-nats:4222
   creds: "BEGIN NATS USER JWT yaml"
@@ -30,6 +28,11 @@ nats:
 db:
   workerCount: 8
   workerQueueSize: 9
+  lineReaders: 3
+  maxConcurrentReads: 4
+  pointCacheMb: 5
+  pointCacheDelay: 90s
+  manifestCacheMb: 6
   requestTimeout: 1500ms
 `
 
@@ -41,19 +44,21 @@ func fullYAMLConfig() Config {
 		LogLevel:        "warn",
 		ShutdownTimeout: 5 * time.Second,
 		Blob: BlobConfig{
-			Endpoint:                          "yaml-store:9000",
-			AccessKeyID:                       "yaml-key",
-			SecretAccessKey:                   "yaml-secret",
-			UseSSL:                            true,
-			DeleteMarkerCleanupDelayDays:      2,
-			NonCurrentVersionCleanupDelayDays: 3,
+			Endpoint:        "yaml-store:9000",
+			AccessKeyID:     "yaml-key",
+			SecretAccessKey: "yaml-secret",
+			UseSSL:          true,
 		},
 		NATS: NATSConfig{
 			URL:           "nats://yaml-nats:4222",
 			Creds:         "BEGIN NATS USER JWT yaml",
 			SubjectPrefix: "yaml.prefix",
 		},
-		Db: DbConfig{WorkerCount: 8, WorkerQueueSize: 9, RequestTimeout: 1500 * time.Millisecond},
+		Db: DbConfig{
+			WorkerCount: 8, WorkerQueueSize: 9, RequestTimeout: 1500 * time.Millisecond,
+			LineReaders: 3, MaxConcurrentReads: 4, PointCacheMb: 5, ManifestCacheMb: 6,
+			PointCacheDelay: 90 * time.Second,
+		},
 	}
 }
 
@@ -72,17 +77,19 @@ func TestLoad_Defaults(t *testing.T) {
 		LogLevel:        "info",
 		ShutdownTimeout: 25 * time.Second,
 		Blob: BlobConfig{
-			Endpoint:                          "store:9000",
-			AccessKeyID:                       "key-id",
-			SecretAccessKey:                   "blob-secret",
-			DeleteMarkerCleanupDelayDays:      1,
-			NonCurrentVersionCleanupDelayDays: 1,
+			Endpoint:        "store:9000",
+			AccessKeyID:     "key-id",
+			SecretAccessKey: "blob-secret",
 		},
 		NATS: NATSConfig{
 			URL:           "nats://localhost:4222",
 			SubjectPrefix: "nimbus",
 		},
-		Db: DbConfig{WorkerCount: 64, WorkerQueueSize: 16, RequestTimeout: 10 * time.Second},
+		Db: DbConfig{
+			WorkerCount: 64, WorkerQueueSize: 16, RequestTimeout: 10 * time.Second,
+			LineReaders: 8, MaxConcurrentReads: 8, PointCacheMb: 256, ManifestCacheMb: 64,
+			PointCacheDelay: time.Minute,
+		},
 	}
 	if *cfg != want {
 		t.Errorf("got  %+v\nwant %+v", *cfg, want)
@@ -117,8 +124,6 @@ func TestLoad_EnvOverridesYAML(t *testing.T) {
 		{"BLOB_ACCESS_KEY_ID", "env", func(c *Config) { c.Blob.AccessKeyID = "env" }},
 		{"BLOB_SECRET_ACCESS_KEY", "env", func(c *Config) { c.Blob.SecretAccessKey = "env" }},
 		{"BLOB_USE_SSL", "false", func(c *Config) { c.Blob.UseSSL = false }},
-		{"BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS", "7", func(c *Config) { c.Blob.DeleteMarkerCleanupDelayDays = 7 }},
-		{"BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS", "7", func(c *Config) { c.Blob.NonCurrentVersionCleanupDelayDays = 7 }},
 		{"NATS_URL", "nats://env:1", func(c *Config) { c.NATS.URL = "nats://env:1" }},
 		{"NATS_CREDS", testCreds, func(c *Config) { c.NATS.Creds = testCreds }},
 		{"NATS_SUBJECT_PREFIX", "env", func(c *Config) { c.NATS.SubjectPrefix = "env" }},
@@ -126,6 +131,11 @@ func TestLoad_EnvOverridesYAML(t *testing.T) {
 		{"DB_WORKER_COUNT", "7", func(c *Config) { c.Db.WorkerCount = 7 }},
 		{"DB_WORKER_QUEUE_SIZE", "7", func(c *Config) { c.Db.WorkerQueueSize = 7 }},
 		{"DB_REQUEST_TIMEOUT", "7ms", func(c *Config) { c.Db.RequestTimeout = 7 * time.Millisecond }},
+		{"DB_LINE_READERS", "7", func(c *Config) { c.Db.LineReaders = 7 }},
+		{"DB_MAX_CONCURRENT_READS", "7", func(c *Config) { c.Db.MaxConcurrentReads = 7 }},
+		{"DB_POINT_CACHE_MB", "7", func(c *Config) { c.Db.PointCacheMb = 7 }},
+		{"DB_MANIFEST_CACHE_MB", "7", func(c *Config) { c.Db.ManifestCacheMb = 7 }},
+		{"DB_POINT_CACHE_DELAY", "7s", func(c *Config) { c.Db.PointCacheDelay = 7 * time.Second }},
 	}
 	if len(tests) != len(envNames) {
 		t.Errorf("%d variables tested, %d exist", len(tests), len(envNames))
@@ -178,10 +188,6 @@ func TestLoad_Limits(t *testing.T) {
 			[]string{"fatal", "panic", "verbose", "1", "disabled", " "}},
 		{"BLOB_ENDPOINT", "blob.endpoint", []string{"store", "store:9000", "[::1]:9000"},
 			[]string{"http://store:9000", "store:9000/bucket", "user@store"}},
-		{"BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS", "blob.deleteMarkerCleanupDelayDays",
-			[]string{"1", "365"}, []string{"0", "366", "-1"}},
-		{"BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS", "blob.nonCurrentVersionCleanupDelayDays",
-			[]string{"1", "365"}, []string{"0", "366", "-1"}},
 		{"NATS_URL", "nats.url",
 			[]string{"nats://a:1,nats://b:2", "a:1, b", "tls://user:p%40ss@a", "ws://a:80",
 				"nats://user:1%2C2@a", "user:1@a,nats://user:2@b", "nats://user:1@a,b"},
@@ -195,6 +201,11 @@ func TestLoad_Limits(t *testing.T) {
 		{"DB_WORKER_COUNT", "db.workerCount", []string{"1", "4096"}, []string{"0", "4097", "-1"}},
 		{"DB_WORKER_QUEUE_SIZE", "db.workerQueueSize", []string{"1", "65536"}, []string{"0", "65537", "-1"}},
 		{"DB_REQUEST_TIMEOUT", "db.requestTimeout", []string{"1ms", "1h"}, []string{"0", "999us", "-1s"}},
+		{"DB_LINE_READERS", "db.lineReaders", []string{"1", "256"}, []string{"0", "257", "-1"}},
+		{"DB_MAX_CONCURRENT_READS", "db.maxConcurrentReads", []string{"1", "64"}, []string{"0", "65", "-1"}},
+		{"DB_POINT_CACHE_MB", "db.pointCacheMb", []string{"0", "1048576"}, []string{"1048577", "-1"}},
+		{"DB_MANIFEST_CACHE_MB", "db.manifestCacheMb", []string{"0", "1048576"}, []string{"1048577", "-1"}},
+		{"DB_POINT_CACHE_DELAY", "db.pointCacheDelay", []string{"0", "0s", "1ns", "1h"}, []string{"-1ns", "1h0m0.000000001s", "61m"}},
 	}
 	for _, tt := range tests {
 		load := func(t *testing.T, value string) error {
@@ -232,12 +243,15 @@ func TestLoad_UnparsableEnv(t *testing.T) {
 		{"SHARD_COUNT", "a whole number", []string{"abc", "1.5", "99999999999999999999"}},
 		{"HEALTH_PORT", "a whole number", []string{"http"}},
 		{"BLOB_USE_SSL", "true or false", []string{"maybe"}},
-		{"BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS", "a whole number", []string{"1d"}},
-		{"BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS", "a whole number", []string{"1d"}},
 		{"SHUTDOWN_TIMEOUT", "a duration such as 1500ms", []string{"25", "soon"}},
 		{"DB_WORKER_COUNT", "a whole number", []string{"many"}},
 		{"DB_WORKER_QUEUE_SIZE", "a whole number", []string{"many"}},
 		{"DB_REQUEST_TIMEOUT", "a duration such as 1500ms", []string{"10", "soon"}},
+		{"DB_LINE_READERS", "a whole number", []string{"many"}},
+		{"DB_MAX_CONCURRENT_READS", "a whole number", []string{"many"}},
+		{"DB_POINT_CACHE_MB", "a whole number", []string{"1g"}},
+		{"DB_MANIFEST_CACHE_MB", "a whole number", []string{"1g"}},
+		{"DB_POINT_CACHE_DELAY", "a duration such as 1500ms", []string{"60", "later"}},
 	}
 	for _, tt := range tests {
 		for _, value := range append(tt.values, secret) {
@@ -327,8 +341,6 @@ func TestLoad_DecimalsInYAML(t *testing.T) {
 		"\nshardCount: 16.0",
 		"\nshardCount: 1.6e1",
 		"\nhealthPort: 80.9",
-		"blob:\n  deleteMarkerCleanupDelayDays: 2.9",
-		"blob:\n  nonCurrentVersionCleanupDelayDays: 2.9",
 		"db:\n  workerCount: 3.9",
 		"db:\n  workerQueueSize: 3.9",
 		"db:\n  requestTimeout: 1.5",
@@ -534,10 +546,11 @@ func TestLoad_Logging(t *testing.T) {
 	for _, want := range []string{
 		`"shardCount":16`, `"healthPort":8080`, `"logLevel":"info"`,
 		`"blob.endpoint":"store:9000"`, `"blob.useSSL":false`,
-		`"blob.deleteMarkerCleanupDelayDays":1`, `"blob.nonCurrentVersionCleanupDelayDays":1`,
 		`"nats.url":"nats://xxxxx@a:1,nats://xxxxx@b:2"`, `"nats.credsProvided":true`,
 		`"nats.subjectPrefix":"nimbus"`, `"shutdownTimeout":"25s"`,
 		`"db.workerCount":64`, `"db.workerQueueSize":16`, `"db.requestTimeout":"10s"`,
+		`"db.lineReaders":8`, `"db.maxConcurrentReads":8`, `"db.pointCacheMb":256`, `"db.manifestCacheMb":64`,
+		`"db.pointCacheDelay":"1m0s"`,
 	} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("log does not contain %s", want)

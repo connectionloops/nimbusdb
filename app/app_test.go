@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,8 +31,8 @@ func TestApp_ServesRequestsHealthAndMetrics(t *testing.T) {
 	if status, body := env.read("/dir/file"); status != "200" || body != "hello" {
 		t.Fatalf("read = %s %q", status, body)
 	}
-	if bucket, _ := env.s3.Bucket("bucket"); string(bucket.Objects["dir/file"]) != "hello" {
-		t.Errorf("object store has %q, want the written data", bucket.Objects["dir/file"])
+	if bucket, _ := env.s3.Bucket("bucket"); string(bucket.Objects["dir/file/0.bin"]) != "hello" {
+		t.Errorf("object store has %q, want the written data", bucket.Objects["dir/file/0.bin"])
 	}
 	reply, err := env.client.Request("nimbus.config.getShardCount", nil, testWait)
 	if err != nil || string(reply.Data) != `{"shardCount":1}` {
@@ -291,7 +293,7 @@ func TestApp_ObjectSizeLimits(t *testing.T) {
 	const maxPayload = 8192
 	env := startApp(t, &natsserver.Options{MaxPayload: maxPayload}, nil, Options{})
 
-	env.s3.Put("bucket", "too-large", make([]byte, maxPayload))
+	env.s3.Put("bucket", "too-large/0.bin", make([]byte, maxPayload))
 	if status, body := env.read("too-large"); status != "413" || len(body) > 200 {
 		t.Errorf("read of an oversize object = %s with %d bytes, want 413", status, len(body))
 	}
@@ -574,4 +576,244 @@ func TestApp_DoesNotLogTheNATSPassword(t *testing.T) {
 	if strings.Contains(output, "secretpassword") {
 		t.Errorf("log contains the NATS password:\n%s", output)
 	}
+}
+
+// natsConfServer and natsConfClient are the users of deploy/compose/nats.conf.
+const (
+	natsConfServer = "nimbusdb-server:throwaway-server-password"
+	natsConfClient = "nimbusdb-client:throwaway-client-password"
+)
+
+// composeNATSOptions reads deploy/compose/nats.conf, the NATS configuration people
+// copy to real deployments.
+func composeNATSOptions(t *testing.T) *natsserver.Options {
+	t.Helper()
+	t.Setenv("NATS_MAX_PAYLOAD", "1048576")
+	options, err := natsserver.ProcessConfigFile("../deploy/compose/nats.conf")
+	if err != nil {
+		t.Fatalf("deploy/compose/nats.conf cannot be read: %v", err)
+	}
+	options.HTTPPort = 0 // no monitoring port in tests
+	return options
+}
+
+// startAppWithComposePermissions starts an App on a NATS server with the users and
+// permissions of deploy/compose/nats.conf. The returned connection is the one of a client.
+func startAppWithComposePermissions(t *testing.T) (*App, *nats.Conn) {
+	t.Helper()
+	server := startNATS(t, 0, composeNATSOptions(t))
+	port := server.Addr().(*net.TCPAddr).Port
+	app, err := New(t.Context(), testConfig(fmt.Sprintf("nats://%s@127.0.0.1:%d", natsConfServer, port), startS3(t)), Options{})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	stopAtEnd(t, app)
+	return app, connect(t, fmt.Sprintf("nats://%s@127.0.0.1:%d", natsConfClient, port))
+}
+
+// readLine sends a line read for the key "events" and returns the first messages
+// that arrive, as "position=body" and as "final=body" for a message without a
+// position, together with the inbox they came to.
+func readLine(t *testing.T, client *nats.Conn, messages int) ([]string, *nats.Subscription) {
+	t.Helper()
+	msg := shardRequest("3", "events", "")
+	msg.Reply = nats.NewInbox()
+	inbox, err := client.SubscribeSync(msg.Reply)
+	if err != nil {
+		t.Fatalf("subscribe failed: %v", err)
+	}
+	if err := client.PublishMsg(msg); err != nil {
+		t.Fatalf("publish failed: %v", err)
+	}
+	var got []string
+	for range messages {
+		reply, err := inbox.NextMsg(testWait)
+		if err != nil {
+			t.Fatalf("message %d of the line read did not arrive: %v", len(got)+1, err)
+		}
+		position := reply.Header.Get("nimbusPosition")
+		if position == "" {
+			position = "final"
+		}
+		got = append(got, position+"="+string(reply.Data))
+	}
+	return got, inbox
+}
+
+// Lines work through the whole stack: the real storage client, and a NATS user that
+// may only reply, with the limit of replies a page needs.
+func TestApp_LineWriteAndRead(t *testing.T) {
+	app, client := startAppWithComposePermissions(t)
+	for i, body := range []string{"one", "two", "three"} {
+		reply, err := client.RequestMsg(shardRequest("2", "events", body), testWait)
+		if err != nil || string(reply.Data) != fmt.Sprintf(`{"error":"","status":200,"position":%d}`, i+1) {
+			t.Fatalf("line write %d = %v, error %v", i+1, reply, err)
+		}
+	}
+
+	page, _ := readLine(t, client, 4)
+	if got := strings.Join(page, ","); got != `1=one,2=two,3=three,final={"error":"","status":200,"next":4,"end":true}` {
+		t.Fatalf("line read = %s", got)
+	}
+
+	_, scraped := httpGet(t, app.HTTPAddr(), "/metrics")
+	for _, line := range []string{
+		`nimbusdb_requests_total{operation="line_write",status="200"} 3`,
+		`nimbusdb_requests_total{operation="line_read",status="200"} 1`,
+		`nimbusdb_line_read_objects_total 3`,
+		`nimbusdb_line_read_pages_total 1`,
+		`nimbusdb_line_end_searches_total 1`,
+		`nimbusdb_cache_misses_total{cache="manifest"} 1`,
+		`nimbusdb_cache_hits_total{cache="manifest"} 3`,
+		`nimbusdb_reply_permission_errors_total 0`,
+	} {
+		if !strings.Contains(scraped, line+"\n") {
+			t.Errorf("/metrics has no line %q", line)
+		}
+	}
+}
+
+// A client may keep one inbox for all pages of a line. With a limit of replies for
+// each request (allow_responses) NATS would cut a later page off, because it counts
+// for each reply subject and not for each request.
+func TestApp_OneInboxForAllPagesOfALine(t *testing.T) {
+	_, client := startAppWithComposePermissions(t)
+	const objects = 1100
+	for i := 1; i <= objects; i++ {
+		reply, err := client.RequestMsg(shardRequest("2", "events", fmt.Sprintf("o%d", i)), testWait)
+		if err != nil || reply.Header.Get("nimbusStatus") != "200" {
+			t.Fatalf("line write %d: %v %v", i, reply, err)
+		}
+	}
+	inboxName := nats.NewInbox()
+	inbox, err := client.SubscribeSync(inboxName)
+	if err != nil {
+		t.Fatalf("subscribe failed: %v", err)
+	}
+	from := 1
+	for page := 1; from <= objects; page++ {
+		msg := shardRequest("3", "events", "")
+		msg.Header.Set("from", strconv.Itoa(from))
+		msg.Header.Set("limit", "500")
+		msg.Reply = inboxName
+		if err := client.PublishMsg(msg); err != nil {
+			t.Fatalf("publish failed: %v", err)
+		}
+		got := 0
+		for {
+			reply, err := inbox.NextMsg(testWait)
+			if err != nil {
+				t.Fatalf("page %d (from %d): got %d objects, then no further message: %v", page, from, got, err)
+			}
+			if reply.Header.Get("nimbusPosition") == "" {
+				break
+			}
+			got++
+		}
+		from += got
+	}
+}
+
+// The same for point requests: a client that reads all replies on one fixed subject
+// gets every one of them, also after a line read on that subject.
+func TestApp_OneInboxForManyRequests(t *testing.T) {
+	_, client := startAppWithComposePermissions(t)
+	inboxName := nats.NewInbox()
+	inbox, err := client.SubscribeSync(inboxName)
+	if err != nil {
+		t.Fatalf("subscribe failed: %v", err)
+	}
+	// One line read with one object on the same subject: two replies to one request
+	if reply, err := client.RequestMsg(shardRequest("2", "events", "x"), testWait); err != nil || reply.Header.Get("nimbusStatus") != "200" {
+		t.Fatalf("line write: %v %v", reply, err)
+	}
+	read := shardRequest("3", "events", "")
+	read.Reply = inboxName
+	if err := client.PublishMsg(read); err != nil {
+		t.Fatalf("publish failed: %v", err)
+	}
+	for range 2 {
+		if _, err := inbox.NextMsg(testWait); err != nil {
+			t.Fatalf("line read: %v", err)
+		}
+	}
+	for i := 1; i <= 3000; i++ {
+		msg := shardRequest("0", "point", "v")
+		msg.Reply = inboxName
+		if err := client.PublishMsg(msg); err != nil {
+			t.Fatalf("publish failed: %v", err)
+		}
+		if _, err := inbox.NextMsg(testWait); err != nil {
+			t.Fatalf("point write %d got no reply: %v", i, err)
+		}
+	}
+}
+
+// requestCount adds up nimbusdb_requests_total over all operations and statuses.
+func requestCount(t *testing.T, app *App) int {
+	t.Helper()
+	_, scraped := httpGet(t, app.HTTPAddr(), "/metrics")
+	total := 0
+	for line := range strings.SplitSeq(scraped, "\n") {
+		if name, value, found := strings.Cut(line, " "); found && strings.HasPrefix(name, "nimbusdb_requests_total{") {
+			count, _ := strconv.Atoi(value)
+			total += count
+		}
+	}
+	return total
+}
+
+// The server may publish to inboxes only. A request that names another reply subject
+// is carried out, but its reply is refused by NATS and reaches nobody: here the reply
+// subject is the one the server itself listens on, so a reply that got through would
+// come back to it as a second request. The refusal is counted and logged, because
+// the client that waits cannot tell why nothing comes.
+func TestApp_ReplyOutsideTheInboxesIsRefusedAndCounted(t *testing.T) {
+	logged := &lockedBuffer{}
+	log.Logger = zerolog.New(logged)
+	t.Cleanup(quietLog)
+	app, client := startAppWithComposePermissions(t)
+
+	msg := shardRequest("0", "key", "value")
+	msg.Reply = "nimbus.shards.0.op"
+	if err := client.PublishMsg(msg); err != nil {
+		t.Fatalf("publish failed: %v", err)
+	}
+	eventually(t, "the refused reply in the metrics", func() bool {
+		_, scraped := httpGet(t, app.HTTPAddr(), "/metrics")
+		return strings.Contains(scraped, "nimbusdb_reply_permission_errors_total 1\n")
+	})
+	if !strings.Contains(strings.ToLower(logged.String()), "permissions violation for publish") {
+		t.Errorf("log = %s, want the refused publish", logged.String())
+	}
+
+	// The server still works, and it has seen two requests: the one above and this
+	// one. A third would be the reply that should not have got through.
+	if reply, err := client.RequestMsg(shardRequest("1", "key", ""), testWait); err != nil || string(reply.Data) != "value" {
+		t.Fatalf("read = %v, %v, want the value that was written", reply, err)
+	}
+	eventually(t, "both requests in the metrics", func() bool { return requestCount(t, app) >= 2 })
+	if got := requestCount(t, app); got != 2 {
+		t.Errorf("the server counted %d requests, want 2: the refused reply reached it", got)
+	}
+}
+
+// The NATS configuration of the local stack is what people copy to real deployments.
+// The server's user may publish to inboxes and nowhere else, and it has no
+// allow_responses: that would limit the replies for each reply subject, see the file.
+func TestComposeNATSConfig_ServerMayPublishToInboxesOnly(t *testing.T) {
+	for _, user := range composeNATSOptions(t).Users {
+		if user.Username != "nimbusdb-server" {
+			continue
+		}
+		publish := user.Permissions.Publish
+		if publish == nil || !slices.Equal(publish.Allow, []string{"_INBOX.>"}) || len(publish.Deny) != 0 {
+			t.Errorf("publish permission of nimbusdb-server = %+v, want allow [_INBOX.>] and nothing else", publish)
+		}
+		if user.Permissions.Response != nil {
+			t.Errorf("nimbusdb-server has allow_responses %+v, want none", user.Permissions.Response)
+		}
+		return
+	}
+	t.Error("deploy/compose/nats.conf has no user nimbusdb-server")
 }

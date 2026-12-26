@@ -16,22 +16,25 @@ import (
 
 // variables names the environment variable of every setting. The keys are written as in devdocs/config.md.
 var variables = map[string]string{
-	"shardCount":                             "SHARD_COUNT",
-	"healthPort":                             "HEALTH_PORT",
-	"logLevel":                               "LOG_LEVEL",
-	"shutdownTimeout":                        "SHUTDOWN_TIMEOUT",
-	"blob.endpoint":                          "BLOB_ENDPOINT",
-	"blob.accessKeyID":                       "BLOB_ACCESS_KEY_ID",
-	"blob.secretAccessKey":                   "BLOB_SECRET_ACCESS_KEY",
-	"blob.useSSL":                            "BLOB_USE_SSL",
-	"blob.deleteMarkerCleanupDelayDays":      "BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS",
-	"blob.nonCurrentVersionCleanupDelayDays": "BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS",
-	"nats.url":                               "NATS_URL",
-	"nats.creds":                             "NATS_CREDS",
-	"nats.subjectPrefix":                     "NATS_SUBJECT_PREFIX",
-	"db.workerCount":                         "DB_WORKER_COUNT",
-	"db.workerQueueSize":                     "DB_WORKER_QUEUE_SIZE",
-	"db.requestTimeout":                      "DB_REQUEST_TIMEOUT",
+	"shardCount":            "SHARD_COUNT",
+	"healthPort":            "HEALTH_PORT",
+	"logLevel":              "LOG_LEVEL",
+	"shutdownTimeout":       "SHUTDOWN_TIMEOUT",
+	"blob.endpoint":         "BLOB_ENDPOINT",
+	"blob.accessKeyID":      "BLOB_ACCESS_KEY_ID",
+	"blob.secretAccessKey":  "BLOB_SECRET_ACCESS_KEY",
+	"blob.useSSL":           "BLOB_USE_SSL",
+	"nats.url":              "NATS_URL",
+	"nats.creds":            "NATS_CREDS",
+	"nats.subjectPrefix":    "NATS_SUBJECT_PREFIX",
+	"db.workerCount":        "DB_WORKER_COUNT",
+	"db.workerQueueSize":    "DB_WORKER_QUEUE_SIZE",
+	"db.requestTimeout":     "DB_REQUEST_TIMEOUT",
+	"db.lineReaders":        "DB_LINE_READERS",
+	"db.maxConcurrentReads": "DB_MAX_CONCURRENT_READS",
+	"db.pointCacheMb":       "DB_POINT_CACHE_MB",
+	"db.pointCacheDelay":    "DB_POINT_CACHE_DELAY",
+	"db.manifestCacheMb":    "DB_MANIFEST_CACHE_MB",
 }
 
 // settings holds values by key.
@@ -43,9 +46,9 @@ func workingSettings(prefix string, port int, endpoint string) settings {
 	return settings{
 		"shardCount": "3", "healthPort": strconv.Itoa(port), "logLevel": "debug", "shutdownTimeout": "1s",
 		"blob.endpoint": endpoint, "blob.accessKeyID": accessKey, "blob.secretAccessKey": secretKey, "blob.useSSL": "false",
-		"blob.deleteMarkerCleanupDelayDays": "2", "blob.nonCurrentVersionCleanupDelayDays": "3",
 		"nats.url": "nats://nats:4222", "nats.creds": "", "nats.subjectPrefix": prefix,
 		"db.workerCount": "2", "db.workerQueueSize": "3", "db.requestTimeout": "3s",
+		"db.lineReaders": "1", "db.maxConcurrentReads": "2", "db.pointCacheMb": "0", "db.pointCacheDelay": "0s", "db.manifestCacheMb": "0",
 	}
 }
 
@@ -132,9 +135,10 @@ func (f *fileServer) start(t *testing.T) {
 var wrongValues = settings{
 	"shardCount": "257", "healthPort": "65536", "logLevel": "loud", "shutdownTimeout": "0s",
 	"blob.endpoint": "http://storage:9000", "blob.accessKeyID": "nobody", "blob.secretAccessKey": "wrong-secret", "blob.useSSL": "true",
-	"blob.deleteMarkerCleanupDelayDays": "366", "blob.nonCurrentVersionCleanupDelayDays": "366",
 	"nats.url": "nats://nats:1", "nats.creds": "/run/secrets/nimbusdb.creds", "nats.subjectPrefix": "a..b",
 	"db.workerCount": "4097", "db.workerQueueSize": "65537", "db.requestTimeout": "0s",
+	"db.lineReaders": "257", "db.maxConcurrentReads": "65", "db.pointCacheMb": "1048577", "db.pointCacheDelay": "61m",
+	"db.manifestCacheMb": "1048577",
 }
 
 // TestEveryKeyIsReadFromFileAndVariable takes settings that work and spoils one at a time. In the file that must stop the
@@ -171,6 +175,8 @@ func TestMistakesInTheFileAreErrors(t *testing.T) {
 	mistakes := map[string][]string{
 		"unknown key":           server.add(server.next().with("shardCuont", "3").yaml()),
 		"unknown nested key":    server.add(server.next().with("db.channelBufferSize", "256").yaml()),
+		"removed key":           server.add(server.next().with("blob.deleteMarkerCleanupDelayDays", "3").yaml()),
+		"second removed key":    server.add(server.next().with("blob.nonCurrentVersionCleanupDelayDays", "3").yaml()),
 		"unknown section":       server.add(server.next().with("cache.size", "256").yaml()),
 		"key in other case":     server.add(server.next().with("ShardCount", "3").yaml()),
 		"broken YAML":           server.add(server.next().yaml() + "broken: [\n"),
@@ -231,9 +237,9 @@ func TestEverySettingHasAnEffect(t *testing.T) {
 	other := settings{
 		"shardCount": "5", "healthPort": "9292", "logLevel": "error", "shutdownTimeout": "3m",
 		"blob.endpoint": "storage:1", "blob.accessKeyID": "nobody", "blob.secretAccessKey": "wrong-secret", "blob.useSSL": "true",
-		"blob.deleteMarkerCleanupDelayDays": "4", "blob.nonCurrentVersionCleanupDelayDays": "5",
 		"nats.url": "nats://nats:1", "nats.creds": "", "nats.subjectPrefix": "other.prefix",
 		"db.workerCount": "7", "db.workerQueueSize": "9", "db.requestTimeout": "2m",
+		"db.lineReaders": "6", "db.maxConcurrentReads": "9", "db.pointCacheMb": "100", "db.pointCacheDelay": "2m", "db.manifestCacheMb": "100",
 	}
 	t.Run("file", func(t *testing.T) {
 		t.Parallel()
@@ -290,11 +296,31 @@ func followsSettings(t *testing.T, prefix string, configure func(settings) (stri
 	// long the container engine takes to deliver the signal.
 	gate.Open()
 	server = launch(wanted.with("db.requestTimeout", "5m"))
-	holdOneRequest(t, gate, server.Connect(), bucket, 0)
+	db = server.Connect()
+	followsLineSettings(t, gate, db, bucket)
+	holdOneRequest(t, gate, db, bucket, 0)
 	server.Terminate()
 	if code := server.ExitCode(15 * time.Second); code != 1 {
 		t.Errorf("exit code %d, want 1 soon after the shutdownTimeout of 1s", code)
 	}
+}
+
+// followsLineSettings measures that both caches are off, and one line reader with two files at a time. The requests of the
+// server must not expire.
+func followsLineSettings(t *testing.T, gate *harness.Gate, db *harness.DB, bucket string) {
+	t.Helper()
+	line := harness.NumberedObjects(1, 10)
+	db.Storage.PutLine(bucket, "line", 1, line...)
+	gate.Forget()
+	for range 2 {
+		db.Read(bucket, "f").Returns([]byte("x"))
+		db.LineRead(bucket, "line").Holds(line...)
+	}
+	if points, manifests := gate.Arrived("GET", bucket, harness.Point("f")), gate.Arrived("GET", bucket, harness.Manifest("line")); points != 2 || manifests != 2 {
+		t.Errorf("without caches two reads led to %d requests for the object and %d for the manifest, want 2 and 2", points, manifests)
+	}
+
+	fillLineReaders(t, gate, db, bucket, 1, 2)()
 }
 
 // secretInTheWrongPlace is a value that must never be printed.
@@ -305,8 +331,9 @@ const secretInTheWrongPlace = "zq7marker"
 func TestTypeErrorsNameThePlaceAndHideTheValue(t *testing.T) {
 	t.Parallel()
 	typed := []string{
-		"shardCount", "healthPort", "shutdownTimeout", "blob.useSSL", "blob.deleteMarkerCleanupDelayDays",
-		"blob.nonCurrentVersionCleanupDelayDays", "db.workerCount", "db.workerQueueSize", "db.requestTimeout",
+		"shardCount", "healthPort", "shutdownTimeout", "blob.useSSL", "db.workerCount", "db.workerQueueSize",
+		"db.requestTimeout", "db.lineReaders", "db.maxConcurrentReads", "db.pointCacheMb",
+		"db.pointCacheDelay", "db.manifestCacheMb",
 	}
 	// So many comments give the settings line numbers that no time stamp contains.
 	const comments = 700

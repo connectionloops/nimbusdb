@@ -1,20 +1,24 @@
 package functional
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"nimbusdb-e2e/harness"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 )
 
 // TestLeastNATSPermissions proves that NimbusDb needs exactly its documented subjects and queue groups, and publishes
-// one reply per request and nothing else. NATS itself enforces this. A server that could not hear all of its requests
-// must not pretend to work, so with fewer permissions it does not start.
+// nothing but replies to inboxes. NATS itself enforces this. A server that could not hear all of its requests must not pretend
+// to work, so with fewer permissions it does not start.
 func TestLeastNATSPermissions(t *testing.T) {
 	t.Parallel()
 	// The passwords are the user names.
@@ -27,7 +31,7 @@ func TestLeastNATSPermissions(t *testing.T) {
 	users := "{ user: tester, password: tester }\n"
 	for user, subscribe := range allowed {
 		users += fmt.Sprintf(`{ user: %s, password: %s, permissions: {
-			subscribe: { allow: [%s] }, publish: { deny: ">" }, allow_responses: { max: 1, ttl: "1m" } } }`+"\n", user, user, subscribe)
+			subscribe: { allow: [%s] }, publish: { allow: ["_INBOX.>"] } } }`+"\n", user, user, subscribe)
 	}
 	lab := harness.NewSecuredLab(t, harness.NATSAccess{
 		Login: "tester:tester", Config: "port: 4222\nauthorization { users = [\n" + users + "] }\n",
@@ -41,12 +45,149 @@ func TestLeastNATSPermissions(t *testing.T) {
 		file := db.FileOn(shard, "f")
 		db.Write(bucket, file, []byte("allowed")).IsAcknowledged()
 		db.Read(bucket, file).Returns([]byte("allowed"))
+		db.LineWrite(bucket, file, []byte("allowed")).IsStoredAt(1)
 	}
+	line := harness.NumberedObjects(1, harness.MaxPageObjects)
+	db.Storage.PutLine(bucket, "longest-page", 1, line...)
+	db.LineRead(bucket, "longest-page").Holds(line...)
 	for _, user := range []string{"no-shards", "no-config", "two-only"} {
 		t.Run(user, func(t *testing.T) {
 			server.Refuses(t, harness.Launch{Env: harness.Env{"NATS_URL": login(user), "NATS_SUBJECT_PREFIX": "nimbus"}})
 		})
 	}
+}
+
+// TestReplySubjectOutsideTheInboxes sends requests whose reply subject is no inbox, among them one that is a request subject
+// of the server itself. NATS must refuse the replies, so that no client can make the server publish wherever it likes. The
+// server reports it, and nothing else suffers.
+func TestReplySubjectOutsideTheInboxes(t *testing.T) {
+	t.Parallel()
+	lab := harness.NewSecuredLab(t, harness.NATSAccess{
+		Login: "tester:tester",
+		Config: `port: 4222
+authorization { users = [ { user: tester, password: tester }, { user: server, password: server, permissions: {
+	subscribe: "nimbus.>", publish: { allow: ["_INBOX.>"] } } } ] }
+`,
+	})
+	db := lab.StartServer(harness.Env{"NATS_URL": "nats://server:server@nats:4222"}).Connect()
+	bucket := db.NewBucket()
+	db.LineWrite(bucket, "line", []byte("object")).IsStoredAt(1)
+
+	const own, other = "nimbus.config.elsewhere", "elsewhere"
+	var listeners []*nats.Subscription
+	for _, subject := range []string{own, other} {
+		listener, err := db.Conn.SubscribeSync(subject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listeners = append(listeners, listener)
+	}
+	refusals := 0
+	for _, reply := range []string{own, other} {
+		for _, msg := range []*nats.Msg{
+			db.WriteRequest(bucket, "point", []byte("stored")),
+			db.ReadRequest(bucket, "point"),
+			db.ReadRequest(bucket, "bad", harness.Without("type")),
+			db.LineReadRequest(bucket, "line"),
+			db.LineWriteRequest(bucket, "other line", []byte("stored")),
+			{Subject: db.SubjectPrefix + ".config.getShardCount"},
+		} {
+			msg.Reply = reply
+			if err := db.Conn.PublishMsg(msg); err != nil {
+				t.Fatal(err)
+			}
+			refusals++
+		}
+		// A line read has two answers, the object and the last message.
+		refusals++
+	}
+	db.HTTP.WaitForMetrics("the forbidden replies are counted", func(metrics harness.Metrics) error {
+		if refused := metrics.Value(harness.ReplyPermissionErrors, nil); refused < float64(refusals) {
+			return fmt.Errorf("%v permission errors, want %d", refused, refusals)
+		}
+		return nil
+	})
+	for _, listener := range listeners {
+		// This message comes last, so everything that the server has sent would be here before it.
+		if err := db.Conn.Publish(listener.Subject, []byte("from the test")); err != nil {
+			t.Fatal(err)
+		}
+		if msg, err := listener.NextMsg(10 * time.Second); err != nil || string(msg.Data) != "from the test" {
+			t.Errorf("%s got %+v (%v), want nothing from the server", listener.Subject, msg, err)
+		}
+	}
+	// The requests themselves were carried out, and other clients get their answers.
+	db.Read(bucket, "point").Returns([]byte("stored"))
+	db.LineRead(bucket, "other line").Holds([]byte("stored"), []byte("stored")).EndsWith(3, true)
+	if !db.HTTP.IsReady() {
+		t.Error("the server is not ready after a forbidden reply")
+	}
+}
+
+// TestOneInboxForManyRequests is a client that uses the same reply subject again and again. The NATS of the stack has the
+// permissions that the documentation recommends. They must not count replies per subject, or later answers get lost.
+func TestOneInboxForManyRequests(t *testing.T) {
+	t.Parallel()
+	const objects, pageSize, writes = 1100, 500, 1500
+	db := harness.OpenShared(t)
+	bucket := db.NewBucket()
+	line := harness.NumberedObjects(1, objects)
+	db.Storage.PutLine(bucket, "line", 1, line...)
+	inbox := nats.NewInbox()
+	replies, err := db.Conn.SubscribeSync(inbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(msg *nats.Msg) {
+		msg.Reply = inbox
+		if err := db.Conn.PublishMsg(msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next := func(what string) *nats.Msg {
+		reply, err := replies.NextMsg(20 * time.Second)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return reply
+	}
+	readLine := func() {
+		var got [][]byte
+		for end := false; !end; {
+			request := db.LineReadRequest(bucket, "line", harness.From(len(got)+1), harness.Limit(pageSize))
+			rules := harness.NewPageRules(request)
+			send(request)
+			for last := false; !last; {
+				var message harness.LineMessage
+				message, last, err = rules.Check(next(fmt.Sprintf("line read after %d objects", len(got))))
+				if err != nil {
+					t.Fatalf("after %d objects: %v", len(got), err)
+				}
+				if !last {
+					got = append(got, message.Body)
+					continue
+				}
+				if message.Status != harness.OK {
+					t.Fatalf("a page ended with status %d: %s", message.Status, harness.Preview(message.Body))
+				}
+				end = message.End
+			}
+		}
+		if !slices.EqualFunc(got, line, bytes.Equal) {
+			t.Fatalf("the pages hold %d objects, and not the %d of the line in their order", len(got), len(line))
+		}
+	}
+
+	readLine()
+	for i := range writes {
+		body := fmt.Appendf(nil, "write %d", i)
+		send(db.WriteRequest(bucket, fmt.Sprintf("point-%d", i%100), body))
+		reply := next(fmt.Sprintf("write %d", i))
+		if err := harness.CheckWriteBody(reply.Data); err != nil || reply.Header.Get(harness.StatusHeader) != "200" {
+			t.Fatalf("write %d: status %q, %v", i, reply.Header.Get(harness.StatusHeader), err)
+		}
+	}
+	readLine()
 }
 
 // TestSpecialCharactersInTheNATSLogin uses a login that only works when the server decodes it, and only when a comma in
@@ -247,7 +388,7 @@ func TestLeastStoragePermissions(t *testing.T) {
 		{"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::nimbus-*/*"]}]}`)
 	db := lab.StartServer(harness.Env{"BLOB_ACCESS_KEY_ID": "reader", "BLOB_SECRET_ACCESS_KEY": "reader-secret"}).Connect()
 	bucket := db.NewBucket()
-	db.Storage.Put(bucket, "f", []byte("readable"))
+	db.Storage.Put(bucket, harness.Point("f"), []byte("readable"))
 	before := db.HTTP.Metrics()
 
 	db.Read(bucket, "f").Returns([]byte("readable"))
@@ -255,8 +396,6 @@ func TestLeastStoragePermissions(t *testing.T) {
 	db.Write(bucket, "f", []byte("x")).FailsWith(harness.Forbidden)
 	db.Write(bucket, "g", []byte("x"), harness.CreateOnly()).FailsWith(harness.Forbidden)
 	db.Read("other-bucket", "f").FailsWith(harness.Forbidden)
-	db.Storage.Holds(bucket, "f", []byte("readable"))
-	countsRequests(t, db, before, map[string]float64{"read 200": 1, "read 404": 1, "read 403": 1, "write 403": 2})
 	db.HTTP.WaitForMetrics("the storage results are counted", func(metrics harness.Metrics) error {
 		denied := func(operation string) float64 {
 			return metrics.Value(harness.StorageDuration, harness.Labels{"operation": operation, "result": "access_denied"})
@@ -266,4 +405,14 @@ func TestLeastStoragePermissions(t *testing.T) {
 		}
 		return nil
 	})
+
+	db.Storage.PutLine(bucket, "f", 1, []byte("readable"))
+	db.LineRead(bucket, "f").Holds([]byte("readable")).EndsWith(2, true)
+	db.LineRead("other-bucket", "f").FailsWith(harness.Forbidden, 0)
+	db.LineWrite(bucket, "f", []byte("x")).FailsWith(harness.Forbidden)
+	db.LineWrite("other-bucket", "f", []byte("x")).FailsWith(harness.Forbidden)
+	db.Storage.HoldsLine(bucket, "f", []byte("readable"))
+	db.Storage.Holds(bucket, harness.Point("f"), []byte("readable"))
+	countsRequests(t, db, before, map[string]float64{"read 200": 1, "read 404": 1, "read 403": 1, "write 403": 2,
+		"line_read 200": 1, "line_read 403": 1, "line_write 403": 2})
 }

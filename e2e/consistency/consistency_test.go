@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,9 +38,18 @@ func TestReadYourWrite(t *testing.T) {
 func TestReadYourWriteAcrossInstances(t *testing.T) {
 	t.Parallel()
 	lab := harness.CalmLab(t)
-	both := harness.Env{"NATS_SUBJECT_PREFIX": "read-your-write"}
+	both := sharing("read-your-write")
 	lab.StartServer(both)
 	readYourWrite(t, lab.StartServer(both).Connect())
+}
+
+// noPointCache is for servers that work on the same bucket. The point cache only knows the writes of its own server, so it
+// has to be off. The manifest cache stays on, because lines must be right with several servers as well.
+var noPointCache = harness.Env{"DB_POINT_CACHE_MB": "0"}
+
+// sharing returns the settings of servers that also share their subjects, so that NATS spreads the requests over them.
+func sharing(prefix string) harness.Env {
+	return harness.Env{"DB_POINT_CACHE_MB": "0", "NATS_SUBJECT_PREFIX": prefix}
 }
 
 // readYourWrite runs the read-your-write check with 16 clients.
@@ -91,7 +102,7 @@ func TestOrderedRequestsForOneObject(t *testing.T) {
 	t.Log(result)
 	result.EveryRequestAnsweredOnce(t)
 	for object := range objects {
-		db.Storage.Holds(bucket, fmt.Sprintf("object-%d", object), content(object, rounds-1))
+		db.Storage.Holds(bucket, harness.Point(fmt.Sprintf("object-%d", object)), content(object, rounds-1))
 	}
 }
 
@@ -101,13 +112,15 @@ func TestOrderedRequestsForOneObject(t *testing.T) {
 // messages of a shard one by one, or all at once, does not pass.
 func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 	t.Parallel()
-	const requests = 16
+	const requests = 15
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(nil).Connect()
 	bucket := db.NewBucket()
-	// The first request for a bucket can need another one to the storage. After this only objects are asked for.
+	// The first request for a bucket can need another one to the storage, for writes and for reads. After this only objects are
+	// asked for.
 	db.Write(bucket, "warm-up", nil).IsAcknowledged()
+	db.Read(bucket, "warm-up").Returns(nil)
 	gate.Close()
 
 	audit := load.NewAudit(t, db.Conn, 2*requests)
@@ -117,7 +130,8 @@ func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 			db.ReadRequest(bucket, "/one"),
 			db.WriteRequest(bucket, "one", []byte("x")),
 			db.WriteRequest(bucket, "/one", []byte("x"), harness.CreateOnly()),
-		}[i%4]
+			db.LineWriteRequest(bucket, "one", []byte("x")),
+		}[i%5]
 		audit.MustSubmit(t, request, nil)
 	}
 	// Waiting for the sum first means that no request is still on its way when the split is judged.
@@ -144,7 +158,7 @@ func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 		}
 		return nil
 	})
-	if arrived := len(gate.Requests(bucket, "one")); arrived != 1 {
+	if arrived := len(gate.Requests(bucket, "one/*")); arrived != 1 {
 		t.Errorf("%d requests for one object are at the storage at the same time, want 1", arrived)
 	}
 	gate.Open()
@@ -180,7 +194,7 @@ func TestNoWriteIsAcknowledgedBeforeItIsStored(t *testing.T) {
 		}
 		gate.Open()
 		audit.Finish(10 * time.Second).EveryRequestAnsweredOnce(t)
-		db.Storage.Holds(bucket, file, []byte("x"))
+		db.Storage.Holds(bucket, harness.Point(file), []byte("x"))
 	}
 }
 
@@ -197,9 +211,93 @@ func TestLastWriteWinsAcrossInstances(t *testing.T) {
 			writer, reader = second, first
 		}
 		writer.Write(bucket, "object", body).IsAcknowledged()
-		first.Storage.Holds(bucket, "object", body)
+		first.Storage.Holds(bucket, harness.Point("object"), body)
 		reader.Read(bucket, "object").Returns(body)
 	}
+}
+
+// TestAcknowledgedWritesAreNeverUndone lets every fifth write get lost on the way: the connection breaks, or something answers
+// that is no storage. The write itself arrives later, often after the next one. Clients wait for each reply. A write that ended
+// with 503 or 500 may show up whenever it likes, but an acknowledged one must never give way to an older acknowledged one,
+// neither in a read nor in the storage. That needs a server that sends every write exactly once: if it tried again and said
+// 200, the first try could still replace what the client wrote afterwards.
+func TestAcknowledgedWritesAreNeverUndone(t *testing.T) {
+	t.Parallel()
+	const clients, objects, rounds = 16, 10, 15
+	lab := harness.CalmLab(t)
+	gate := lab.GateStorage()
+	db := lab.StartServer(nil).Connect()
+	bucket := db.NewBucket()
+	var writes, broken, strange atomic.Int32
+	var late sync.WaitGroup
+	gate.Treat("PUT", bucket, "*", harness.Always, func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
+		respond := harness.Answer(http.StatusTeapot, "E2EStrange")
+		switch writes.Add(1) % 10 {
+		case 0:
+			strange.Add(1)
+		case 5:
+			broken.Add(1)
+			respond = func(answer http.ResponseWriter, _ *http.Request, _ http.HandlerFunc) {
+				harness.DropConnection(t, answer)
+			}
+		default:
+			forward(answer, request)
+			return
+		}
+		late.Add(1)
+		harness.Stray(rand.N(30*time.Millisecond), late.Done, respond)(answer, request, forward)
+	})
+
+	// Without a time limit in the ledger, even a quick failure can be followed by a late write.
+	ledger := load.NewLedger(bucket, 200, 0)
+	var sent, busy, failed atomic.Int32
+	var running sync.WaitGroup
+	for client := range clients {
+		running.Go(func() {
+			for object := range objects {
+				// Each object starts anew with one that the server may cache.
+				file := fmt.Sprintf("client-%d-object-%d", client, object)
+				for range rounds {
+					body, answered := ledger.Write(file)
+					sent.Add(1)
+					reply := db.Write(bucket, file, body)
+					answered(reply.Status)
+					switch reply.Status {
+					case harness.OK:
+					case harness.Busy:
+						busy.Add(1)
+					case harness.InternalError:
+						failed.Add(1)
+					default:
+						t.Errorf("a write got status %d, want 200, 500 or 503", reply.Status)
+						return
+					}
+					for range 2 {
+						check := ledger.Read(file)
+						seen := db.Read(bucket, file)
+						if err := check(seen.Status, seen.Body); err != nil {
+							t.Error(err)
+							return
+						}
+					}
+				}
+			}
+		})
+	}
+	running.Wait()
+	late.Wait()
+	if t.Failed() {
+		return
+	}
+	ledger.Verify(t, db.Storage)
+	if arrived := writes.Load(); arrived != sent.Load() {
+		t.Errorf("%d writes of the clients became %d at the storage", sent.Load(), arrived)
+	}
+	if busy.Load() != broken.Load() || failed.Load() != strange.Load() {
+		t.Errorf("%d connections broke, but %d writes ended with 503; %d answers were strange, but %d writes ended with 500",
+			broken.Load(), busy.Load(), strange.Load(), failed.Load())
+	}
+	t.Logf("%d writes, %d of them late", sent.Load(), broken.Load()+strange.Load())
 }
 
 // TestReadsNeverSeeHalfAWrite lets readers and writers fight over one object. Every read must return one complete write.
@@ -291,7 +389,8 @@ func TestNothingIsProcessedTwice(t *testing.T) {
 	t.Parallel()
 	const writes = 2000
 	lab := harness.CalmLab(t)
-	both := harness.Env{"DB_WORKER_QUEUE_SIZE": "4096", "NATS_SUBJECT_PREFIX": "not-twice"}
+	both := sharing("not-twice")
+	both["DB_WORKER_QUEUE_SIZE"] = "4096"
 	servers := []*harness.Server{lab.StartServer(both), lab.StartServer(both)}
 	db := servers[0].Connect()
 	bucket := db.Storage.NewVersionedBucket()
@@ -365,7 +464,7 @@ func TestRepliesNeverGetMixedUp(t *testing.T) {
 func twoInstances(t *testing.T) (first, second *harness.DB) {
 	t.Helper()
 	lab := harness.CalmLab(t)
-	return lab.StartServer(nil).Connect(), lab.StartServer(nil).Connect()
+	return lab.StartServer(noPointCache).Connect(), lab.StartServer(noPointCache).Connect()
 }
 
 // acknowledged checks that a write succeeded.

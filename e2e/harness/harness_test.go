@@ -1,7 +1,10 @@
 package harness
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -148,5 +151,143 @@ func TestRequestsGoToTheirShard(t *testing.T) {
 	}
 	if file := db.FileOn(3, "f"); ShardOf(file, db.Shards) != 3 {
 		t.Errorf("%s does not belong to shard 3", file)
+	}
+}
+
+// object is a message with an object of a line.
+func object(position, body string) *nats.Msg {
+	return &nats.Msg{Header: nats.Header{StatusHeader: {"200"}, PositionHeader: {position}}, Data: []byte(body)}
+}
+
+// last is the last message of a page.
+func last(status, body string) *nats.Msg {
+	return &nats.Msg{Header: nats.Header{StatusHeader: {status}}, Data: []byte(body)}
+}
+
+// TestPageRulesAreStrict feeds whole pages to the check that every line read passes. Those that break a rule must be refused,
+// and valid ones that differ from what today's server sends must not.
+func TestPageRulesAreStrict(t *testing.T) {
+	const end, more = `{"error":"","status":200,"next":3,"end":true}`, `{"error":"","status":200,"next":3,"end":false}`
+	const large = MaxPageBytes / 2
+	for title, test := range map[string]struct {
+		// from and limit are the headers of the request.
+		from, limit int
+		// messages are the answer.
+		messages []*nats.Msg
+		// good says whether every rule holds.
+		good bool
+	}{
+		"to the end":                 {1, 1000, []*nats.Msg{object("1", "a"), object("2", ""), last("200", end)}, true},
+		"to the limit":               {1, 2, []*nats.Msg{object("1", "a"), object("2", "b"), last("200", more)}, true},
+		"other order and spaces":     {2, 9, []*nats.Msg{object("2", "a"), last("200", "{ \"end\": true, \"next\": 3,\n\"status\": 200, \"error\": \"\" }")}, true},
+		"behind the end":             {9, 9, []*nats.Msg{last("200", end)}, true},
+		"refused":                    {1, 9, []*nats.Msg{last("404", `{"error":"no such line","status":404}`)}, true},
+		"failed in the middle":       {2, 9, []*nats.Msg{object("2", "a"), last("503", `{"error":"busy","status":503,"next":3,"end":false}`)}, true},
+		"8 MiB reached":              {1, 9, []*nats.Msg{object("1", strings.Repeat("a", large)), object("2", strings.Repeat("a", large)), last("200", more)}, true},
+		"8 MiB passed":               {1, 9, []*nats.Msg{object("1", strings.Repeat("a", large)), object("2", strings.Repeat("a", large)), object("3", "a")}, false},
+		"gap":                        {1, 9, []*nats.Msg{object("1", "a"), object("3", "b")}, false},
+		"repeated":                   {1, 9, []*nats.Msg{object("1", "a"), object("1", "a")}, false},
+		"wrong start":                {2, 9, []*nats.Msg{object("1", "a")}, false},
+		"more than the limit":        {1, 1, []*nats.Msg{object("1", "a"), object("2", "b")}, false},
+		"wrong next":                 {1, 9, []*nats.Msg{object("1", "a"), last("200", end)}, false},
+		"empty but not at the end":   {3, 9, []*nats.Msg{last("200", more)}, false},
+		"next behind from":           {2, 9, []*nats.Msg{last("200", end)}, false},
+		"without next":               {1, 9, []*nats.Msg{last("200", `{"error":"","status":200}`)}, false},
+		"with a text":                {1, 9, []*nats.Msg{object("1", "a"), object("2", "a"), last("200", `{"error":"x","status":200,"next":3,"end":true}`)}, false},
+		"end is no boolean":          {1, 9, []*nats.Msg{object("1", "a"), object("2", "a"), last("200", `{"error":"","status":200,"next":3,"end":"true"}`)}, false},
+		"end is null":                {1, 9, []*nats.Msg{object("1", "a"), object("2", "a"), last("200", `{"error":"","status":200,"next":3,"end":null}`)}, false},
+		"next is a text":             {1, 9, []*nats.Msg{object("1", "a"), object("2", "a"), last("200", `{"error":"","status":200,"next":"3","end":true}`)}, false},
+		"unknown key":                {1, 9, []*nats.Msg{object("1", "a"), object("2", "a"), last("200", `{"error":"","status":200,"next":3,"end":true,"last":2}`)}, false},
+		"refused with next":          {1, 9, []*nats.Msg{last("404", `{"error":"no such line","status":404,"next":1,"end":false}`)}, false},
+		"failed later without next":  {1, 9, []*nats.Msg{object("1", "a"), last("503", `{"error":"busy","status":503}`)}, false},
+		"failed at the end":          {2, 9, []*nats.Msg{object("2", "a"), last("503", `{"error":"busy","status":503,"next":3,"end":true}`)}, false},
+		"failure without a text":     {2, 9, []*nats.Msg{object("2", "a"), last("503", `{"error":"","status":503,"next":3,"end":false}`)}, false},
+		"failure leaks an address":   {2, 9, []*nats.Msg{object("2", "a"), last("503", `{"error":"at 10.0.0.1","status":503,"next":3,"end":false}`)}, false},
+		"position with a zero":       {1, 9, []*nats.Msg{object("01", "a")}, false},
+		"position 0":                 {1, 9, []*nats.Msg{object("0", "a")}, false},
+		"object with another status": {1, 9, []*nats.Msg{{Header: nats.Header{StatusHeader: {"404"}, PositionHeader: {"1"}}}}, false},
+		"object with a third header": {1, 9, []*nats.Msg{{Header: nats.Header{StatusHeader: {"200"}, PositionHeader: {"1"}, "x": {"y"}}}}, false},
+		"object without a status":    {1, 9, []*nats.Msg{{Header: nats.Header{PositionHeader: {"1"}}}}, false},
+	} {
+		rules := NewPageRules((&DB{Shards: 1}).LineReadRequest("bucket", "f", From(test.from), Limit(test.limit)))
+		var err error
+		for i, msg := range test.messages {
+			var complete bool
+			if _, complete, err = rules.Check(msg); err != nil {
+				break
+			}
+			if isLast := msg.Header[PositionHeader] == nil; complete != isLast {
+				t.Errorf("%s: message %d is judged to be the last one: %v", title, i+1, complete)
+			}
+		}
+		if (err == nil) != test.good {
+			t.Errorf("%s: judged as %v", title, err)
+		}
+	}
+}
+
+// TestLineWriteBodyIsStrict does the same for the answer to a line write.
+func TestLineWriteBodyIsStrict(t *testing.T) {
+	if position, err := ParseLineWriteBody([]byte(`{"error":"","status":200,"position":12}`)); position != 12 || err != nil {
+		t.Errorf("a valid body gives %d and %v", position, err)
+	}
+	for _, body := range []string{
+		``, `{"error":"","status":200}`, `{"error":"","status":200,"position":0}`, `{"error":"","status":200,"position":-1}`,
+		`{"error":"","status":200,"position":"1"}`, `{"error":"","status":200,"position":1.0}`, `{"error":"","status":200,"position":null}`,
+		`{"error":"x","status":200,"position":1}`, `{"error":"","status":201,"position":1}`, `{"error":"","status":200,"position":1,"end":true}`,
+	} {
+		if _, err := ParseLineWriteBody([]byte(body)); err == nil {
+			t.Errorf("%s is accepted", body)
+		}
+	}
+}
+
+// TestLayout pins the paths of the documentation.
+func TestLayout(t *testing.T) {
+	for got, want := range map[string]string{
+		Point("/a/b"): "a/b/0.bin", LineFile("a/b", 1): "a/b/0000000001.bin", LineFile("/a", 1234567890): "a/1234567890.bin", Manifest("a"): "a/manifest.json",
+	} {
+		if got != want {
+			t.Errorf("got %s, want %s", got, want)
+		}
+	}
+	if last, err := ParseManifest(ManifestContent(64)); last != 64 || err != nil {
+		t.Errorf("the manifest of the tests is read as %d and %v", last, err)
+	}
+	for _, content := range []string{``, `{}`, `{"format":2,"last":64}`, `{"format":1}`, `{"format":1,"last":0}`, `{"format":1,"last":64,"x":1}`} {
+		if _, err := ParseManifest([]byte(content)); err == nil {
+			t.Errorf("the manifest %s is accepted", content)
+		}
+	}
+}
+
+// TestGateTreatsRequests sends requests through a gate to a storage that only counts them.
+func TestGateTreatsRequests(t *testing.T) {
+	stored := 0
+	storage := func(answer http.ResponseWriter, _ *http.Request) { stored++; answer.WriteHeader(http.StatusOK) }
+	gate := &Gate{passed: map[string]int{}}
+	send := func(method, key string) int {
+		answer := httptest.NewRecorder()
+		gate.intercept(answer, httptest.NewRequest(method, "/bucket/"+key, strings.NewReader("body")), storage)
+		return answer.Code
+	}
+	gate.Treat("PUT", "bucket", "f/0*", 2, Answer(http.StatusTeapot, "x"))
+	gate.Treat("PUT", "bucket", "g", 1, Repeat())
+	for i, step := range []struct {
+		// method and key are the request.
+		method, key string
+		// status is the answer, and stored how many requests the storage has seen by then.
+		status, stored int
+	}{
+		{"PUT", "f/1", http.StatusOK, 1}, {"GET", "f/01", http.StatusOK, 2},
+		{"PUT", "f/01", http.StatusTeapot, 2}, {"PUT", "f/02", http.StatusTeapot, 2}, {"PUT", "f/03", http.StatusOK, 3},
+		{"PUT", "g", http.StatusOK, 5}, {"PUT", "g", http.StatusOK, 6},
+	} {
+		if status := send(step.method, step.key); status != step.status || stored != step.stored {
+			t.Errorf("step %d: status %d and %d requests at the storage, want %d and %d", i+1, status, stored, step.status, step.stored)
+		}
+	}
+	if arrived, passed := gate.Arrived("PUT", "bucket", "f/0*"), gate.Passed("PUT", "bucket", "f/03"); arrived != 3 || passed != 1 {
+		t.Errorf("%d requests have arrived and %d passed, want 3 and 1", arrived, passed)
 	}
 }

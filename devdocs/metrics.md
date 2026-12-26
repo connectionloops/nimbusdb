@@ -32,10 +32,20 @@ open http://localhost:19090               # Prometheus (Linux: xdg-open)
 | --- | --- | --- | --- |
 | `nimbusdb_requests_total` | counter | `operation`, `status` | Requests answered |
 | `nimbusdb_request_duration_seconds` | histogram | `operation` | Time from receipt to reply, including the wait in the queue |
-| `nimbusdb_storage_operation_duration_seconds` | histogram | `operation`, `result` | Time of one call to the object store, including retries of the MinIO library |
-| `nimbusdb_payload_bytes` | histogram | `operation` (`read`, `write`) | Size of objects written or returned. Only successful requests. |
-| `nimbusdb_queued_requests` | gauge | | Requests waiting in worker queues |
-| `nimbusdb_in_flight_requests` | gauge | | Requests that a worker is processing. Never more than `db.workerCount`. |
+| `nimbusdb_storage_operation_duration_seconds` | histogram | `operation`, `result` | Time of one call to the object store, including repeated tries of reads by the MinIO library |
+| `nimbusdb_payload_bytes` | histogram | `operation` (`write`, `read`, `line_write`, `line_read`) | Size of each object written or sent to a client |
+| `nimbusdb_queued_requests` | gauge | | Requests waiting in the queues of the workers. Line reads that wait for a line reader are not counted. |
+| `nimbusdb_in_flight_requests` | gauge | | Requests that a worker or a line reader is processing. Never more than `db.workerCount + db.lineReaders`. |
+| `nimbusdb_line_read_pages_total` | counter | | Line reads that a line reader has answered. Each is one page, also if it failed. |
+| `nimbusdb_line_read_objects_total` | counter | | Objects that line reads have sent |
+| `nimbusdb_line_end_searches_total` | counter | | How often NimbusDb had to look for the [end of a line](README.md#the-end-of-a-line) in the object store, mostly because the manifest cache did not know it |
+| `nimbusdb_manifest_write_failures_total` | counter | | Manifests that could not be written. Nothing is lost, but the next search for the end takes longer. |
+| `nimbusdb_cache_hits_total` | counter | `cache` | Lookups that found an entry |
+| `nimbusdb_cache_misses_total` | counter | `cache` | Lookups that found none |
+| `nimbusdb_cache_evictions_total` | counter | `cache` | Entries removed to make room for others |
+| `nimbusdb_cache_bytes` | gauge | `cache` | Memory that the entries of the cache need |
+| `nimbusdb_uncacheable_keys_total` | counter | | Keys that are [never cached again](README.md#when-a-point-is-not-cached), because the outcome of a write is unknown |
+| `nimbusdb_reply_permission_errors_total` | counter | | Replies that NATS refused, because the reply subject is not in the publish permission of NimbusDb. The client gets no reply. Should stay 0, see [NATS permissions](config.md#nats-permissions). |
 | `nimbusdb_dropped_messages_total` | counter | | Requests that the NATS client dropped because a subscription was too slow. They get no reply. Should stay 0. |
 | `nimbusdb_nats_connected` | gauge | | 1 while connected to NATS, otherwise 0 |
 | `nimbusdb_nats_reconnects_total` | counter | | Successful reconnects to NATS |
@@ -48,22 +58,30 @@ that must work for every implementation on them. Of the process metrics, every i
 
 ### Labels
 
-- `operation` of requests: `write`, `read`, `collection_write` and `collection_read` for the
+- `operation` of requests: `write`, `read`, `line_write` and `line_read` for the
   [four operations](api.md#the-four-operations), `get_shard_count`, or `unknown` when the `type` header is missing or invalid.
+- `cache`: `point` for the objects of points, or `manifest` for the ends of lines. See [Caches](README.md#caches).
 - `status`: the [status codes](api.md#status-codes) of the API.
-- `operation` of storage calls: `read`, `write`, or `write_if_absent` for writes with `overwrite: false`.
+- `operation` of storage calls:
+  - `read`: reads the file of a point, a file of a line or a manifest
+  - `write`, and `write_if_absent` for writes with `overwrite: false`: writes a point
+  - `create`: writes the next file of a line
+  - `head`: asks whether a file of a line exists
+  - `replace`: writes a manifest
 - `result` of storage calls: `ok`, `not_found`, `already_exists`, `too_large`, `access_denied` (the storage key may not
   use the bucket or object), `invalid_name` (the object store does not accept the name), `unavailable` (unreachable,
-  timed out, too busy or a server error) or `error` (everything else).
+  timed out, too busy, shutting down or a server error) or `error` (everything else). For lines, `not_found` is normal: it is how
+  NimbusDb sees where a line ends.
 
-Bucket names, file names and error texts are never labels. Clients could create any number of series with them.
+Bucket names, keys, clients and error texts are never labels. Clients could create any number of series with them.
 
 The common series exist from the start with the value 0, so `rate()` and alerts work before the first request:
 
-- `nimbusdb_requests_total`: `write` and `read` with every status they can have, and `get_shard_count` with 200
+- `nimbusdb_requests_total`: the four operations with every status, and `get_shard_count` with 200
 - `nimbusdb_request_duration_seconds`: every operation
-- `nimbusdb_payload_bytes`: `write` and `read`
-- `nimbusdb_storage_operation_duration_seconds`: every operation with every result it can have
+- `nimbusdb_payload_bytes`: the four operations
+- `nimbusdb_storage_operation_duration_seconds`: every operation with every result
+- all metrics without labels, and those with the label `cache`
 
 ### Buckets
 
@@ -85,7 +103,7 @@ Share of requests that failed on the server side:
 sum(rate(nimbusdb_requests_total{status=~"500|503"}[5m])) / sum(rate(nimbusdb_requests_total[5m]))
 ```
 
-99th percentile latency of reads and writes:
+99th percentile latency of point reads and point writes. A line read is a whole page, so look at it on its own:
 
 ```promql
 histogram_quantile(0.99, sum by (le, operation) (rate(nimbusdb_request_duration_seconds_bucket{operation=~"read|write"}[5m])))
@@ -103,12 +121,26 @@ Storage calls that went wrong:
 sum by (operation, result) (rate(nimbusdb_storage_operation_duration_seconds_count{result=~"unavailable|error"}[5m]))
 ```
 
-Requests refused or expired before they reached the object store (queue full or too late), as opposed to 503s caused by the
-object store:
+Point writes refused or expired before they reached the object store (queue full or too late), as opposed to 503s caused by the
+object store. This works for point writes only, because each of them is exactly one storage call:
 
 ```promql
-sum(rate(nimbusdb_requests_total{status="503"}[5m]))
-  - sum(rate(nimbusdb_storage_operation_duration_seconds_count{result="unavailable"}[5m]))
+sum(rate(nimbusdb_requests_total{operation="write",status="503"}[5m]))
+  - sum(rate(nimbusdb_storage_operation_duration_seconds_count{operation=~"write|write_if_absent",result="unavailable"}[5m]))
+```
+
+Share of lookups that found an entry in the cache. A low share together with many evictions means that the cache is
+[too small](config.md#caches):
+
+```promql
+sum by (cache) (rate(nimbusdb_cache_hits_total[5m]))
+  / (sum by (cache) (rate(nimbusdb_cache_hits_total[5m])) + sum by (cache) (rate(nimbusdb_cache_misses_total[5m])))
+```
+
+Objects per page of a line read:
+
+```promql
+sum(rate(nimbusdb_line_read_objects_total[5m])) / sum(rate(nimbusdb_line_read_pages_total[5m]))
 ```
 
 ## Alert ideas
@@ -125,3 +157,4 @@ The thresholds are starting points. Adjust them to your traffic.
 | Too many failures | the failure share above `> 0.01` | 5m | Clients see errors |
 | Overload | `sum(nimbusdb_queued_requests) > 100` | 5m | The object store is too slow for the load, or there are too few workers |
 | Dropped messages | `increase(nimbusdb_dropped_messages_total[5m]) > 0` | - | Clients wait for replies that never come |
+| Replies not allowed | `increase(nimbusdb_reply_permission_errors_total[5m]) > 0` | - | A reply subject is not in the publish permission of NimbusDb, for example the inbox prefix of a new application. Its clients get no reply. |

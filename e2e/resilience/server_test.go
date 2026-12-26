@@ -35,7 +35,7 @@ func TestServerRestartUnderLoad(t *testing.T) {
 func TestRollingRestartIsInvisible(t *testing.T) {
 	t.Parallel()
 	lab := harness.NewLab(t)
-	servers := []*harness.Server{lab.StartServer(nil), lab.StartServer(nil)}
+	servers := []*harness.Server{lab.StartServer(noPointCache), lab.StartServer(noPointCache)}
 	db := servers[0].Connect()
 	clients := startTraffic(db, db.NewBucket())
 	clients.waitForProgress(t, 200)
@@ -68,7 +68,7 @@ func restart(t *testing.T, server *harness.Server) {
 func TestServerCrash(t *testing.T) {
 	t.Parallel()
 	lab := harness.NewLab(t)
-	survivor, victim := lab.StartServer(nil), lab.StartServer(nil)
+	survivor, victim := lab.StartServer(noPointCache), lab.StartServer(noPointCache)
 	db := survivor.Connect()
 	clients := startTraffic(db, db.NewBucket())
 	clients.waitForProgress(t, 200)

@@ -159,18 +159,3 @@ func TestShard_SameFileNameInTwoBucketsIsOnTheSameShard(t *testing.T) {
 		}
 	}
 }
-
-// Collection operations are answered with 501 on every shard, whatever their file name is.
-func TestShard_IsNotCheckedForCollectionOperations(t *testing.T) {
-	h := startHarness(t, func(cfg *configurations.Config) { cfg.ShardCount = 16 })
-
-	for shard := range 16 {
-		for _, operationType := range []string{"2", "3"} {
-			for _, fileName := range []string{"visits/42", ""} {
-				if got := h.request(onShard(operationType, shard, fileName)).Header.Get(StatusHeader); got != "501" {
-					t.Errorf("type %s with file name %q on shard %d = %s, want 501", operationType, fileName, shard, got)
-				}
-			}
-		}
-	}
-}

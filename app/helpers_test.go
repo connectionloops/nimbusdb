@@ -93,6 +93,10 @@ func testConfig(natsURL string, fake *s3fake.Server) *configurations.Config {
 	cfg.Db.WorkerCount = 4
 	cfg.Db.WorkerQueueSize = 64
 	cfg.Db.RequestTimeout = testWait
+	cfg.Db.LineReaders = 2
+	cfg.Db.MaxConcurrentReads = 4
+	cfg.Db.PointCacheMb = 16
+	cfg.Db.ManifestCacheMb = 1
 	return cfg
 }
 

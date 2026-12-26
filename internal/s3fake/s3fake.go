@@ -1,7 +1,8 @@
 // Package s3fake is a small in-memory S3 server for tests.
 // It speaks just enough of the S3 protocol for what NimbusDb does through minio-go:
-// list buckets, create and configure a bucket, and get and put objects, including
-// create-only puts. Tests of several packages share it, which is why it is not a _test file.
+// list buckets, create a bucket, and get, head and put objects with their user metadata,
+// including conditional puts (If-None-Match: * and If-Match). It can also fail in the
+// ways that matter for writes: lose an answer, let a put arrive late, or apply a put twice. Tests of several packages share it, which is why it is not a _test file.
 // It does not check request signatures.
 package s3fake
 
@@ -16,15 +17,36 @@ import (
 	"sync"
 )
 
-// Bucket is the content and configuration of one bucket.
+// Bucket is a copy of the content of one bucket.
 type Bucket struct {
 	// Objects maps object names to their content.
 	Objects map[string][]byte
-	// Versioning is the last versioning configuration sent for the bucket (XML), or empty.
-	Versioning string
-	// Lifecycle is the last lifecycle configuration sent for the bucket (XML), or empty.
-	Lifecycle string
+	// Metadata maps object names to their user metadata. The names of the metadata
+	// are in the canonical form of HTTP headers without the prefix, such as "Nimbus-Attempt".
+	Metadata map[string]map[string]string
 }
+
+// object is one stored object.
+type object struct {
+	// data is the content.
+	data []byte
+	// etag changes with every put, also when the content stays the same.
+	etag string
+	// metadata is the user metadata, from the X-Amz-Meta- headers of the put.
+	metadata map[string]string
+}
+
+// put is an object PUT request as far as the fake cares about it.
+type put struct {
+	bucketName, key string
+	data            []byte
+	// ifNoneMatch and ifMatch are the conditions of the request, empty if not set.
+	ifNoneMatch, ifMatch string
+	metadata             map[string]string
+}
+
+// metadataPrefix is how the headers of user metadata begin.
+const metadataPrefix = "X-Amz-Meta-"
 
 // Server is a fake S3 server listening on a local port.
 type Server struct {
@@ -32,12 +54,20 @@ type Server struct {
 	http *httptest.Server
 	// mu guards the fields below.
 	mu sync.Mutex
-	// buckets maps bucket names to buckets.
-	buckets map[string]*Bucket
+	// buckets maps bucket names to the objects of the bucket by name.
+	buckets map[string]map[string]*object
+	// puts counts the stored puts. The etags are made from it.
+	puts int
 	// intercept, if set, sees every request first.
 	intercept func(w http.ResponseWriter, r *http.Request) bool
 	// loseAnswer, if set, selects requests that are carried out but never answered.
 	loseAnswer func(r *http.Request) bool
+	// hold, if set, selects object puts that are not answered and only arrive later.
+	hold func(r *http.Request) bool
+	// held are the puts that have not arrived yet, in the order they were sent.
+	held []put
+	// repeat, if set, selects object puts that are carried out twice.
+	repeat func(r *http.Request) bool
 }
 
 // New starts a fake S3 server without buckets. Call Close when done.
@@ -45,7 +75,7 @@ type Server struct {
 // return:
 //   - *Server: The running server
 func New() *Server {
-	s := &Server{buckets: make(map[string]*Bucket)}
+	s := &Server{buckets: make(map[string]map[string]*object)}
 	s.http = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
 }
@@ -70,7 +100,7 @@ func (s *Server) Endpoint() string {
 func (s *Server) CreateBucket(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.buckets[name] = &Bucket{Objects: make(map[string][]byte)}
+	s.buckets[name] = make(map[string]*object)
 }
 
 // Put stores an object directly, without going through HTTP.
@@ -82,7 +112,37 @@ func (s *Server) CreateBucket(name string) {
 func (s *Server) Put(bucketName, key string, data []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.buckets[bucketName].Objects[key] = data
+	s.store(put{bucketName: bucketName, key: key, data: data})
+}
+
+// Object returns the content of one object.
+//
+// params:
+//   - bucketName: The name of an existing bucket
+//   - key: The object name
+//
+// return:
+//   - []byte: The content
+//   - bool: True if the object exists
+func (s *Server) Object(bucketName, key string) ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stored, exists := s.buckets[bucketName][key]
+	if !exists {
+		return nil, false
+	}
+	return stored.data, true
+}
+
+// Delete removes an object directly, without going through HTTP.
+//
+// params:
+//   - bucketName: The name of an existing bucket
+//   - key: The object name
+func (s *Server) Delete(bucketName, key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.buckets[bucketName], key)
 }
 
 // Bucket returns a copy of the state of a bucket.
@@ -100,9 +160,10 @@ func (s *Server) Bucket(name string) (Bucket, bool) {
 	if !ok {
 		return Bucket{}, false
 	}
-	snapshot := Bucket{Objects: make(map[string][]byte), Versioning: bucket.Versioning, Lifecycle: bucket.Lifecycle}
-	for key, data := range bucket.Objects {
-		snapshot.Objects[key] = data
+	snapshot := Bucket{Objects: make(map[string][]byte), Metadata: make(map[string]map[string]string)}
+	for key, stored := range bucket {
+		snapshot.Objects[key] = stored.data
+		snapshot.Metadata[key] = stored.metadata
 	}
 	return snapshot, true
 }
@@ -129,6 +190,48 @@ func (s *Server) LoseAnswers(selected func(r *http.Request) bool) {
 	s.loseAnswer = selected
 }
 
+// HoldPuts makes the selected object puts arrive late: the fake closes the connection
+// without an answer and without storing anything, and keeps the put until ReleaseHeld.
+// This is a request that is stuck somewhere on the way while its sender has given up.
+//
+// params:
+//   - selected: Returns true for puts to hold. Nil removes it.
+func (s *Server) HoldPuts(selected func(r *http.Request) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hold = selected
+}
+
+// ReleaseHeld lets the held puts arrive now, in the order they were sent. Each is
+// carried out like any put: its conditions are checked against what is stored by now.
+//
+// return:
+//   - int: The number of puts that were stored
+func (s *Server) ReleaseHeld() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stored := 0
+	for _, late := range s.held {
+		if _, code := s.store(late); code == "" {
+			stored++
+		}
+	}
+	s.held = nil
+	return stored
+}
+
+// RepeatPuts makes the fake carry out the selected object puts twice and answer with
+// the result of the second time, like a proxy that sends a request again after it
+// lost the first answer.
+//
+// params:
+//   - selected: Returns true for puts to repeat. Nil removes it.
+func (s *Server) RepeatPuts(selected func(r *http.Request) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.repeat = selected
+}
+
 // WriteError writes an S3 error response.
 //
 // params:
@@ -152,11 +255,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if loseAnswer != nil && loseAnswer(r) {
 		// The request is handled as usual, but its answer goes nowhere.
-		connection, _, err := w.(http.Hijacker).Hijack()
-		if err == nil {
-			defer func() { _ = connection.Close() }()
-		}
-		w = httptest.NewRecorder()
+		var hangUp func()
+		w, hangUp = dropAnswer(w)
+		defer hangUp()
 	}
 
 	bucketName, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
@@ -168,19 +269,32 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	bucket := s.buckets[bucketName]
+	bucket, bucketExists := s.buckets[bucketName]
 	switch {
 	case bucketName == "":
 		s.listBuckets(w)
 	case key == "":
-		s.serveBucket(w, r, bucketName, body)
-	case bucket == nil:
-		WriteError(w, http.StatusNotFound, "NoSuchBucket")
+		s.serveBucket(w, r, bucketName)
 	case r.Method == http.MethodPut:
-		putObject(w, r, bucket, key, body)
+		s.putObject(w, r, newPut(r, bucketName, key, body))
+	case !bucketExists:
+		writeObjectError(w, r, http.StatusNotFound, "NoSuchBucket")
 	default:
-		getObject(w, bucket, key)
+		getObject(w, r, bucket[key])
 	}
+}
+
+// dropAnswer takes the connection of a request away from the HTTP server, so that
+// no answer is sent on it.
+//
+// return:
+//   - http.ResponseWriter: A writer that swallows whatever is written as the answer
+//   - func(): Closes the connection. To be called when the request has been handled,
+//     because its body is read from the same connection.
+func dropAnswer(w http.ResponseWriter) (http.ResponseWriter, func()) {
+	// The test server speaks HTTP/1.1, where taking the connection always works
+	connection, _, _ := w.(http.Hijacker).Hijack()
+	return httptest.NewRecorder(), func() { _ = connection.Close() }
 }
 
 // listBuckets answers GET /.
@@ -192,44 +306,110 @@ func (s *Server) listBuckets(w http.ResponseWriter) {
 	_, _ = fmt.Fprintf(w, `<ListAllMyBucketsResult><Buckets>%s</Buckets></ListAllMyBucketsResult>`, names.String())
 }
 
-// serveBucket answers bucket operations: create, exists, location, versioning and lifecycle.
-func (s *Server) serveBucket(w http.ResponseWriter, r *http.Request, name string, body []byte) {
-	bucket := s.buckets[name]
+// serveBucket answers bucket operations: create, exists and location.
+func (s *Server) serveBucket(w http.ResponseWriter, r *http.Request, name string) {
+	_, exists := s.buckets[name]
 	query := r.URL.Query()
 	switch {
 	case r.Method == http.MethodPut && len(query) == 0:
-		s.buckets[name] = &Bucket{Objects: make(map[string][]byte)}
-	case bucket == nil:
+		s.buckets[name] = make(map[string]*object)
+	case !exists:
 		WriteError(w, http.StatusNotFound, "NoSuchBucket")
-	case r.Method == http.MethodPut && query.Has("versioning"):
-		bucket.Versioning = string(body)
-	case r.Method == http.MethodPut && query.Has("lifecycle"):
-		bucket.Lifecycle = string(body)
 	case query.Has("location"):
 		_, _ = io.WriteString(w, `<LocationConstraint></LocationConstraint>`)
 	}
 	// Everything else is HEAD on an existing bucket, answered with an empty 200.
 }
 
-// putObject stores an object. "If-None-Match: *" makes the put create-only.
-func putObject(w http.ResponseWriter, r *http.Request, bucket *Bucket, key string, body []byte) {
-	if _, exists := bucket.Objects[key]; exists && r.Header.Get("If-None-Match") == "*" {
-		WriteError(w, http.StatusPreconditionFailed, "PreconditionFailed")
-		return
+// newPut collects what the fake needs from an object PUT request.
+func newPut(r *http.Request, bucketName, key string, body []byte) put {
+	request := put{
+		bucketName: bucketName, key: key, data: body,
+		ifNoneMatch: r.Header.Get("If-None-Match"), ifMatch: strings.Trim(r.Header.Get("If-Match"), `"`),
+		metadata: make(map[string]string),
 	}
-	bucket.Objects[key] = body
+	for name, values := range r.Header {
+		if strings.HasPrefix(name, metadataPrefix) {
+			request.metadata[strings.TrimPrefix(name, metadataPrefix)] = values[0]
+		}
+	}
+	return request
 }
 
-// getObject returns an object.
-func getObject(w http.ResponseWriter, bucket *Bucket, key string) {
-	data, exists := bucket.Objects[key]
-	if !exists {
-		WriteError(w, http.StatusNotFound, "NoSuchKey")
+// putObject answers an object PUT, with the faults the test has asked for.
+// The caller holds the lock.
+func (s *Server) putObject(w http.ResponseWriter, r *http.Request, request put) {
+	if s.hold != nil && s.hold(r) {
+		s.held = append(s.held, request)
+		_, hangUp := dropAnswer(w)
+		hangUp()
 		return
 	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	if s.repeat != nil && s.repeat(r) {
+		s.store(request)
+	}
+	etag, code := s.store(request)
+	switch code {
+	case "":
+		w.Header().Set("ETag", `"`+etag+`"`)
+	case "PreconditionFailed":
+		WriteError(w, http.StatusPreconditionFailed, code)
+	default:
+		WriteError(w, http.StatusNotFound, code)
+	}
+}
+
+// store carries out a put. "If-None-Match: *" stores only if there is no object yet,
+// "If-Match" only if the object still has the given etag. The caller holds the lock.
+//
+// return:
+//   - etag: The etag of the stored object
+//   - code: The S3 error code if nothing was stored, empty otherwise
+func (s *Server) store(request put) (etag, code string) {
+	bucket, bucketExists := s.buckets[request.bucketName]
+	if !bucketExists {
+		return "", "NoSuchBucket"
+	}
+	existing, exists := bucket[request.key]
+	switch {
+	case request.ifNoneMatch == "*" && exists:
+		return "", "PreconditionFailed"
+	case request.ifMatch != "" && !exists:
+		return "", "NoSuchKey"
+	case request.ifMatch != "" && request.ifMatch != existing.etag:
+		return "", "PreconditionFailed"
+	}
+	s.puts++
+	etag = fmt.Sprintf("etag-%d", s.puts)
+	bucket[request.key] = &object{data: request.data, etag: etag, metadata: request.metadata}
+	return etag, ""
+}
+
+// getObject answers GET and HEAD of an object, nil if there is none.
+func getObject(w http.ResponseWriter, r *http.Request, stored *object) {
+	if stored == nil {
+		writeObjectError(w, r, http.StatusNotFound, "NoSuchKey")
+		return
+	}
+	for name, value := range stored.metadata {
+		w.Header().Set(metadataPrefix+name, value)
+	}
+	w.Header().Set("ETag", `"`+stored.etag+`"`)
+	w.Header().Set("Content-Length", strconv.Itoa(len(stored.data)))
 	w.Header().Set("Last-Modified", "Mon, 02 Jan 2006 15:04:05 GMT")
-	_, _ = w.Write(data)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(stored.data)
+	}
+}
+
+// writeObjectError writes an S3 error for an object request. The answer to HEAD has
+// no body, so there the status is all a client gets.
+func writeObjectError(w http.ResponseWriter, r *http.Request, status int, code string) {
+	if r.Method == http.MethodHead {
+		w.WriteHeader(status)
+		return
+	}
+	WriteError(w, status, code)
 }
 
 // readBody returns the request body. minio-go sends object data over plain HTTP in the

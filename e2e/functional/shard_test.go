@@ -3,6 +3,7 @@ package functional
 import (
 	"bytes"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +27,8 @@ func TestShardVectors(t *testing.T) {
 			db := server.Accepts(t, harness.Launch{Env: harness.Env{"SHARD_COUNT": fmt.Sprint(shards)}})
 			// The bucket is not part of the calculation, so the same name has the same shard in both.
 			bucket, other := db.NewBucket(), db.NewBucket()
+			// How many objects each line has. One of the names occurs with and without its slash.
+			written := map[string]int{}
 			for _, vector := range vectors {
 				content, right := []byte(vector.File), documented(vector)
 				db.Write(bucket, vector.File, content, harness.OnShard(right)).IsAcknowledged()
@@ -33,9 +36,15 @@ func TestShardVectors(t *testing.T) {
 				for shard := range shards {
 					if shard != right {
 						db.Read(bucket, vector.File, harness.OnShard(shard)).FailsWith(harness.BadRequest)
+						db.LineRead(bucket, vector.File, harness.OnShard(shard)).FailsWith(harness.BadRequest, 0)
 					}
 				}
 				db.Write(bucket, vector.File, []byte("wrong"), harness.OnShard((right+1)%shards)).FailsWith(harness.BadRequest)
+				db.LineWrite(bucket, vector.File, []byte("wrong"), harness.OnShard((right+1)%shards)).FailsWith(harness.BadRequest)
+				line := strings.TrimPrefix(vector.File, "/")
+				written[line]++
+				db.LineWrite(bucket, vector.File, []byte("line"), harness.OnShard(right)).IsStoredAt(written[line])
+				db.LineRead(bucket, vector.File, harness.OnShard(right)).EndsWith(written[line]+1, true)
 				db.Read(bucket, vector.File, harness.OnShard(right)).Returns(content)
 				db.Read(other, vector.File, harness.OnShard(right)).Returns([]byte("other"))
 			}
@@ -93,6 +102,8 @@ func TestRequestsOnTheWrongShardNeverReachTheStorage(t *testing.T) {
 			db.Read(bucket, file, harness.OnWrongShard()),
 			db.Write(bucket, file, []byte("x"), harness.OnWrongShard()),
 			db.Write(bucket, file, []byte("x"), harness.OnWrongShard(), harness.CreateOnly()),
+			db.LineWrite(bucket, file, []byte("x"), harness.OnWrongShard()),
+			db.Read(bucket, file, harness.OnWrongShard(), harness.With("type", harness.TypeLineRead)),
 		} {
 			reply.FailsWith(harness.BadRequest)
 			if text == nil {
@@ -108,16 +119,20 @@ func TestRequestsOnTheWrongShardNeverReachTheStorage(t *testing.T) {
 		file := db.FileOn(shard, "accepted")
 		db.Write(bucket, file, []byte("x")).IsAcknowledged()
 		db.Read(bucket, file).Returns([]byte("x"))
-		if len(gate.Requests(bucket, file)) != 2 {
+		db.LineWrite(bucket, file, []byte("x")).IsStoredAt(1)
+		db.LineRead(bucket, file).Holds([]byte("x"))
+		if len(gate.Requests(bucket, harness.Point(file))) != 2 {
 			t.Errorf("the gate did not see the write and the read of %s, the test proves nothing", file)
 		}
 	}
 	for shard := range db.Shards {
 		file := db.FileOn(shard, "refused")
-		if requests := gate.Requests(bucket, file); len(requests) != 0 {
+		// Anything that starts with the name counts, also what does not follow the layout.
+		if requests := gate.Requests(bucket, file+"*"); len(requests) != 0 {
 			t.Errorf("%s: the refused requests led to %v at the storage", file, requests)
 		}
-		db.Storage.IsMissing(bucket, file)
+		db.Storage.IsMissing(bucket, harness.Point(file))
+		db.Storage.HoldsLine(bucket, file)
 	}
 }
 

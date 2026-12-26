@@ -51,18 +51,19 @@ func defaultConfig() *Config {
 		HealthPort:      DefaultHealthPort,
 		LogLevel:        DefaultLogLevel,
 		ShutdownTimeout: DefaultShutdownTimeout,
-		Blob: BlobConfig{
-			DeleteMarkerCleanupDelayDays:      DefaultDeleteMarkerCleanupDelayDays,
-			NonCurrentVersionCleanupDelayDays: DefaultNonCurrentVersionCleanupDelayDays,
-		},
 		NATS: NATSConfig{
 			URL:           DefaultNATSURL,
 			SubjectPrefix: DefaultNATSSubjectPrefix,
 		},
 		Db: DbConfig{
-			WorkerCount:     DefaultDbWorkerCount,
-			WorkerQueueSize: DefaultDbWorkerQueueSize,
-			RequestTimeout:  DefaultDbRequestTimeout,
+			WorkerCount:        DefaultDbWorkerCount,
+			WorkerQueueSize:    DefaultDbWorkerQueueSize,
+			RequestTimeout:     DefaultDbRequestTimeout,
+			LineReaders:        DefaultDbLineReaders,
+			MaxConcurrentReads: DefaultDbMaxConcurrentReads,
+			PointCacheMb:       DefaultDbPointCacheMb,
+			PointCacheDelay:    DefaultDbPointCacheDelay,
+			ManifestCacheMb:    DefaultDbManifestCacheMb,
 		},
 	}
 }
@@ -154,8 +155,6 @@ func applyEnv(cfg *Config) error {
 		override(&cfg.Blob.AccessKeyID, "BLOB_ACCESS_KEY_ID", text, asString),
 		override(&cfg.Blob.SecretAccessKey, "BLOB_SECRET_ACCESS_KEY", text, asString),
 		override(&cfg.Blob.UseSSL, "BLOB_USE_SSL", boolean, strconv.ParseBool),
-		override(&cfg.Blob.DeleteMarkerCleanupDelayDays, "BLOB_DELETE_MARKER_CLEANUP_DELAY_DAYS", wholeNumber, strconv.Atoi),
-		override(&cfg.Blob.NonCurrentVersionCleanupDelayDays, "BLOB_NON_CURRENT_VERSION_CLEANUP_DELAY_DAYS", wholeNumber, strconv.Atoi),
 
 		override(&cfg.NATS.URL, "NATS_URL", text, asString),
 		override(&cfg.NATS.Creds, "NATS_CREDS", text, asString),
@@ -164,6 +163,11 @@ func applyEnv(cfg *Config) error {
 		override(&cfg.Db.WorkerCount, "DB_WORKER_COUNT", wholeNumber, strconv.Atoi),
 		override(&cfg.Db.WorkerQueueSize, "DB_WORKER_QUEUE_SIZE", wholeNumber, strconv.Atoi),
 		override(&cfg.Db.RequestTimeout, "DB_REQUEST_TIMEOUT", duration, time.ParseDuration),
+		override(&cfg.Db.LineReaders, "DB_LINE_READERS", wholeNumber, strconv.Atoi),
+		override(&cfg.Db.MaxConcurrentReads, "DB_MAX_CONCURRENT_READS", wholeNumber, strconv.Atoi),
+		override(&cfg.Db.PointCacheMb, "DB_POINT_CACHE_MB", wholeNumber, strconv.Atoi),
+		override(&cfg.Db.PointCacheDelay, "DB_POINT_CACHE_DELAY", duration, time.ParseDuration),
+		override(&cfg.Db.ManifestCacheMb, "DB_MANIFEST_CACHE_MB", wholeNumber, strconv.Atoi),
 	)
 }
 
@@ -216,14 +220,17 @@ func logConfig(cfg *Config) {
 		Str("shutdownTimeout", cfg.ShutdownTimeout.String()).
 		Str("blob.endpoint", cfg.Blob.Endpoint).
 		Bool("blob.useSSL", cfg.Blob.UseSSL).
-		Int("blob.deleteMarkerCleanupDelayDays", cfg.Blob.DeleteMarkerCleanupDelayDays).
-		Int("blob.nonCurrentVersionCleanupDelayDays", cfg.Blob.NonCurrentVersionCleanupDelayDays).
 		Str("nats.url", RedactNATSURL(cfg.NATS.URL)).
 		Bool("nats.credsProvided", cfg.NATS.Creds != "").
 		Str("nats.subjectPrefix", cfg.NATS.SubjectPrefix).
 		Int("db.workerCount", cfg.Db.WorkerCount).
 		Int("db.workerQueueSize", cfg.Db.WorkerQueueSize).
 		Str("db.requestTimeout", cfg.Db.RequestTimeout.String()).
+		Int("db.lineReaders", cfg.Db.LineReaders).
+		Int("db.maxConcurrentReads", cfg.Db.MaxConcurrentReads).
+		Int("db.pointCacheMb", cfg.Db.PointCacheMb).
+		Str("db.pointCacheDelay", cfg.Db.PointCacheDelay.String()).
+		Int("db.manifestCacheMb", cfg.Db.ManifestCacheMb).
 		Msg("Configuration loaded")
 
 	if !cfg.Blob.UseSSL {

@@ -65,6 +65,12 @@ type fakeStore struct {
 	mu sync.Mutex
 	// objects maps "bucket/file" to content.
 	objects map[string][]byte
+	// attempts maps "bucket/file" to the attempt id the object was created with.
+	attempts map[string]string
+	// etags maps "bucket/file" to the etag of the object. Every write gives a new one.
+	etags map[string]string
+	// stored counts the writes that were carried out. The etags are made from it.
+	stored int
 	// calls lists every call in the order they began, as "operation bucket/file".
 	calls []string
 	// active counts the running calls per "bucket/file".
@@ -80,10 +86,19 @@ type fakeStore struct {
 	// hook, if set, runs at the start of every call, outside the lock.
 	// A non-nil error is returned as the result of the call.
 	hook func(ctx context.Context, operation, bucketName, fileName string) error
+	// lose, if set, selects calls that are carried out although the caller gets
+	// blob.ErrUnavailable: the answer of the object store was lost on the way.
+	lose func(operation, key string) bool
+	// repeat, if set, selects calls of Create that are carried out twice, as if a proxy
+	// had sent the request again: the caller gets the result of the second time.
+	repeat func(key string) bool
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{objects: make(map[string][]byte), active: make(map[string]int)}
+	return &fakeStore{
+		objects: make(map[string][]byte), attempts: make(map[string]string), etags: make(map[string]string),
+		active: make(map[string]int),
+	}
 }
 
 // begin records the start of a call and runs the hook.
@@ -129,15 +144,86 @@ func (f *fakeStore) Read(ctx context.Context, bucketName, fileName string, maxSi
 	return data, nil
 }
 
+func (f *fakeStore) ReadWithETag(ctx context.Context, bucketName, fileName string, maxSize int64) ([]byte, string, error) {
+	data, err := f.Read(ctx, bucketName, fileName, maxSize)
+	if err != nil {
+		return nil, "", err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return data, f.etags[bucketName+"/"+fileName], nil
+}
+
+func (f *fakeStore) Head(ctx context.Context, bucketName, fileName string) (string, error) {
+	if err := f.begin(ctx, "head", bucketName, fileName); err != nil {
+		return "", err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, exists := f.objects[bucketName+"/"+fileName]; !exists {
+		return "", fmt.Errorf("%w: fake", blob.ErrNotFound)
+	}
+	return f.attempts[bucketName+"/"+fileName], nil
+}
+
+func (f *fakeStore) Create(ctx context.Context, bucketName, fileName string, data []byte, attempt string) error {
+	if err := f.begin(ctx, "create", bucketName, fileName); err != nil {
+		return err
+	}
+	key := bucketName + "/" + fileName
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.repeat != nil && f.repeat(key) {
+		f.createLocked(key, data, attempt)
+	}
+	if !f.createLocked(key, data, attempt) {
+		return fmt.Errorf("%w: fake", blob.ErrAlreadyExists)
+	}
+	return f.answer("create", key)
+}
+
+// createLocked stores an object unless it exists, and reports whether it did.
+// The caller holds the lock.
+func (f *fakeStore) createLocked(key string, data []byte, attempt string) bool {
+	if _, exists := f.objects[key]; exists {
+		return false
+	}
+	f.storeLocked(key, data)
+	f.attempts[key] = attempt
+	return true
+}
+
+// storeLocked stores an object and gives it a new etag. The caller holds the lock.
+func (f *fakeStore) storeLocked(key string, data []byte) {
+	f.stored++
+	f.objects[key] = data
+	f.etags[key] = fmt.Sprintf("etag-%d", f.stored)
+	delete(f.attempts, key)
+	f.writes = append(f.writes, key+"="+string(data))
+}
+
+func (f *fakeStore) Replace(ctx context.Context, bucketName, fileName string, data []byte, etag string) (string, error) {
+	if err := f.begin(ctx, "replace", bucketName, fileName); err != nil {
+		return "", err
+	}
+	key := bucketName + "/" + fileName
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.etags[key] != etag {
+		return "", fmt.Errorf("%w: fake has etag %q, not %q", blob.ErrAlreadyExists, f.etags[key], etag)
+	}
+	f.storeLocked(key, data)
+	return f.etags[key], f.answer("replace", key)
+}
+
 func (f *fakeStore) Write(ctx context.Context, bucketName, fileName string, data []byte) error {
 	if err := f.begin(ctx, "write", bucketName, fileName); err != nil {
 		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.objects[bucketName+"/"+fileName] = data
-	f.writes = append(f.writes, bucketName+"/"+fileName+"="+string(data))
-	return nil
+	f.storeLocked(bucketName+"/"+fileName, data)
+	return f.answer("write", bucketName+"/"+fileName)
 }
 
 func (f *fakeStore) WriteIfAbsent(ctx context.Context, bucketName, fileName string, data []byte) error {
@@ -146,12 +232,70 @@ func (f *fakeStore) WriteIfAbsent(ctx context.Context, bucketName, fileName stri
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, exists := f.objects[bucketName+"/"+fileName]; exists {
+	if !f.createLocked(bucketName+"/"+fileName, data, "") {
 		return fmt.Errorf("%w: fake", blob.ErrAlreadyExists)
 	}
-	f.objects[bucketName+"/"+fileName] = data
-	f.writes = append(f.writes, bucketName+"/"+fileName+"="+string(data))
+	return f.answer("write_if_absent", bucketName+"/"+fileName)
+}
+
+// answer returns the result of a call that was carried out: nil, or
+// blob.ErrUnavailable if the test wants the answer to be lost. The caller holds the lock.
+func (f *fakeStore) answer(operation, key string) error {
+	if f.lose != nil && f.lose(operation, key) {
+		return fmt.Errorf("%w: fake lost the answer", blob.ErrUnavailable)
+	}
 	return nil
+}
+
+// loseAnswers makes the calls that match lose their answer from now on.
+func (f *fakeStore) loseAnswers(lose func(operation, key string) bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lose = lose
+}
+
+// put stores an object directly, as somebody else with access to the bucket would.
+func (f *fakeStore) put(key, data string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.storeLocked(key, []byte(data))
+	f.writes = f.writes[:len(f.writes)-1]
+}
+
+// remove deletes an object directly.
+func (f *fakeStore) remove(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.objects, key)
+	delete(f.etags, key)
+	delete(f.attempts, key)
+}
+
+// clearCalls forgets the calls made so far.
+func (f *fakeStore) clearCalls() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = nil
+}
+
+// repeatCreates makes the selected calls of Create happen twice from now on.
+func (f *fakeStore) repeatCreates(repeat func(key string) bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.repeat = repeat
+}
+
+// count returns how many calls of an operation were made for "bucket/file".
+func (f *fakeStore) count(call string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	total := 0
+	for _, made := range f.calls {
+		if made == call {
+			total++
+		}
+	}
+	return total
 }
 
 // setHook installs the hook for all following calls.
@@ -219,6 +363,10 @@ func testConfig() *configurations.Config {
 	cfg.Db.WorkerCount = 4
 	cfg.Db.WorkerQueueSize = 16
 	cfg.Db.RequestTimeout = testWait
+	cfg.Db.LineReaders = 2
+	cfg.Db.MaxConcurrentReads = 4
+	cfg.Db.PointCacheMb = 1
+	cfg.Db.ManifestCacheMb = 1
 	return cfg
 }
 

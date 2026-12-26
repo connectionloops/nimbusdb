@@ -51,18 +51,26 @@ func TestValidFileNames(t *testing.T) {
 		"Arabic":                 "ملف/بيانات",
 		"emoji sequence":         "👩‍👩‍👧‍👦/🏳️‍🌈",
 		"255 byte segment":       strings.Repeat("s", 255),
-		"1024 bytes":             longName(1024),
-		"1024 bytes, multi-byte": longMultiByteName(1024),
+		"1000 bytes":             longName(1000),
+		"1000 bytes, multi-byte": longMultiByteName(1000),
 		"zero width space":       "\u200b",
 		"white space segment":    "a/\u2003/b",
-		"1024 bytes and a slash": "/" + longName(1024),
+		"almost a point":         "a/x0.bin/0.bin2/0.BIN/0.bin.",
+		"almost a line file":     "0000000001/0000000001.bi/00000x0001.bin/0000000001-bin",
+		"almost a manifest":      "Manifest.json/manifest.json2/xmanifest.json/manifest-json/manifest",
+		"no digit before .bin":   ".bin/-1.bin/1.2.bin/+1.bin/a.bin/1 .bin",
+		"digits beyond ASCII":    "\u0663.bin/\uff11.bin/\u00b2.bin",
+		"1000 bytes and a slash": "/" + longName(999) + "y",
 	} {
 		t.Run(title, func(t *testing.T) {
 			db := db.For(t)
 			body := []byte(title)
 			db.Write(bucket, name, body).IsAcknowledged()
 			db.Read(bucket, name).Returns(body)
-			db.Storage.Holds(bucket, strings.TrimPrefix(name, "/"), body)
+			db.LineWrite(bucket, name, []byte("in a line")).IsStoredAt(1)
+			db.LineRead(bucket, name).Holds([]byte("in a line")).EndsWith(2, true)
+			db.Storage.Holds(bucket, harness.Point(name), body)
+			db.Storage.Holds(bucket, harness.LineFile(name, 1), []byte("in a line"))
 		})
 	}
 }
@@ -89,7 +97,14 @@ func TestOneLeadingSlashIsIgnored(t *testing.T) {
 	db.Write(bucket, "a/b", []byte("without slash")).IsAcknowledged()
 	db.Read(bucket, "/a/b").Returns([]byte("without slash"))
 	db.Write(bucket, "/a/b", []byte("again"), harness.CreateOnly()).FailsWith(harness.Conflict)
-	db.Storage.Holds(bucket, "a/b", []byte("without slash"))
+	db.Storage.Holds(bucket, harness.Point("a/b"), []byte("without slash"))
+
+	line := harness.NumberedObjects(1, 4)
+	for i, name := range []string{"/a/b", "a/b", "/a/b", "a/b"} {
+		db.LineWrite(bucket, name, line[i]).IsStoredAt(i + 1)
+	}
+	db.LineRead(bucket, "/a/b").Holds(line...)
+	db.LineRead(bucket, "a/b").Holds(line...)
 }
 
 // refusedOnEveryShard sends reads and writes that must be answered with 400 to every shard. A server that accepts what it
@@ -101,6 +116,8 @@ func refusedOnEveryShard(db *harness.DB, bucket, file string, options ...harness
 		db.Read(bucket, file, change...).FailsWith(harness.BadRequest)
 		db.Write(bucket, file, []byte("x"), change...).FailsWith(harness.BadRequest)
 		db.Write(bucket, file, []byte("x"), append(change, harness.CreateOnly())...).FailsWith(harness.BadRequest)
+		db.LineWrite(bucket, file, []byte("x"), change...).FailsWith(harness.BadRequest)
+		db.LineRead(bucket, file, change...).FailsWith(harness.BadRequest, 0)
 	}
 }
 
@@ -111,38 +128,51 @@ func TestInvalidFileNames(t *testing.T) {
 	bucket := db.NewBucket()
 
 	for title, name := range map[string]string{
-		"only a slash":               "/",
-		"two leading slashes":        "//a",
-		"trailing slash":             "a/",
-		"slash on both sides":        "/a/",
-		"empty segment":              "a//b",
-		"dot":                        ".",
-		"dot dot":                    "..",
-		"slash dot dot":              "/..",
-		"traversal at the start":     "../secret",
-		"traversal in the middle":    "a/../../secret",
-		"traversal at the end":       "a/..",
-		"dot segment":                "a/./b",
-		"backslash":                  `a\b`,
-		"backslash traversal":        `..\secret`,
-		"NUL":                        "a\x00b",
-		"tab":                        "a\tb",
-		"escape":                     "a\x1bb",
-		"DEL":                        "a\x7fb",
-		"C1 control":                 "a\u0085b",
-		"invalid UTF-8":              "a\xff\xfeb",
-		"truncated UTF-8":            "a\xe2\x82",
-		"overlong UTF-8 slash":       "a\xc0\xafb",
-		"UTF-8 surrogate":            "a\xed\xa0\x80b",
-		"1025 bytes":                 longName(1025),
-		"1025 bytes and a slash":     "/" + longName(1025),
-		"1025 bytes, multi-byte":     longMultiByteName(1025),
-		"few characters, many bytes": longMultiByteName(2400),
-		"space":                      " ",
-		"em space":                   "\u2003",
-		"no-break spaces":            "\u00a0\u202f",
-		"many kinds of space":        "\u1680\u2028\u2029\u205f\u3000",
-		"slash and em space":         "/\u2003",
+		"only a slash":                "/",
+		"two leading slashes":         "//a",
+		"trailing slash":              "a/",
+		"slash on both sides":         "/a/",
+		"empty segment":               "a//b",
+		"dot":                         ".",
+		"dot dot":                     "..",
+		"slash dot dot":               "/..",
+		"traversal at the start":      "../secret",
+		"traversal in the middle":     "a/../../secret",
+		"traversal at the end":        "a/..",
+		"dot segment":                 "a/./b",
+		"backslash":                   `a\b`,
+		"backslash traversal":         `..\secret`,
+		"NUL":                         "a\x00b",
+		"tab":                         "a\tb",
+		"escape":                      "a\x1bb",
+		"DEL":                         "a\x7fb",
+		"C1 control":                  "a\u0085b",
+		"invalid UTF-8":               "a\xff\xfeb",
+		"truncated UTF-8":             "a\xe2\x82",
+		"overlong UTF-8 slash":        "a\xc0\xafb",
+		"UTF-8 surrogate":             "a\xed\xa0\x80b",
+		"1001 bytes":                  longName(1001),
+		"1001 bytes and a slash":      "/" + longName(1001),
+		"1001 bytes, multi-byte":      longMultiByteName(1001),
+		"few characters, many bytes":  longMultiByteName(2400),
+		"space":                       " ",
+		"em space":                    "\u2003",
+		"no-break spaces":             "\u00a0\u202f",
+		"many kinds of space":         "\u1680\u2028\u2029\u205f\u3000",
+		"slash and em space":          "/\u2003",
+		"point file":                  "0.bin",
+		"slash and point file":        "/0.bin",
+		"point file at the end":       "a/0.bin",
+		"point file as a folder":      "0.bin/a",
+		"point file in the middle":    "a/b/0.bin/c",
+		"one digit":                   "a/7.bin",
+		"line file":                   "a/0000000001.bin",
+		"line file as a folder":       "0000000001.bin/a",
+		"more digits than a line has": "a/" + strings.Repeat("9", 40) + ".bin",
+		"manifest":                    "manifest.json",
+		"slash and manifest":          "/manifest.json",
+		"manifest at the end":         "a/manifest.json",
+		"manifest in the middle":      "a/manifest.json/b",
 	} {
 		t.Run(title, func(t *testing.T) {
 			refusedOnEveryShard(db.For(t), bucket, name)
@@ -199,6 +229,8 @@ func TestInvalidBucketNames(t *testing.T) {
 			db := db.For(t)
 			db.Write(bucket, "f", []byte("x")).FailsWith(harness.BadRequest)
 			db.Read(bucket, "f").FailsWith(harness.BadRequest)
+			db.LineWrite(bucket, "f", []byte("x")).FailsWith(harness.BadRequest)
+			db.LineRead(bucket, "f").FailsWith(harness.BadRequest, 0)
 		})
 	}
 }
@@ -214,6 +246,8 @@ func TestValidBucketNames(t *testing.T) {
 	} {
 		db.Read(bucket, "f").FailsWith(harness.NotFound)
 		db.Write(bucket, "f", []byte("x")).FailsWith(harness.NotFound)
+		db.LineWrite(bucket, "f", []byte("x")).FailsWith(harness.NotFound)
+		db.LineRead(bucket, "f").FailsWith(harness.NotFound, 0)
 	}
 }
 
@@ -227,5 +261,7 @@ func TestNamesTheStorageRejects(t *testing.T) {
 		db.Write(bucket, name, []byte("x")).FailsWith(harness.BadRequest)
 		db.Write(bucket, name, []byte("x"), harness.CreateOnly()).FailsWith(harness.BadRequest)
 		db.Read(bucket, name).FailsWith(harness.BadRequest)
+		db.LineWrite(bucket, name, []byte("x")).FailsWith(harness.BadRequest)
+		db.LineRead(bucket, name).FailsWith(harness.BadRequest, 0)
 	}
 }

@@ -49,8 +49,8 @@ func TestNew_CommonSeriesExistAtZero(t *testing.T) {
 		`nimbusdb_requests_total{operation="get_shard_count",status="200"} 0`,
 		`nimbusdb_request_duration_seconds_count{operation="write"} 0`,
 		`nimbusdb_request_duration_seconds_count{operation="read"} 0`,
-		`nimbusdb_request_duration_seconds_count{operation="collection_write"} 0`,
-		`nimbusdb_request_duration_seconds_count{operation="collection_read"} 0`,
+		`nimbusdb_request_duration_seconds_count{operation="line_write"} 0`,
+		`nimbusdb_request_duration_seconds_count{operation="line_read"} 0`,
 		`nimbusdb_request_duration_seconds_count{operation="get_shard_count"} 0`,
 		`nimbusdb_request_duration_seconds_count{operation="unknown"} 0`,
 		`nimbusdb_storage_operation_duration_seconds_count{operation="read",result="ok"} 0`,
@@ -66,6 +66,50 @@ func TestNew_CommonSeriesExistAtZero(t *testing.T) {
 		`nimbusdb_dropped_messages_total 0`,
 		`nimbusdb_nats_connected 0`,
 		`nimbusdb_nats_reconnects_total 0`,
+		`nimbusdb_requests_total{operation="line_write",status="200"} 0`,
+		`nimbusdb_requests_total{operation="line_write",status="503"} 0`,
+		`nimbusdb_requests_total{operation="line_read",status="200"} 0`,
+		`nimbusdb_requests_total{operation="line_read",status="404"} 0`,
+		`nimbusdb_payload_bytes_count{operation="line_write"} 0`,
+		`nimbusdb_payload_bytes_count{operation="line_read"} 0`,
+		`nimbusdb_storage_operation_duration_seconds_count{operation="head",result="not_found"} 0`,
+		`nimbusdb_storage_operation_duration_seconds_count{operation="create",result="already_exists"} 0`,
+		`nimbusdb_storage_operation_duration_seconds_count{operation="replace",result="ok"} 0`,
+		`nimbusdb_cache_hits_total{cache="point"} 0`,
+		`nimbusdb_cache_misses_total{cache="point"} 0`,
+		`nimbusdb_cache_evictions_total{cache="point"} 0`,
+		`nimbusdb_cache_bytes{cache="point"} 0`,
+		`nimbusdb_cache_hits_total{cache="manifest"} 0`,
+		`nimbusdb_cache_misses_total{cache="manifest"} 0`,
+		`nimbusdb_cache_evictions_total{cache="manifest"} 0`,
+		`nimbusdb_cache_bytes{cache="manifest"} 0`,
+		`nimbusdb_uncacheable_keys_total 0`,
+		`nimbusdb_reply_permission_errors_total 0`,
+		`nimbusdb_line_read_objects_total 0`,
+		`nimbusdb_line_read_pages_total 0`,
+		`nimbusdb_line_end_searches_total 0`,
+		`nimbusdb_manifest_write_failures_total 0`,
+	)
+}
+
+// The numbers of a cache are read from the cache at every scrape.
+func TestSetCacheSource(t *testing.T) {
+	m := newTestMetrics()
+	stats := CacheStats{Hits: 1, Misses: 2, Evictions: 3, Bytes: 4}
+	m.SetCacheSource(CachePoint, func() CacheStats { return stats })
+	assertLines(t, scrape(t, m),
+		`nimbusdb_cache_hits_total{cache="point"} 1`,
+		`nimbusdb_cache_misses_total{cache="point"} 2`,
+		`nimbusdb_cache_evictions_total{cache="point"} 3`,
+		`nimbusdb_cache_bytes{cache="point"} 4`,
+		`nimbusdb_cache_hits_total{cache="manifest"} 0`,
+	)
+
+	stats.Hits = 10
+	m.SetCacheSource(CacheManifest, func() CacheStats { return CacheStats{Bytes: 99} })
+	assertLines(t, scrape(t, m),
+		`nimbusdb_cache_hits_total{cache="point"} 10`,
+		`nimbusdb_cache_bytes{cache="manifest"} 99`,
 	)
 }
 
@@ -100,7 +144,7 @@ func TestObserve(t *testing.T) {
 	m := newTestMetrics()
 	m.ObserveRequest(OperationRead, 200, 3*time.Millisecond)
 	m.ObserveRequest(OperationRead, 200, 30*time.Millisecond)
-	m.ObserveRequest(OperationCollectionRead, 501, time.Millisecond)
+	m.ObserveRequest(OperationLineRead, 500, time.Millisecond)
 	m.ObserveRequest(OperationUnknown, 418, time.Millisecond) // a code without a prepared label
 	m.ObservePayload(OperationWrite, 300)
 	m.ObserveStorage(StorageWriteIfAbsent, ResultAlreadyExists, 2*time.Second)
@@ -111,7 +155,7 @@ func TestObserve(t *testing.T) {
 
 	assertLines(t, scrape(t, m),
 		`nimbusdb_requests_total{operation="read",status="200"} 2`,
-		`nimbusdb_requests_total{operation="collection_read",status="501"} 1`,
+		`nimbusdb_requests_total{operation="line_read",status="500"} 1`,
 		`nimbusdb_requests_total{operation="unknown",status="418"} 1`,
 		`nimbusdb_request_duration_seconds_bucket{operation="read",le="0.0025"} 0`,
 		`nimbusdb_request_duration_seconds_bucket{operation="read",le="0.005"} 1`,
@@ -140,7 +184,7 @@ func TestSetDroppedSource(t *testing.T) {
 }
 
 func TestStatusLabel(t *testing.T) {
-	for status, want := range map[int]string{200: "200", 400: "400", 403: "403", 404: "404", 409: "409", 413: "413", 500: "500", 501: "501", 503: "503", 418: "418"} {
+	for status, want := range map[int]string{200: "200", 400: "400", 403: "403", 404: "404", 409: "409", 413: "413", 500: "500", 503: "503", 418: "418"} {
 		if got := statusLabel(status); got != want {
 			t.Errorf("statusLabel(%d) = %q, want %q", status, got, want)
 		}

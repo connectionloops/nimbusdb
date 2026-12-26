@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -339,98 +340,6 @@ func TestReadAndWrite_DeadlineIsUnavailable(t *testing.T) {
 	}
 }
 
-func TestCreateBucket_RejectsInvalidNames(t *testing.T) {
-	client, fake := newTestClient(t)
-	for _, name := range []string{"", "ab", "Upper-Case", "has_underscore", "double..dot", "-starts-with-dash", strings.Repeat("a", 64)} {
-		err := client.CreateBucket(context.Background(), name)
-		if err == nil || !strings.Contains(err.Error(), "invalid bucket name") {
-			t.Errorf("CreateBucket(%q) error = %v, want an invalid name error", name, err)
-		}
-		if _, exists := fake.Bucket(name); exists {
-			t.Errorf("CreateBucket(%q) created the bucket", name)
-		}
-	}
-}
-
-// assertConfigured checks that a bucket has versioning and both lifecycle rules,
-// with the day counts of testConfig.
-func assertConfigured(t *testing.T, fake *s3fake.Server, name string) {
-	t.Helper()
-	bucket, exists := fake.Bucket(name)
-	if !exists {
-		t.Fatalf("bucket %q does not exist", name)
-	}
-	if !strings.Contains(bucket.Versioning, "<Status>Enabled</Status>") {
-		t.Errorf("versioning = %q, want it enabled", bucket.Versioning)
-	}
-	wantRules := []string{
-		"<Rule><DelMarkerExpiration><Days>3</Days></DelMarkerExpiration><ID>CleanDeleteMarkers</ID><Status>Enabled</Status>",
-		"<ID>CleanOldVersions</ID><NoncurrentVersionExpiration><NoncurrentDays>7</NoncurrentDays></NoncurrentVersionExpiration><Status>Enabled</Status>",
-	}
-	for _, rule := range wantRules {
-		if !strings.Contains(bucket.Lifecycle, rule) {
-			t.Errorf("lifecycle = %q, want it to contain %q", bucket.Lifecycle, rule)
-		}
-	}
-}
-
-func TestCreateBucket_CreatesVersionedBucketWithLifecycle(t *testing.T) {
-	client, fake := newTestClient(t)
-	if err := client.CreateBucket(context.Background(), "new-bucket"); err != nil {
-		t.Fatalf("CreateBucket failed: %v", err)
-	}
-	assertConfigured(t, fake, "new-bucket")
-}
-
-func TestCreateBucket_ConfiguresExistingBucketAndKeepsItsObjects(t *testing.T) {
-	client, fake := newTestClient(t)
-	ctx := context.Background()
-	if err := client.Write(ctx, "bucket", "key", []byte("kept")); err != nil {
-		t.Fatalf("Write failed: %v", err)
-	}
-
-	for i := 0; i < 2; i++ { // the second call checks that it can be repeated
-		if err := client.CreateBucket(ctx, "bucket"); err != nil {
-			t.Fatalf("CreateBucket call %d failed: %v", i+1, err)
-		}
-	}
-	assertConfigured(t, fake, "bucket")
-	if got := string(object(t, fake, "key")); got != "kept" {
-		t.Errorf("object = %q after CreateBucket, want it untouched", got)
-	}
-}
-
-func TestCreateBucket_ReportsTheFailingStep(t *testing.T) {
-	tests := []struct {
-		name    string
-		bucket  string
-		fails   func(r *http.Request) bool
-		wantErr string
-	}{
-		{"exists check", "bucket", func(r *http.Request) bool { return r.Method == http.MethodHead }, "failed to check if bucket exists"},
-		{"create", "new-bucket", func(r *http.Request) bool { return r.Method == http.MethodPut && r.URL.RawQuery == "" }, "failed to create bucket new-bucket"},
-		{"versioning", "bucket", func(r *http.Request) bool { return r.URL.Query().Has("versioning") }, "failed to enable versioning on bucket bucket"},
-		{"lifecycle", "bucket", func(r *http.Request) bool { return r.URL.Query().Has("lifecycle") }, "failed to apply lifecycle rules to bucket bucket"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			client, fake := newTestClient(t)
-			fake.Intercept(func(w http.ResponseWriter, r *http.Request) bool {
-				if !tt.fails(r) {
-					return false
-				}
-				s3fake.WriteError(w, http.StatusForbidden, "AccessDenied")
-				return true
-			})
-
-			err := client.CreateBucket(context.Background(), tt.bucket)
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Fatalf("CreateBucket error = %v, want it to contain %q", err, tt.wantErr)
-			}
-		})
-	}
-}
-
 // answerObjectRequests makes the fake answer every object request with an S3 error.
 func answerObjectRequests(fake *s3fake.Server, status int, code string) {
 	fake.Intercept(func(w http.ResponseWriter, r *http.Request) bool {
@@ -559,17 +468,108 @@ func TestWriteIfAbsent_IsNotRetriedOnServerErrors(t *testing.T) {
 	}
 }
 
-// Replacing an object twice gives the same result as once, so plain writes keep their retries.
-func TestWrite_IsRetriedAfterALostAnswer(t *testing.T) {
+// Go's HTTP transport repeats a request by itself when a connection it took from its
+// pool turns out to be dead, but only a request it takes for repeatable: a GET or a
+// HEAD, or one with an Idempotency-Key header. A PUT of ours must never be one of
+// them, or a write would be sent twice without anybody knowing. So every kind of
+// write is sent here on a connection that was used before, the object store carries
+// it out and hangs up without an answer, which is exactly when the transport would
+// try again, and the object store must have seen it once.
+func TestWrites_AreNotRepeatedByTheTransport(t *testing.T) {
+	writes := map[string]func(client *Client) error{
+		"Write":         func(c *Client) error { return c.Write(context.Background(), "bucket", "key", []byte("x")) },
+		"WriteIfAbsent": func(c *Client) error { return c.WriteIfAbsent(context.Background(), "bucket", "key", []byte("x")) },
+		"Create":        func(c *Client) error { return c.Create(context.Background(), "bucket", "key", []byte("x"), "attempt") },
+		"Replace": func(c *Client) error {
+			_, err := c.Replace(context.Background(), "bucket", "key", []byte("x"), "")
+			return err
+		},
+	}
+	for name, write := range writes {
+		t.Run(name, func(t *testing.T) {
+			client, fake := newTestClient(t)
+			// The connection is in the pool after this, and the bucket lookup is done
+			if err := client.Write(context.Background(), "bucket", "warm-up", []byte("x")); err != nil {
+				t.Fatalf("Write failed: %v", err)
+			}
+
+			var puts atomic.Int32
+			var idempotent atomic.Bool
+			count := countPuts(&puts)
+			fake.LoseAnswers(func(r *http.Request) bool {
+				if r.Header.Get("Idempotency-Key") != "" || r.Header.Get("X-Idempotency-Key") != "" {
+					idempotent.Store(true)
+				}
+				return count(r)
+			})
+			if err := write(client); !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("error = %v, want ErrUnavailable for the lost answer", err)
+			}
+			if puts.Load() != 1 {
+				t.Errorf("the object store received the write %d times, want once", puts.Load())
+			}
+			if idempotent.Load() {
+				t.Error("the write carries an idempotency header, which allows the transport to send it again")
+			}
+		})
+	}
+}
+
+// The control for the test above: the same situation with a GET, sent through the
+// same kind of transport without the MinIO client in between, is sent twice. So the
+// object store hanging up on a used connection really is what makes the transport
+// try again, and the single PUT above is the transport's decision and not luck.
+func TestWrites_ControlTheTransportDoesRepeatAGet(t *testing.T) {
+	fake := s3fake.New()
+	t.Cleanup(fake.Close)
+	fake.CreateBucket("bucket")
+	fake.Put("bucket", "key", []byte("x"))
+	transport, err := newTransport(testConfig(fake))
+	if err != nil {
+		t.Fatalf("newTransport failed: %v", err)
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	raw := &http.Client{Transport: transport}
+	url := "http://" + fake.Endpoint() + "/bucket/key"
+
+	// The connection is in the pool after this
+	warmUp, err := raw.Get(url)
+	if err != nil {
+		t.Fatalf("GET failed: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, warmUp.Body)
+	_ = warmUp.Body.Close()
+
+	var gets atomic.Int32
+	fake.LoseAnswers(func(*http.Request) bool {
+		gets.Add(1)
+		return true
+	})
+	if lost, err := raw.Get(url); err == nil {
+		_ = lost.Body.Close()
+		t.Fatal("the GET got an answer although every answer is lost")
+	}
+	// Once on the used connection, once more on a new one; then the transport gives up
+	if gets.Load() != 2 {
+		t.Errorf("the object store received the GET %d times, want 2: the transport did not try again", gets.Load())
+	}
+}
+
+// A plain write is not sent again by the client either. If it were, the caller would
+// see a success and never learn that an earlier try may still arrive.
+func TestWrite_IsNotRetriedAfterALostAnswer(t *testing.T) {
 	client, fake := newTestClient(t)
 	var puts atomic.Int32
 	count := countPuts(&puts)
 	fake.LoseAnswers(func(r *http.Request) bool { return count(r) && puts.Load() == 1 })
 
-	if err := client.Write(context.Background(), "bucket", "key", []byte("written")); err != nil {
-		t.Fatalf("Write failed although only the first answer was lost: %v", err)
+	if err := client.Write(context.Background(), "bucket", "key", []byte("written")); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Write error = %v, want ErrUnavailable for the lost answer", err)
 	}
-	if puts.Load() != 2 {
-		t.Errorf("the write was sent %d times, want 2", puts.Load())
+	if puts.Load() != 1 {
+		t.Errorf("the write was sent %d times, want once", puts.Load())
+	}
+	if got := string(object(t, fake, "key")); got != "written" {
+		t.Errorf("object = %q, want the content of the write whose answer was lost", got)
 	}
 }

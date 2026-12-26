@@ -28,8 +28,6 @@ func validate(cfg *Config) error {
 		checkBlobEndpoint(cfg.Blob.Endpoint),
 		checkRequired("blob.accessKeyID", cfg.Blob.AccessKeyID),
 		checkRequired("blob.secretAccessKey", cfg.Blob.SecretAccessKey),
-		checkRange("blob.deleteMarkerCleanupDelayDays", cfg.Blob.DeleteMarkerCleanupDelayDays, 1, MaxCleanupDelayDays),
-		checkRange("blob.nonCurrentVersionCleanupDelayDays", cfg.Blob.NonCurrentVersionCleanupDelayDays, 1, MaxCleanupDelayDays),
 
 		natsURLError,
 		checkNATSCreds(cfg.NATS.Creds),
@@ -38,6 +36,11 @@ func validate(cfg *Config) error {
 		checkRange("db.workerCount", cfg.Db.WorkerCount, 1, MaxDbWorkerCount),
 		checkRange("db.workerQueueSize", cfg.Db.WorkerQueueSize, 1, MaxDbWorkerQueueSize),
 		checkTimeout("db.requestTimeout", cfg.Db.RequestTimeout),
+		checkRange("db.lineReaders", cfg.Db.LineReaders, 1, MaxDbLineReaders),
+		checkRange("db.maxConcurrentReads", cfg.Db.MaxConcurrentReads, 1, MaxDbConcurrentReads),
+		checkRange("db.pointCacheMb", cfg.Db.PointCacheMb, 0, MaxDbCacheMb),
+		checkDelay("db.pointCacheDelay", cfg.Db.PointCacheDelay, MaxDbPointCacheDelay),
+		checkRange("db.manifestCacheMb", cfg.Db.ManifestCacheMb, 0, MaxDbCacheMb),
 	)
 }
 
@@ -61,6 +64,15 @@ func checkRequired(key, value string) error {
 func checkTimeout(key string, value time.Duration) error {
 	if value < MinTimeout {
 		return fmt.Errorf("%s must be at least %s, got %s", key, MinTimeout, value)
+	}
+	return nil
+}
+
+// checkDelay reports a waiting time that is negative or longer than longest.
+// Unlike a timeout it may be zero: no waiting at all.
+func checkDelay(key string, value, longest time.Duration) error {
+	if value < 0 || value > longest {
+		return fmt.Errorf("%s must be between 0s and %s, got %s", key, longest, value)
 	}
 	return nil
 }

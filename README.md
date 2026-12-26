@@ -2,18 +2,18 @@
 
 A lean, high-performance database that uses object storage as its storage layer. Built for massive scale at minimal cost.
 
-Your application sends a message over [NATS](https://nats.io) to save or read an object by its id. NimbusDb keeps the
-object in a bucket of your object store, such as MinIO.
+Your application sends a message over [NATS](https://nats.io) to save or read objects by a key. NimbusDb keeps them
+in a bucket of your object store, such as MinIO.
 
 > NimbusDb works with MinIO today. Other S3 compatible stores should work but are not tested yet. Azure Blob Storage support is upcoming!
 
 ## Status
 
-NimbusDb is young. Saving and reading single objects works and is tested, also under overload and during outages. Not there yet:
+NimbusDb is young. All four operations work and are tested, also under overload and during outages: writing and reading single
+objects ([points](devdocs/api.md#point-and-line)) and series of objects ([lines](devdocs/api.md#point-and-line)). Not there yet:
 
-- collections (temporal streaming), with the operations [line write and line read](devdocs/api.md#the-four-operations)
-- distributed mode, in which each [shard](devdocs/api.md#shard) has one owner, so that several instances
-  keep the order of requests too
+- distributed mode, in which each [shard](devdocs/api.md#shard) has one owner. Until then, run one instance
+- compaction, which merges the many small files of a long line
 - client libraries: until then you need a NATS library and [a few steps](devdocs/api.md#writing-a-client)
 
 See [Known limits](devdocs/README.md#known-limits) for the details.
@@ -29,7 +29,7 @@ See [Known limits](devdocs/README.md#known-limits) for the details.
 
 ### Lightweight & Performant
 
-Built from scratch in Go with minimal resource footprint. Uses NATS as the communication layer: no load balancers, no DNS complexity. You can run several instances, and NATS spreads the requests over them. Until distributed mode exists, the [order of requests](devdocs/api.md#ordering) is only kept within one instance.
+Built from scratch in Go with minimal resource footprint. Uses NATS as the communication layer: no load balancers, no DNS complexity. Until distributed mode exists, [run one instance](devdocs/config.md#one-instance).
 
 ### Optimized Access Patterns
 
@@ -39,7 +39,9 @@ Nimbus is made for workloads matching these patterns:
 
    - People often underestimate this usecase. It is quite versatile and many workloads can be fit into this.
 
-2. **Temporal streaming** (planned, as line write and line read): Stream objects from collections in insertion timestamp order. e.g. get all activities performed by a user.
+2. **Temporal streaming**: Stream the objects of a line in the order in which they were inserted. e.g. get all activities performed by a user.
+
+   - The objects are sent to your app one by one. This is extremely useful in cases where you need to process objects one by one.
 
 **Ideal use cases**: Event sourcing, audit trails, time-series logs, document stores, and any workload where data is append-heavy with lookups by a single Id.
 
@@ -60,8 +62,8 @@ The answer `Ready` means that NimbusDb takes requests. Now save and read your fi
 
 ## API
 
-See [API Doc](devdocs/api.md). It starts with the [concepts](devdocs/api.md#concepts): what a bucket, a file name and a
-shard are, and why a request needs them.
+See [API Doc](devdocs/api.md). It starts with the [concepts](devdocs/api.md#concepts): what a bucket, a key, a point, a
+line and a shard are, and why a request needs them.
 
 ## Operation
 

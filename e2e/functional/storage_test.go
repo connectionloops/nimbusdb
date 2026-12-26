@@ -3,7 +3,6 @@ package functional
 import (
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -88,6 +87,8 @@ func TestStorageErrors(t *testing.T) {
 		{"504/GatewayTimeout", harness.Busy, harness.Busy, harness.Busy, "unavailable"},
 		{"429/TooManyRequests", harness.Busy, harness.Busy, harness.Busy, "unavailable"},
 		{"400/RequestTimeout", harness.Busy, harness.Busy, harness.Busy, "unavailable"},
+		// MinIO says this to everybody when it shuts down.
+		{"499/ClientDisconnected", harness.Busy, harness.Busy, harness.Busy, "unavailable"},
 	}
 	// This group ends when all of its parallel tests have ended.
 	t.Run("answers", func(t *testing.T) {
@@ -107,9 +108,9 @@ func TestStorageErrors(t *testing.T) {
 						t.Errorf("%s: the reply repeats the words of the storage: %s", operation, harness.Preview(reply.Body))
 					}
 				}
-				reads, writes, creates := storage.count("GET", script+"read"), storage.count("PUT", script+"write"), storage.count("PUT", script+"create")
-				if reads < 1 || reads > 3 || writes < 1 || writes > 3 || creates != 1 {
-					t.Errorf("the storage was asked %d times for the read, %d for the write and %d for the create-only write, want up to 3, up to 3 and 1",
+				reads, writes, creates := storage.count("GET", harness.Point(script+"read")), storage.count("PUT", harness.Point(script+"write")), storage.count("PUT", harness.Point(script+"create"))
+				if reads < 1 || reads > 3 || writes != 1 || creates != 1 {
+					t.Errorf("the storage was asked %d times for the read, %d for the write and %d for the create-only write, want up to 3, 1 and 1",
 						reads, writes, creates)
 				}
 			})
@@ -142,9 +143,9 @@ func TestStorageErrors(t *testing.T) {
 	})
 }
 
-// TestShortStorageTroubleIsHidden lets the storage fail twice for each request. Reads and plain writes are tried up to
-// three times, so the client notices nothing. A create-only write is sent once, whatever happens.
-func TestShortStorageTroubleIsHidden(t *testing.T) {
+// TestShortStorageTroubleIsHiddenFromReads lets the storage fail twice for each request. Reads are tried up to three times,
+// so the client notices nothing. Every write is sent once, whatever happens, and only the client can send it again.
+func TestShortStorageTroubleIsHiddenFromReads(t *testing.T) {
 	t.Parallel()
 	storage := &scriptedStorage{attempts: map[string]int{}}
 	lab := harness.CalmLab(t)
@@ -152,13 +153,20 @@ func TestShortStorageTroubleIsHidden(t *testing.T) {
 	db := lab.StartServer(nil).Connect()
 	bucket := db.NewBucket()
 	const script = "503/SlowDown/2/"
-	db.Storage.Put(bucket, "answer/"+script+"read", []byte("there"))
+	db.Storage.Put(bucket, harness.Point("answer/"+script+"read"), []byte("there"))
 
 	db.Read(bucket, "answer/"+script+"read").Returns([]byte("there"))
-	db.Write(bucket, "answer/"+script+"write", []byte("stored")).IsAcknowledged()
-	db.Storage.Holds(bucket, "answer/"+script+"write", []byte("stored"))
-	db.Write(bucket, "answer/"+script+"create", []byte("x"), harness.CreateOnly()).FailsWith(harness.Busy)
-	db.Storage.IsMissing(bucket, "answer/"+script+"create")
+	for file, options := range map[string][]harness.Option{"write": nil, "create": {harness.CreateOnly()}} {
+		for try := 1; try <= 2; try++ {
+			db.Write(bucket, "answer/"+script+file, []byte("stored"), options...).FailsWith(harness.Busy)
+			if arrived := storage.count("PUT", harness.Point(script+file)); arrived != try {
+				t.Errorf("%s: after %d requests of the client the storage has got %d writes", file, try, arrived)
+			}
+		}
+		db.Storage.IsMissing(bucket, harness.Point("answer/"+script+file))
+		db.Write(bucket, "answer/"+script+file, []byte("stored"), options...).IsAcknowledged()
+		db.Storage.Holds(bucket, harness.Point("answer/"+script+file), []byte("stored"))
+	}
 }
 
 // TestCreateOnlyAnswersOfTheStorage covers the two answers that only create-only writes can get. The first means that
@@ -183,8 +191,8 @@ func TestOneStorageRequestPerOperation(t *testing.T) {
 	gate := lab.GateStorage()
 	db := lab.StartServer(nil).Connect()
 	bucket := db.NewBucket()
-	db.Storage.Put(bucket, "read", []byte("x"))
-	db.Storage.Put(bucket, "big", make([]byte, db.Conn.MaxPayload()+1))
+	db.Storage.Put(bucket, harness.Point("read"), []byte("x"))
+	db.Storage.Put(bucket, harness.Point("big"), make([]byte, db.Conn.MaxPayload()+1))
 
 	db.Read(bucket, "read").Returns([]byte("x"))
 	db.Read(bucket, "missing").FailsWith(harness.NotFound)
@@ -196,7 +204,7 @@ func TestOneStorageRequestPerOperation(t *testing.T) {
 	for file, method := range map[string]string{
 		"read": "GET", "missing": "GET", "big": "GET", "new": "PUT", "largest": "PUT", "created": "PUT",
 	} {
-		if requests := gate.Requests(bucket, file); !slices.Equal(requests, []string{method}) {
+		if requests := gate.Requests(bucket, file+"/*"); len(requests) != 1 || requests[0].Method != method {
 			t.Errorf("%q needed the storage requests %v, want one %s", file, requests, method)
 		}
 	}
@@ -207,7 +215,7 @@ func TestTooLargeObjectsAreNotDownloaded(t *testing.T) {
 	t.Parallel()
 	lab := harness.CalmLab(t)
 	lab.ProxyStorage(func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
-		if !strings.HasSuffix(request.URL.Path, "/endless") {
+		if !strings.HasSuffix(request.URL.Path, "/endless/0.bin") {
 			forward(answer, request)
 			return
 		}

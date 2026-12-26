@@ -264,6 +264,8 @@ type Launch struct {
 	Files map[string]string
 	// WorkDir is the working directory of the server, by default that of the image.
 	WorkDir string
+	// Memory is the memory limit of the container, such as "256m", by default that of all servers.
+	Memory string
 	// HTTPPort is where the settings above make the server listen for HTTP, by default 8080.
 	HTTPPort int
 }
@@ -294,7 +296,7 @@ func (l *Lab) StartServer(settings Env) *Server {
 // both directly: there nothing excuses a failed start.
 func (s *Server) restartUntilReady() {
 	s.t.Helper()
-	Eventually(s.t, startLimit, "the server is ready or has ended", func() error {
+	eventually(s.t, startLimit, engineInterval, "the server is ready or has ended", func() error {
 		if s.HTTP.IsReady() {
 			return nil
 		}
@@ -322,9 +324,11 @@ func (l *Lab) Launch(launch Launch) *Server {
 		"BLOB_ENDPOINT":          l.StorageAddress(),
 		"BLOB_ACCESS_KEY_ID":     labAccessKey,
 		"BLOB_SECRET_ACCESS_KEY": labSecretKey,
+		// By default the point cache stays empty for a minute. Tests of the cache should not have to wait.
+		"DB_POINT_CACHE_DELAY": "0s",
 	}
 	// The same restrictions as in compose.yaml, plus a memory limit that turns unbounded growth into a crash.
-	options := []string{"--read-only", "--cap-drop", "ALL", "--memory", Setting("E2E_SERVER_MEMORY", "1g")}
+	options := []string{"--read-only", "--cap-drop", "ALL", "--memory", cmp.Or(launch.Memory, Setting("E2E_SERVER_MEMORY", "1g"))}
 	if l.nats != nil {
 		env["NATS_URL"] = fmt.Sprintf("nats://%s:%d", testHost, l.nats.port)
 	}
@@ -359,12 +363,16 @@ func uniquePrefix() string { return fmt.Sprintf("server-%08x", rand.Uint32()) }
 // WaitUntilReady waits until /ready answers 200 and fails early when the process has exited.
 func (s *Server) WaitUntilReady() {
 	s.t.Helper()
+	asked := time.Now()
 	Eventually(s.t, startLimit, "the server is ready", func() error {
 		if s.HTTP.IsReady() {
 			return nil
 		}
-		if !s.IsRunning() {
-			s.t.Fatalf("the server exited during startup")
+		if time.Since(asked) > engineInterval {
+			if !s.IsRunning() {
+				s.t.Fatalf("the server exited during startup")
+			}
+			asked = time.Now()
 		}
 		return errors.New("/ready does not answer 200")
 	})

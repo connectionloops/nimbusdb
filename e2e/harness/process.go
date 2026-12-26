@@ -36,7 +36,16 @@ var serverCommand = sync.OnceValues(func() ([]string, error) {
 // process builds the command that runs the server a second time inside the container of this one. That takes a fraction
 // of the time of a new container, so tests can afford to try every setting. Name and address of everything are those of
 // the lab; only the subject prefix and the HTTP port differ, so that the two servers don't meet.
-func (s *Server) process(ctx context.Context, launch Launch) (command *exec.Cmd, prefix string) {
+//
+// params:
+//   - ctx: Ends the command, but not the server.
+//   - launch: The settings of the server.
+//   - options: Flags for the exec command of the engine.
+//
+// return:
+//   - command: The command, not started yet.
+//   - prefix: The subject prefix of the server.
+func (s *Server) process(ctx context.Context, launch Launch, options ...string) (command *exec.Cmd, prefix string) {
 	s.t.Helper()
 	program, err := serverCommand()
 	if err != nil {
@@ -48,7 +57,7 @@ func (s *Server) process(ctx context.Context, launch Launch) (command *exec.Cmd,
 	}
 	// An empty value stays in the environment here, which counts as unset too.
 	maps.Copy(env, launch.Env)
-	args := []string{"exec"}
+	args := append([]string{"exec"}, options...)
 	for name, value := range env {
 		args = append(args, "--env", name+"="+value)
 	}
@@ -115,7 +124,9 @@ func (s *Server) Refuses(t testing.TB, launch Launch) {
 	}
 }
 
-// Accepts asserts that the server starts with the given settings and answers requests.
+// Accepts asserts that the server starts with the given settings and answers requests. It keeps running until its container
+// ends. Nobody listens to its output: a command that stays connected for that would have to be killed in the end, and it is up
+// to the engine what then becomes of its side of the connection.
 //
 // params:
 //   - t: The running test.
@@ -125,26 +136,17 @@ func (s *Server) Refuses(t testing.TB, launch Launch) {
 //   - *DB: A client for the new server. Its HTTP field must not be used, because the port is not published.
 func (s *Server) Accepts(t testing.TB, launch Launch) *DB {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	command, prefix := s.process(ctx, launch)
-	if err := command.Start(); err != nil {
-		cancel()
-		t.Fatalf("run the server: %v", err)
+	ctx, cancel := context.WithTimeout(context.Background(), engineLimit)
+	defer cancel()
+	command, prefix := s.process(ctx, launch, "--detach")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("run the server: %v: %s", err, output)
 	}
-	ended := make(chan struct{})
-	go func() { _ = command.Wait(); close(ended) }()
-	// The process itself ends with its container. This only ends the command that watches it.
-	t.Cleanup(func() { cancel(); <-ended })
 
 	endpoints := s.endpoints
 	endpoints.SubjectPrefix = prefix
 	conn := Dial(t, endpoints)
 	Eventually(t, startLimit, "the server answers", func() error {
-		select {
-		case <-ended:
-			t.Fatalf("the server ended with exit code %d", command.ProcessState.ExitCode())
-		default:
-		}
 		_, err := conn.Request(prefix+".config.getShardCount", nil, time.Second)
 		return err
 	})

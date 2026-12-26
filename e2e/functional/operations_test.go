@@ -1,6 +1,7 @@
 package functional
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -11,7 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// TestWriteThenRead covers the plain round trip through NimbusDb and its storage.
+// TestWriteThenRead covers the plain round trip of a point through NimbusDb and its storage.
 func TestWriteThenRead(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
@@ -20,7 +21,7 @@ func TestWriteThenRead(t *testing.T) {
 	db.Write(bucket, "folder/hello.txt", []byte("hello")).IsAcknowledged()
 
 	db.Read(bucket, "folder/hello.txt").Returns([]byte("hello"))
-	db.Storage.Holds(bucket, "folder/hello.txt", []byte("hello"))
+	db.Storage.Holds(bucket, harness.Point("folder/hello.txt"), []byte("hello"))
 }
 
 // TestObjectsWrittenDirectlyAreReadable proves that NimbusDb adds no format of its own.
@@ -30,7 +31,7 @@ func TestObjectsWrittenDirectlyAreReadable(t *testing.T) {
 	bucket := db.NewBucket()
 	body := harness.RandomBytes(5000)
 
-	db.Storage.Put(bucket, "direct.bin", body)
+	db.Storage.Put(bucket, harness.Point("direct.bin"), body)
 
 	db.Read(bucket, "direct.bin").Returns(body)
 }
@@ -62,15 +63,15 @@ func TestOverwrite(t *testing.T) {
 	})
 	t.Run("false respects objects written directly", func(t *testing.T) {
 		db := db.For(t)
-		db.Storage.Put(bucket, "direct", first)
+		db.Storage.Put(bucket, harness.Point("direct"), first)
 		db.Write(bucket, "direct", second, harness.CreateOnly()).FailsWith(harness.Conflict)
-		db.Storage.Holds(bucket, "direct", first)
+		db.Storage.Holds(bucket, harness.Point("direct"), first)
 	})
 	t.Run("false succeeds again after a delete", func(t *testing.T) {
 		db := db.For(t)
 		versioned := db.Storage.NewVersionedBucket()
 		db.Write(versioned, "deleted", first, harness.CreateOnly()).IsAcknowledged()
-		db.Storage.Remove(versioned, "deleted")
+		db.Storage.Remove(versioned, harness.Point("deleted"))
 		db.Read(versioned, "deleted").FailsWith(harness.NotFound)
 		db.Write(versioned, "deleted", second, harness.CreateOnly()).IsAcknowledged()
 		db.Read(versioned, "deleted").Returns(second)
@@ -109,6 +110,11 @@ func TestMissingThings(t *testing.T) {
 	db.Write(noBucket, "file", []byte("x")).FailsWith(harness.NotFound)
 	db.Write(noBucket, "file", []byte("x"), harness.CreateOnly()).FailsWith(harness.NotFound)
 
+	db.LineRead(bucket, "missing").FailsWith(harness.NotFound, 0)
+	db.LineRead(bucket, "missing", harness.From(7)).FailsWith(harness.NotFound, 0)
+	db.LineRead(noBucket, "file").FailsWith(harness.NotFound, 0)
+	db.LineWrite(noBucket, "file", []byte("x")).FailsWith(harness.NotFound)
+
 	db.Write(bucket, "folder/file", []byte("x")).IsAcknowledged()
 	db.Read(bucket, "folder").FailsWith(harness.NotFound)
 	db.Read(bucket, "FOLDER/file").FailsWith(harness.NotFound)
@@ -138,36 +144,6 @@ func TestDataIsNeverMistakenForAnError(t *testing.T) {
 	db.Read(bucket, "failure").Returns(failure.Body)
 }
 
-// TestCollectionOperationsAreNotImplemented covers 501, which comes on every shard and whatever the headers are.
-func TestCollectionOperationsAreNotImplemented(t *testing.T) {
-	t.Parallel()
-	db := harness.OpenShared(t)
-	bucket := db.NewBucket()
-
-	db.Write(bucket, "c", []byte("x"), harness.With("type", harness.TypeCollectionWrite)).FailsWith(harness.NotImplemented)
-	db.Read(bucket, "c", harness.With("type", harness.TypeCollectionRead)).FailsWith(harness.NotImplemented)
-	db.Read(bucket, "c").FailsWith(harness.NotFound)
-
-	for _, kind := range []string{harness.TypeCollectionWrite, harness.TypeCollectionRead} {
-		for title, headers := range map[string]nats.Header{
-			"alone":                    {},
-			"with empty headers":       {"bucketName": {""}, "fileName": {""}, "overwrite": {""}},
-			"with an invalid bucket":   {"bucketName": {"NO"}, "fileName": {"f"}},
-			"with a missing bucket":    {"bucketName": {"nimbus-e2e-does-not-exist"}, "fileName": {"f"}},
-			"with an invalid file":     {"bucketName": {bucket}, "fileName": {"../a//b"}},
-			"with an invalid override": {"bucketName": {bucket}, "fileName": {"f"}, "overwrite": {"maybe"}},
-			"with valid headers":       {"bucketName": {bucket}, "fileName": {"f"}},
-		} {
-			t.Run("type "+kind+" "+title, func(t *testing.T) {
-				headers["type"] = []string{kind}
-				for shard := range db.Shards {
-					db.For(t).Send(&nats.Msg{Subject: db.ShardSubject(shard), Header: headers}).FailsWith(harness.NotImplemented)
-				}
-			})
-		}
-	}
-}
-
 // TestFirstOfRepeatedHeadersCounts repeats one header at a time. Both values are valid, so only the choice between them
 // decides the outcome.
 func TestFirstOfRepeatedHeadersCounts(t *testing.T) {
@@ -183,7 +159,9 @@ func TestFirstOfRepeatedHeadersCounts(t *testing.T) {
 		db.Read(bucket, "first", harness.Repeated("type", harness.TypeRead, harness.TypeWrite)).Returns([]byte("first"))
 		db.Write(bucket, "written", []byte("x"), harness.Repeated("type", harness.TypeWrite, harness.TypeRead)).IsAcknowledged()
 		db.Read(bucket, "written").Returns([]byte("x"))
-		db.Read(bucket, "first", harness.Repeated("type", harness.TypeCollectionRead, harness.TypeRead)).FailsWith(harness.NotImplemented)
+		db.LineWrite(bucket, "first", []byte("in a line"), harness.Repeated("type", harness.TypeLineWrite, harness.TypeWrite)).IsStoredAt(1)
+		db.LineRead(bucket, "first", harness.Repeated("type", harness.TypeLineRead, harness.TypeRead)).Holds([]byte("in a line"))
+		db.Read(bucket, "first", harness.Repeated("type", harness.TypeRead, harness.TypeLineRead)).Returns([]byte("first"))
 	})
 	t.Run("bucketName", func(t *testing.T) {
 		db := db.For(t)
@@ -201,9 +179,16 @@ func TestFirstOfRepeatedHeadersCounts(t *testing.T) {
 		db.Write(bucket, "first", []byte("new"), harness.Repeated("overwrite", "true", "false")).IsAcknowledged()
 		db.Read(bucket, "first").Returns([]byte("new"))
 	})
+	t.Run("from and limit", func(t *testing.T) {
+		db := db.For(t)
+		line := harness.NumberedObjects(1, 5)
+		db.Storage.PutLine(bucket, "line", 1, line...)
+		request := db.LineReadRequest(bucket, "line", harness.Repeated("from", "2", "4"), harness.Repeated("limit", "3", "1"))
+		db.SendLineRead(request).Holds(line[1:4]...)
+	})
 }
 
-// TestUnneededPartsAreIgnored covers unknown headers and the body of a read.
+// TestUnneededPartsAreIgnored covers unknown headers, headers of other operations, and the body of a read.
 func TestUnneededPartsAreIgnored(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
@@ -216,10 +201,22 @@ func TestUnneededPartsAreIgnored(t *testing.T) {
 	}
 	db.Write(bucket, "f", []byte("x"), unknown...).IsAcknowledged()
 	db.Read(bucket, "f", unknown...).Returns([]byte("x"))
+	db.LineWrite(bucket, "f", []byte("y"), unknown...).IsStoredAt(1)
+	db.LineRead(bucket, "f", unknown...).Holds([]byte("y")).EndsWith(2, true)
+
+	// Every operation looks only at its own headers.
+	page := []harness.Option{harness.With("from", "0"), harness.With("limit", "many")}
+	db.Write(bucket, "f", []byte("x"), page...).IsAcknowledged()
+	db.Read(bucket, "f", page...).Returns([]byte("x"))
+	db.LineWrite(bucket, "f", []byte("z"), append(page, harness.Overwrite("maybe"))...).IsStoredAt(2)
+	db.LineRead(bucket, "f", harness.Overwrite("maybe")).Holds([]byte("y"), []byte("z")).EndsWith(3, true)
 
 	read := db.ReadRequest(bucket, "f")
 	read.Data = []byte("ignore me")
 	db.Send(read).Returns([]byte("x"))
+	lineRead := db.LineReadRequest(bucket, "f")
+	lineRead.Data = []byte("ignore me")
+	db.SendLineRead(lineRead).Holds([]byte("y"), []byte("z")).EndsWith(3, true)
 }
 
 // TestErrorTextsAreFixed proves that no text repeats what the request contained. The marker stands for a secret that a
@@ -231,16 +228,19 @@ func TestErrorTextsAreFixed(t *testing.T) {
 	const marker = "zq7marker"
 	db.Write(bucket, marker, nil).IsAcknowledged()
 	for title, reply := range map[string]*harness.Reply{
-		"type":              db.Read(bucket, "f", harness.With("type", marker)).FailsWith(harness.BadRequest),
-		"overwrite":         db.Write(bucket, "f", nil, harness.Overwrite(marker)).FailsWith(harness.BadRequest),
-		"invalid bucket":    db.Read(marker+"_", "f").FailsWith(harness.BadRequest),
-		"missing bucket":    db.Read("nimbus-"+marker, "f").FailsWith(harness.NotFound),
-		"invalid file":      db.Read(bucket, marker+"//").FailsWith(harness.BadRequest),
-		"file for storage":  db.Read(bucket, marker+strings.Repeat("s", 255)).FailsWith(harness.BadRequest),
-		"missing file":      db.Read(bucket, "no-"+marker).FailsWith(harness.NotFound),
-		"existing file":     db.Write(bucket, marker, nil, harness.CreateOnly()).FailsWith(harness.Conflict),
-		"wrong shard":       db.Read(bucket, marker, harness.OnWrongShard()).FailsWith(harness.BadRequest),
-		"unneeded override": db.Read(bucket, "f", harness.With("type", "2"), harness.Overwrite(marker)).FailsWith(harness.NotImplemented),
+		"type":             db.Read(bucket, "f", harness.With("type", marker)).FailsWith(harness.BadRequest),
+		"overwrite":        db.Write(bucket, "f", nil, harness.Overwrite(marker)).FailsWith(harness.BadRequest),
+		"invalid bucket":   db.Read(marker+"_", "f").FailsWith(harness.BadRequest),
+		"missing bucket":   db.Read("nimbus-"+marker, "f").FailsWith(harness.NotFound),
+		"invalid file":     db.Read(bucket, marker+"//").FailsWith(harness.BadRequest),
+		"file for storage": db.Read(bucket, marker+strings.Repeat("s", 255)).FailsWith(harness.BadRequest),
+		"missing file":     db.Read(bucket, "no-"+marker).FailsWith(harness.NotFound),
+		"existing file":    db.Write(bucket, marker, nil, harness.CreateOnly()).FailsWith(harness.Conflict),
+		"wrong shard":      db.Read(bucket, marker, harness.OnWrongShard()).FailsWith(harness.BadRequest),
+		"missing line":     db.Read(bucket, "no-"+marker, harness.With("type", harness.TypeLineRead)).FailsWith(harness.NotFound),
+		"from":             db.Read(bucket, "f", harness.With("type", harness.TypeLineRead), harness.With("from", marker)).FailsWith(harness.BadRequest),
+		"limit":            db.Read(bucket, "f", harness.With("type", harness.TypeLineRead), harness.With("limit", marker)).FailsWith(harness.BadRequest),
+		"line and bucket":  db.LineWrite("nimbus-"+marker, "f", nil).FailsWith(harness.NotFound),
 	} {
 		if strings.Contains(string(reply.Body), marker) {
 			t.Errorf("%s: the reply %s repeats the header value", title, harness.Preview(reply.Body))
@@ -258,7 +258,8 @@ func TestReplyHeaderBytes(t *testing.T) {
 	db := lab.StartServer(nil).Connect()
 	bucket := db.NewBucket()
 	db.Write(bucket, "f", []byte("data")).IsAcknowledged()
-	db.Storage.Put(bucket, "big", make([]byte, db.Conn.MaxPayload()))
+	db.Storage.Put(bucket, harness.Point("big"), make([]byte, db.Conn.MaxPayload()))
+	db.LineWrite(bucket, "line", []byte("data")).IsStoredAt(1)
 	for title, test := range map[string]struct {
 		// request is what to send.
 		request *nats.Msg
@@ -275,7 +276,10 @@ func TestReplyHeaderBytes(t *testing.T) {
 		"conflict":          {db.WriteRequest(bucket, "f", nil, harness.CreateOnly()), harness.Conflict, "{"},
 		"too large":         {db.ReadRequest(bucket, "big"), harness.TooLarge, "{"},
 		"unexpected":        {db.ReadRequest(bucket, "answer/418/E2EStrange/9/f"), harness.InternalError, "{"},
-		"not implemented":   {db.ReadRequest(bucket, "f", harness.With("type", "3")), harness.NotImplemented, "{"},
+		"line write":        {db.LineWriteRequest(bucket, "f", []byte("x")), harness.OK, "{"},
+		"line too large":    {db.LineWriteRequest(bucket, "f", make([]byte, db.LargestLineWrite()+1)), harness.TooLarge, "{"},
+		"no line":           {db.LineReadRequest(bucket, "missing"), harness.NotFound, "{"},
+		"end of a line":     {db.LineReadRequest(bucket, "line", harness.From(9)), harness.OK, "{"},
 		"storage is broken": {db.ReadRequest(bucket, "answer/500/InternalError/9/f"), harness.Busy, "{"},
 	} {
 		headerSize, reply := db.RawRequest(test.request)
@@ -283,6 +287,12 @@ func TestReplyHeaderBytes(t *testing.T) {
 		if headerSize != 31 || !strings.HasPrefix(reply, want) {
 			t.Errorf("%s: the reply has %d header bytes and is %q, want 31 bytes and a reply that starts with %q", title, headerSize, reply, want)
 		}
+	}
+	// An object of a line is the only message with a second header. The order of the two is free.
+	_, object := db.RawRequest(db.LineReadRequest(bucket, "line"))
+	first, second := "nimbusStatus: 200\r\n", "nimbusPosition: 1\r\n"
+	if object != "NATS/1.0\r\n"+first+second+"\r\ndata" && object != "NATS/1.0\r\n"+second+first+"\r\ndata" {
+		t.Errorf("the message with an object of a line is %q", object)
 	}
 }
 
@@ -333,7 +343,11 @@ func TestShards(t *testing.T) {
 		file := db.FileOn(shard, "shard")
 		db.Write(bucket, file, []byte(file)).IsAcknowledged()
 		db.Read(bucket, file).Returns([]byte(file))
+		db.LineWrite(bucket, file, []byte(file)).IsStoredAt(1)
+		db.LineRead(bucket, file).Holds([]byte(file)).EndsWith(2, true)
 	}
+	db.LineWrite(bucket, "f", []byte("x"), harness.OnShard(db.Shards)).HasNoResponder()
+	db.LineRead(bucket, "f", harness.OnShard(db.Shards)).HasNoResponder()
 	db.Read(bucket, "f", harness.OnShard(db.Shards)).HasNoResponder()
 	db.Read(bucket, "f", harness.OnShard(-1)).HasNoResponder()
 }
@@ -367,7 +381,8 @@ func TestRequestsWithoutReplySubject(t *testing.T) {
 		db.WriteRequest(bucket, "silent", []byte("stored")),
 		db.ReadRequest(bucket, "missing"),
 		db.ReadRequest(bucket, "bad", harness.Without("type")),
-		db.WriteRequest(bucket, "bad", nil, harness.With("type", harness.TypeCollectionWrite)),
+		db.LineReadRequest(bucket, "missing"),
+		db.LineWriteRequest(bucket, "silent", []byte("in a line")),
 		{Subject: db.SubjectPrefix + ".config.getShardCount"},
 	} {
 		if err := db.Conn.PublishMsg(msg); err != nil {
@@ -375,8 +390,9 @@ func TestRequestsWithoutReplySubject(t *testing.T) {
 		}
 	}
 	harness.Eventually(t, 10*time.Second, "the silent write is stored", func() error {
-		_, err := db.Storage.Get(bucket, "silent")
-		return err
+		_, pointErr := db.Storage.Get(bucket, harness.Point("silent"))
+		_, lineErr := db.Storage.Get(bucket, harness.LineFile("silent", 1))
+		return errors.Join(pointErr, lineErr)
 	})
 	db.Read(bucket, "silent").Returns([]byte("stored"))
 	if !db.HTTP.IsReady() {

@@ -30,8 +30,6 @@ const (
 	ErrorCodeTooLarge = 413
 	// ErrorCodeInternalServerError means an unexpected failure or a recovered panic (500).
 	ErrorCodeInternalServerError = 500
-	// ErrorCodeNotImplemented is the answer to collection operations (501).
-	ErrorCodeNotImplemented = 501
 	// ErrorCodeUnavailable means busy, too late or storage unreachable; retry with backoff (503).
 	ErrorCodeUnavailable = 503
 )
@@ -41,8 +39,9 @@ const (
 	// It lets a client tell a failure from object data without looking at the body.
 	StatusHeader = "nimbusStatus"
 
-	// maxFileNameLength is the longest object name in bytes that S3 accepts.
-	maxFileNameLength = 1024
+	// maxFileNameLength is the longest file name in bytes. S3 accepts paths of 1024
+	// bytes, and NimbusDb appends a segment of its own to the name, see layout.go.
+	maxFileNameLength = 1000
 
 	// unknownOperationType marks a request whose type header is missing or not known.
 	unknownOperationType = -1
@@ -58,10 +57,13 @@ var (
 	errInvalidBucket    = errors.New("invalid 'bucketName' header: not a valid S3 bucket name")
 	errMissingFile      = errors.New("missing 'fileName' header")
 	errFileBlank        = errors.New("invalid 'fileName' header: consists of white space only")
-	errFileTooLong      = errors.New("invalid 'fileName' header: longer than 1024 bytes")
+	errFileTooLong      = errors.New("invalid 'fileName' header: longer than 1000 bytes")
 	errFileNotUTF8      = errors.New("invalid 'fileName' header: not valid UTF-8")
 	errFileCharacters   = errors.New("invalid 'fileName' header: contains a control character or a backslash")
 	errFileSegments     = errors.New("invalid 'fileName' header: contains an empty, '.' or '..' path segment")
+	errFileReserved     = errors.New("invalid 'fileName' header: 'manifest.json' and digits followed by '.bin' are reserved path segments")
+	errInvalidFrom      = errors.New("invalid 'from' header: must be a position from 1, in plain digits without sign or leading zero")
+	errInvalidLimit     = errors.New("invalid 'limit' header: must be a number from 1 to 1000, in plain digits without sign or leading zero")
 	errInvalidOverwrite = errors.New("invalid 'overwrite' header: must be true or false")
 	errWrongShard       = errors.New("wrong shard for this 'fileName' header: the shard id is XXH64 of the file name, " +
 		"without its leading slash, modulo the shard count, calculated with unsigned numbers")
@@ -71,6 +73,11 @@ var (
 type response struct {
 	// status is the status code for the nimbusStatus header.
 	status int
+	// position is the place a successful line write gave its object, 0 for everything else.
+	position int64
+	// handedOver is true when a worker has passed the request on to a line reader.
+	// There is nothing to send then: the line reader answers.
+	handedOver bool
 	// body is the reply body: object data for a successful read, JSON otherwise.
 	body []byte
 }
@@ -100,7 +107,7 @@ func jsonBody(value any) []byte {
 func newStatusHeaders() map[int]nats.Header {
 	statuses := []int{
 		SuccessCode, ErrorCodeBadRequest, ErrorCodeForbidden, ErrorCodeNotFound, ErrorCodeConflict, ErrorCodeTooLarge,
-		ErrorCodeInternalServerError, ErrorCodeNotImplemented, ErrorCodeUnavailable,
+		ErrorCodeInternalServerError, ErrorCodeUnavailable,
 	}
 	headers := make(map[int]nats.Header, len(statuses))
 	for _, status := range statuses {
@@ -111,8 +118,6 @@ func newStatusHeaders() map[int]nats.Header {
 
 // ExtractShardOperationHeaders extracts and validates the headers of a shard operation request.
 // Names are validated here, once, and the returned names are the ones to use from then on.
-// For collection operations only the type is extracted, because they are not implemented
-// and their other headers have no defined meaning yet.
 // Header names are case-sensitive.
 //
 // params:
@@ -132,14 +137,11 @@ func ExtractShardOperationHeaders(msg *nats.Msg) (ShardOperationHeaders, error) 
 	}
 	// Exactly one digit: other spellings of the same number, such as "+1" or "01",
 	// are refused, so that every implementation of the API accepts the same values
-	if len(opStr) != 1 || opStr[0] < '0'+PointWrite || opStr[0] > '0'+CollectionRead {
+	if len(opStr) != 1 || opStr[0] < '0'+PointWrite || opStr[0] > '0'+LineRead {
 		return headers, errInvalidType
 	}
 	op := int(opStr[0] - '0')
 	headers.OperationType = op
-	if op == CollectionWrite || op == CollectionRead {
-		return headers, nil
-	}
 
 	// --- bucketName ---
 	bn := h.Get("bucketName")
@@ -158,7 +160,7 @@ func ExtractShardOperationHeaders(msg *nats.Msg) (ShardOperationHeaders, error) 
 		return headers, err
 	}
 
-	// --- overwrite (default true, writes only) ---
+	// --- overwrite (default true, point writes only; ignored by every other operation) ---
 	// Exactly "true" or "false", for the same reason as the exact type values
 	owStr := h.Get("overwrite")
 	if op == PointWrite && owStr != "" {
@@ -168,16 +170,51 @@ func ExtractShardOperationHeaders(msg *nats.Msg) (ShardOperationHeaders, error) 
 		headers.Overwrite = owStr == "true"
 	}
 
+	// --- from and limit (line reads only; ignored by every other operation) ---
+	if op == LineRead {
+		from, ok := parsePosition(h.Get("from"), 1)
+		if !ok {
+			return headers, errInvalidFrom
+		}
+		limit, ok := parsePosition(h.Get("limit"), DefaultLineReadLimit)
+		if !ok || limit > DefaultLineReadLimit {
+			return headers, errInvalidLimit
+		}
+		headers.From, headers.Limit = from, int(limit)
+	}
+
 	return headers, nil
+}
+
+// parsePosition reads a header that holds a whole number from 1.
+// Only plain decimal digits are accepted: no sign, no leading zero, no spaces. Like
+// for the type header, every implementation of the API then accepts the same values.
+//
+// params:
+//   - text: The value of the header
+//   - missing: The number to return for an empty value, which means the header is not set
+//
+// return:
+//   - int64: The number, at least 1
+//   - bool: False if the value is not such a number or too large to hold
+func parsePosition(text string, missing int64) (int64, bool) {
+	if text == "" {
+		return missing, true
+	}
+	if text[0] < '1' || text[0] > '9' {
+		return 0, false
+	}
+	number, err := strconv.ParseInt(text, 10, 64)
+	return number, err == nil
 }
 
 // normaliseFileName validates an object name and returns the form used for storage.
 // One leading slash is removed, because the object store treats "/a" and "a" as the
 // same object and NimbusDb must agree with it when it orders requests per object.
 // Names the object store would reject or silently change are refused here:
-// empty names, names of white space only, invalid UTF-8, more than 1024 bytes, control
+// empty names, names of white space only, invalid UTF-8, more than 1000 bytes, control
 // characters, backslashes and empty, "." or ".." path segments (so also "a//b" and a
-// trailing slash).
+// trailing slash). Segments that are names of NimbusDb's own files are refused as well.
 //
 // params:
 //   - name: The value of the fileName header
@@ -211,6 +248,31 @@ func normaliseFileName(name string) (string, error) {
 		if segment == "" || segment == "." || segment == ".." {
 			return "", errFileSegments
 		}
+		if isReservedSegment(segment) {
+			return "", errFileReserved
+		}
 	}
 	return name, nil
+}
+
+// isReservedSegment reports whether a path segment is the name of one of the files
+// NimbusDb keeps under every key (see layout.go): "manifest.json", or one or more
+// ASCII digits followed by ".bin". The comparison is exact and case-sensitive.
+// With such a segment inside a key, the file of one key would also be a folder of
+// another one, for example "a/0.bin" and "a/0.bin/0.bin". The object store keeps both,
+// but its recursive listing shows only the first, so backups would miss files silently.
+func isReservedSegment(segment string) bool {
+	if segment == "manifest.json" {
+		return true
+	}
+	digits, isBin := strings.CutSuffix(segment, ".bin")
+	if !isBin || digits == "" {
+		return false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

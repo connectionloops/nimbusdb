@@ -2,6 +2,7 @@
 package db
 
 import (
+	"NimbusDb/cache"
 	"NimbusDb/configurations"
 	"NimbusDb/metrics"
 	"context"
@@ -30,6 +31,20 @@ type Store interface {
 	Write(ctx context.Context, bucketName, fileName string, data []byte) error
 	// WriteIfAbsent creates an object, or returns blob.ErrAlreadyExists when it exists.
 	WriteIfAbsent(ctx context.Context, bucketName, fileName string, data []byte) error
+
+	// Create is WriteIfAbsent that also stores an attempt id with the object. It must
+	// send the request once and never again on its own.
+	Create(ctx context.Context, bucketName, fileName string, data []byte, attempt string) error
+	// Head returns the attempt id an object was created with, empty if it has none,
+	// or blob.ErrNotFound when the object does not exist. It downloads nothing.
+	Head(ctx context.Context, bucketName, fileName string) (attempt string, err error)
+	// ReadWithETag is Read that also returns the etag of the object, which changes
+	// whenever the object is written.
+	ReadWithETag(ctx context.Context, bucketName, fileName string, maxSize int64) (data []byte, etag string, err error)
+	// Replace writes an object only if it still has the given etag, or, with an empty
+	// etag, only if it does not exist. It returns the new etag. Every other state of
+	// the object is an error.
+	Replace(ctx context.Context, bucketName, fileName string, data []byte, etag string) (newETag string, err error)
 }
 
 // request is one shard operation on its way from the NATS callback to a worker.
@@ -47,10 +62,11 @@ type request struct {
 
 // Server owns the NATS subscriptions of NimbusDb and the workers that carry out requests.
 //
-// It guarantees that at most workerCount storage operations run at the same time, that two
-// requests for the same object never overlap and run in the order they arrived on their
-// shard subject, and that a request it cannot take is refused with 503 instead of waiting
-// without limit. Ordering across several processes is not guaranteed.
+// It guarantees that two requests for the same key never overlap on their worker and run in
+// the order they arrived on their shard subject, that a request it cannot take is refused
+// with 503 instead of waiting without limit, and that every request it has received gets
+// exactly one final answer. At most workerCount + lineReaders * maxConcurrentReads storage
+// operations run at the same time. Ordering across several processes is not guaranteed.
 //
 // Create it with NewServer, call Start once and Shutdown once.
 type Server struct {
@@ -68,12 +84,29 @@ type Server struct {
 	shardCount uint64
 	// now returns the current time. Tests replace it to let a request expire without waiting.
 	now func() time.Time
+	// fillPointsFrom is the time from which point reads may fill the point cache. It is
+	// set by Start and only read afterwards.
+	fillPointsFrom time.Time
+
+	// points caches point objects, see point.go.
+	points *cache.Cache[[]byte]
+	// uncacheable holds the keys whose point object must not be cached any more.
+	uncacheable *uncacheableKeys
+	// lines caches what is known about the ends of lines, see line.go.
+	lines *cache.Cache[lineState]
 
 	// queues has one queue per worker. Only NATS callbacks send to them, and they are
 	// closed only after every subscription has finished its last callback.
 	queues []chan request
 	// workers counts the running worker goroutines.
 	workers sync.WaitGroup
+	// lineReads is the queue of the line readers. Only workers send to it, and it is
+	// closed only after the last worker has ended.
+	lineReads chan lineReadJob
+	// lineReaders counts the running line reader goroutines.
+	lineReaders sync.WaitGroup
+	// stopping is closed when Shutdown begins. It tells line readers to end their page.
+	stopping chan struct{}
 	// subs are all subscriptions of the Server.
 	subs []*nats.Subscription
 	// openSubs counts the subscriptions whose callbacks may still run.
@@ -120,17 +153,34 @@ func NewServer(cfg *configurations.Config, nc *nats.Conn, store Store, m *metric
 		state:          state,
 		shardCount:     uint64(cfg.ShardCount),
 		now:            time.Now,
+		points:         cache.New(mebibytes(cfg.Db.PointCacheMb), func(object []byte) int { return len(object) }),
+		uncacheable:    newUncacheableKeys(),
+		lines:          cache.New(mebibytes(cfg.Db.ManifestCacheMb), sizeOfLineState),
 		queues:         queues,
+		lineReads:      make(chan lineReadJob, cfg.Db.LineReaders),
+		stopping:       make(chan struct{}),
 		okBody:         jsonBody(StatusResponse{Status: SuccessCode}),
 		shardCountBody: jsonBody(ShardsResponse{ShardCount: cfg.ShardCount}),
 		statusHeaders:  newStatusHeaders(),
 	}
 	// The count of dropped messages lives in the subscriptions, so the metrics read it from here.
 	m.SetDroppedSource(s.Dropped)
+	m.SetCacheSource(metrics.CachePoint, func() metrics.CacheStats { return cacheStats(s.points.Stats()) })
+	m.SetCacheSource(metrics.CacheManifest, func() metrics.CacheStats { return cacheStats(s.lines.Stats()) })
 	return s, nil
 }
 
-// Start starts the workers and subscribes to the getShardCount subject and to the
+// cacheStats picks the numbers of a cache that the metrics show.
+func cacheStats(stats cache.Stats) metrics.CacheStats {
+	return metrics.CacheStats{Hits: stats.Hits, Misses: stats.Misses, Evictions: stats.Evictions, Bytes: stats.Bytes}
+}
+
+// mebibytes converts a size in MiB from the configuration to bytes.
+func mebibytes(size int) int64 {
+	return int64(size) << 20
+}
+
+// Start starts the workers and the line readers and subscribes to the getShardCount subject and to the
 // operation subject of every shard in the state.
 // It returns only after the NATS server has seen all subscriptions, so that a
 // subscription the server denies fails the start instead of leaving a shard silently unserved.
@@ -139,9 +189,15 @@ func NewServer(cfg *configurations.Config, nc *nats.Conn, store Store, m *metric
 // return:
 //   - error: An error if a subscription could not be made or was denied
 func (s *Server) Start() error {
+	s.fillPointsFrom = s.now().Add(s.cfg.Db.PointCacheDelay)
 	for _, queue := range s.queues {
 		s.workers.Add(1)
 		go s.runWorker(queue)
+	}
+
+	for range s.cfg.Db.LineReaders {
+		s.lineReaders.Add(1)
+		go s.runLineReader()
 	}
 
 	err := s.subscribeAll()
@@ -220,7 +276,8 @@ func (s *Server) subscribe(subject, queueGroup string, handler nats.MsgHandler) 
 // The order matters. First the subscriptions are drained, which stops new messages and
 // lets the callbacks finish (during a NATS outage they are closed without draining).
 // Only then are the worker queues closed, because a callback that sends to a closed
-// queue would panic. Then the workers finish what is queued.
+// queue would panic. Then the workers finish what is queued, and after them the line
+// readers, which end the page they are sending as soon as Shutdown has begun.
 // The NATS connection is left open so the caller can flush the last replies.
 //
 // params:
@@ -233,6 +290,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	// Draining asks the NATS server to stop sending and then delivers what is pending.
 	// Without a connection there is nobody to ask: nats.go would wait ten seconds for
 	// an answer, and replies could not be sent anyway. Then the subscriptions are just closed.
+	close(s.stopping)
 	connected := s.nc.IsConnected()
 	for _, sub := range s.subs {
 		stop := sub.Unsubscribe
@@ -255,7 +313,23 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if !waitFor(ctx, &s.workers) {
 		return fmt.Errorf("shutdown limit reached while workers were still busy, %d requests left in queues", s.queued())
 	}
+
+	// No worker is left that could hand over another line read
+	close(s.lineReads)
+	if !waitFor(ctx, &s.lineReaders) {
+		return fmt.Errorf("shutdown limit reached while line reads were still being served, %d left in the queue", len(s.lineReads))
+	}
 	return nil
+}
+
+// isStopping reports whether Shutdown has begun.
+func (s *Server) isStopping() bool {
+	select {
+	case <-s.stopping:
+		return true
+	default:
+		return false
+	}
 }
 
 // queued returns the number of requests waiting in worker queues.
@@ -307,8 +381,21 @@ func (s *Server) runWorker(queue <-chan request) {
 	for req := range queue {
 		s.metrics.Queued.Dec()
 		s.metrics.InFlight.Inc()
-		s.reply(req, s.process(req))
+		s.serve(req)
 		s.metrics.InFlight.Dec()
+	}
+}
+
+// serve is what a worker does with one request: carry it out, answer it, and then
+// whatever is left to do for it that the client does not have to wait for.
+func (s *Server) serve(req request) {
+	resp := s.process(req)
+	if !resp.handedOver {
+		s.reply(req, resp)
+	}
+	// The client has its answer. Now there is time for the hint of the next cold start.
+	if resp.position > 0 && resp.position%manifestInterval == 0 {
+		s.saveManifest(req, resp.position)
 	}
 }
 
@@ -329,6 +416,11 @@ func (s *Server) process(req request) (resp response) {
 	deadline := req.received.Add(s.cfg.Db.RequestTimeout)
 	if !s.now().Before(deadline) {
 		return failure(ErrorCodeUnavailable, "request waited too long and was not processed, retry later")
+	}
+	if req.headers.OperationType == PointRead {
+		if resp, cached := s.cachedPoint(req); cached {
+			return resp
+		}
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()

@@ -18,12 +18,12 @@ const (
 	// PointRead represents a read operation.
 	// See devdocs/api.md (Operation Types) for details.
 	PointRead = 1
-	// CollectionWrite represents a write of several objects as one collection. Not implemented yet.
+	// LineWrite adds an object at the end of the line of a key.
 	// See devdocs/api.md (Operation Types) for details.
-	CollectionWrite = 2
-	// CollectionRead represents a read of several objects as one collection. Not implemented yet.
+	LineWrite = 2
+	// LineRead reads the objects of the line of a key in order, a page at a time.
 	// See devdocs/api.md (Operation Types) for details.
-	CollectionRead = 3
+	LineRead = 3
 )
 
 // replyHeaderSize is the number of bytes the nimbusStatus header adds to a reply.
@@ -38,10 +38,10 @@ func operationName(operationType int) string {
 		return metrics.OperationWrite
 	case PointRead:
 		return metrics.OperationRead
-	case CollectionWrite:
-		return metrics.OperationCollectionWrite
-	case CollectionRead:
-		return metrics.OperationCollectionRead
+	case LineWrite:
+		return metrics.OperationLineWrite
+	case LineRead:
+		return metrics.OperationLineRead
 	default:
 		return metrics.OperationUnknown
 	}
@@ -52,7 +52,7 @@ func operationName(operationType int) string {
 // hands the request to the worker that owns the object, without ever blocking: nats.go
 // delivers the messages of one subscription one after the other, so a blocked callback
 // would stall the whole shard. Requests that need no storage access
-// (invalid, not implemented) are answered right here.
+// (invalid ones) are answered right here.
 // When the queue of the worker is full the request is refused as busy at once, so that
 // overload is visible to clients instead of turning into growing latency.
 // params:
@@ -67,10 +67,6 @@ func (s *Server) handleShardOperation(shardID uint64, msg *nats.Msg) {
 	req.operation = operationName(headers.OperationType)
 	if err != nil {
 		s.reply(req, failure(ErrorCodeBadRequest, err.Error()))
-		return
-	}
-	if headers.OperationType == CollectionWrite || headers.OperationType == CollectionRead {
-		s.reply(req, failure(ErrorCodeNotImplemented, "collection operations are not implemented"))
 		return
 	}
 
@@ -128,83 +124,22 @@ func workerIndex(bucketName, fileName string, workerCount int) int {
 // queue, late requests and panics are answered by its callers.
 // params:
 //   - ctx: Carries the deadline of the request
-//   - req: The request, a point write or a point read
+//   - req: The request
 //
 // return:
 //   - response: What to send back
 func (s *Server) handle(ctx context.Context, req request) response {
 	// Route to appropriate handler based on operation type
-	if req.headers.OperationType == PointWrite {
-		return s.handleWriteOperation(ctx, req)
+	switch req.headers.OperationType {
+	case PointWrite:
+		return s.pointWrite(ctx, req)
+	case LineWrite:
+		return s.lineWrite(ctx, req)
+	case LineRead:
+		return s.lineRead(ctx, req)
+	default:
+		return s.pointRead(ctx, req)
 	}
-	return s.handleReadOperation(ctx, req)
-}
-
-// handleWriteOperation handles write requests for shard operations.
-// It writes the message data directly to blob storage without parsing.
-// If overwrite is false the object store itself refuses to replace an existing file, so
-// the check is atomic even when several processes write the same file.
-// params:
-//   - ctx: Carries the deadline of the request
-//   - req: The request; its message body is the pure byte[] data to be written to blob storage
-//
-// return:
-//   - response: Success, or the failure reported by storage
-func (s *Server) handleWriteOperation(ctx context.Context, req request) response {
-	bucketName, fileName, data := req.headers.BucketName, req.headers.FileName, req.msg.Data
-
-	// Write data directly to blob without parsing (as per API spec)
-	var err error
-	operation := metrics.StorageWrite
-	started := s.now()
-	if req.headers.Overwrite {
-		err = s.store.Write(ctx, bucketName, fileName, data)
-	} else {
-		operation = metrics.StorageWriteIfAbsent
-		err = s.store.WriteIfAbsent(ctx, bucketName, fileName, data)
-	}
-
-	result, status, description := classifyStorageError(err)
-	s.metrics.ObserveStorage(operation, result, s.now().Sub(started))
-	if err != nil {
-		logStorageFailure(req, status, err, "Failed to write file to blob storage")
-		return failure(status, description)
-	}
-
-	// Respond with success
-	s.metrics.ObservePayload(metrics.OperationWrite, len(data))
-	return response{status: SuccessCode, body: s.okBody}
-}
-
-// handleReadOperation handles read requests for shard operations.
-// It reads the file data directly from blob storage and returns it as byte[].
-// The data is returned directly without parsing, as per API specification.
-// An object that does not fit into one NATS reply is refused before it is downloaded.
-// params:
-//   - ctx: Carries the deadline of the request
-//   - req: The request
-//
-// return:
-//   - response: The object data, or the failure reported by storage
-func (s *Server) handleReadOperation(ctx context.Context, req request) response {
-	// The limit is asked for on every read because it can change when the client
-	// reconnects to a server with another configuration.
-	maxSize := s.nc.MaxPayload() - int64(replyHeaderSize)
-
-	// Read data directly from blob without parsing (as per API spec)
-	started := s.now()
-	data, err := s.store.Read(ctx, req.headers.BucketName, req.headers.FileName, maxSize)
-
-	result, status, description := classifyStorageError(err)
-	s.metrics.ObserveStorage(metrics.StorageRead, result, s.now().Sub(started))
-	if err != nil {
-		logStorageFailure(req, status, err, "Failed to read file from blob storage")
-		return failure(status, description)
-	}
-
-	// Respond with raw byte[] data directly (as per API spec: shard owner never parses data)
-	s.metrics.ObservePayload(metrics.OperationRead, len(data))
-	return response{status: SuccessCode, body: data}
 }
 
 // classifyStorageError translates the outcome of a storage call for metrics and for the client.

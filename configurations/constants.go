@@ -35,12 +35,6 @@ const (
 	// It stays below the 30s Kubernetes waits by default before it kills a pod.
 	DefaultShutdownTimeout = 25 * time.Second
 
-	// DefaultDeleteMarkerCleanupDelayDays is the default delay in days before delete markers are cleaned up
-	DefaultDeleteMarkerCleanupDelayDays = 1
-
-	// DefaultNonCurrentVersionCleanupDelayDays is the default delay in days before non-current versions are cleaned up
-	DefaultNonCurrentVersionCleanupDelayDays = 1
-
 	// DefaultNATSURL is the default NATS server URL
 	DefaultNATSURL = "nats://localhost:4222"
 
@@ -55,6 +49,22 @@ const (
 
 	// DefaultDbRequestTimeout is the default time a request has from receipt to reply
 	DefaultDbRequestTimeout = 10 * time.Second
+
+	// DefaultDbLineReaders is the default number of line reads served at the same time
+	DefaultDbLineReaders = 8
+
+	// DefaultDbMaxConcurrentReads is the default number of objects one line read fetches at the same time
+	DefaultDbMaxConcurrentReads = 8
+
+	// DefaultDbPointCacheMb is the default memory for cached point objects in MiB
+	DefaultDbPointCacheMb = 256
+
+	// DefaultDbPointCacheDelay is the default time after the start in which nothing is
+	// put into the point cache
+	DefaultDbPointCacheDelay = time.Minute
+
+	// DefaultDbManifestCacheMb is the default memory for the known ends of lines in MiB
+	DefaultDbManifestCacheMb = 64
 )
 
 // Limits enforced when the configuration is loaded.
@@ -68,14 +78,23 @@ const (
 	// MaxPort is the highest TCP port
 	MaxPort = 65535
 
-	// MaxCleanupDelayDays is the longest allowed lifecycle cleanup delay (one year)
-	MaxCleanupDelayDays = 365
-
 	// MaxDbWorkerCount is the maximum allowed number of workers
 	MaxDbWorkerCount = 4096
 
 	// MaxDbWorkerQueueSize is the maximum allowed queue size of one worker
 	MaxDbWorkerQueueSize = 65536
+
+	// MaxDbLineReaders is the maximum allowed number of line readers
+	MaxDbLineReaders = 256
+
+	// MaxDbConcurrentReads is the maximum allowed number of concurrent fetches of one line read
+	MaxDbConcurrentReads = 64
+
+	// MaxDbCacheMb is the maximum allowed size of a cache in MiB (one TiB)
+	MaxDbCacheMb = 1048576
+
+	// MaxDbPointCacheDelay is the longest allowed time without filling the point cache
+	MaxDbPointCacheDelay = time.Hour
 
 	// MinTimeout is the shortest allowed value for every timeout
 	MinTimeout = time.Millisecond

@@ -21,7 +21,7 @@ func TestBinaryFidelity(t *testing.T) {
 			body := harness.RandomBytes(size)
 			db.Write(bucket, "largest", body).IsAcknowledged()
 			db.Read(bucket, "largest").Returns(body)
-			db.Storage.Holds(bucket, "largest", body)
+			db.Storage.Holds(bucket, harness.Point("largest"), body)
 		})
 	}
 	t.Run("every byte value", func(t *testing.T) {
@@ -43,7 +43,7 @@ func TestObjectsTooLargeForOneReply(t *testing.T) {
 	limit := int(db.Conn.MaxPayload())
 
 	for _, size := range []int{limit, limit + 1, 20 * limit} {
-		db.Storage.Put(bucket, "big", make([]byte, size))
+		db.Storage.Put(bucket, harness.Point("big"), make([]byte, size))
 		db.Read(bucket, "big").FailsWith(harness.TooLarge)
 	}
 	db.Write(bucket, "big", []byte("small again")).IsAcknowledged()
@@ -60,8 +60,10 @@ func TestSizesAroundTheReplyLimit(t *testing.T) {
 
 	for size := limit - 5; size <= limit+5; size++ {
 		body := harness.RandomBytes(size)
-		db.Storage.Put(bucket, "edge", body)
-		if reply := db.Read(bucket, "edge"); size <= limit {
+		// Each size has a name of its own, because the server may remember what it has read.
+		file := fmt.Sprint(size)
+		db.Storage.Put(bucket, harness.Point(file), body)
+		if reply := db.Read(bucket, file); size <= limit {
 			reply.Returns(body)
 		} else {
 			reply.FailsWith(harness.TooLarge)
@@ -70,7 +72,7 @@ func TestSizesAroundTheReplyLimit(t *testing.T) {
 }
 
 // TestTheReplyLimitFollowsNATS repeats the walk at another max_payload, and once more after NATS came back with a lower
-// one. Objects that could be read before are too large then.
+// one. Objects that could be read before are too large then, also those that the server has in its cache.
 func TestTheReplyLimitFollowsNATS(t *testing.T) {
 	t.Parallel()
 	const before, after = 100_000, 50_000
@@ -79,11 +81,17 @@ func TestTheReplyLimitFollowsNATS(t *testing.T) {
 	server := lab.StartServer(nil)
 	db := server.Connect()
 	bucket := db.NewBucket()
+	line := [][]byte{[]byte("small"), harness.RandomBytes(before - harness.LineWriteReserve), harness.RandomBytes(after - harness.LineWriteReserve)}
+	for i, body := range line {
+		db.LineWrite(bucket, "line", body).IsStoredAt(i + 1)
+	}
+	db.LineWrite(bucket, "line", make([]byte, before-harness.LineWriteReserve+1)).FailsWith(harness.TooLarge)
+	db.LineRead(bucket, "line").Holds(line...).EndsWith(4, true)
 	bodies := map[int][]byte{}
 	for _, limit := range []int{before - 31, after - 31} {
 		for size := limit - 1; size <= limit+1; size++ {
 			bodies[size] = harness.RandomBytes(size)
-			db.Storage.Put(bucket, fmt.Sprint(size), bodies[size])
+			db.Storage.Put(bucket, harness.Point(fmt.Sprint(size)), bodies[size])
 		}
 	}
 	check := func(limit int) {
@@ -103,4 +111,9 @@ func TestTheReplyLimitFollowsNATS(t *testing.T) {
 	lab.NATS.Start()
 	server.WaitUntilReady()
 	check(after - 31)
+	db.LineRead(bucket, "line").Holds(line[0]).FailsWith(harness.TooLarge, 2)
+	db.LineRead(bucket, "line", harness.From(2)).Holds().FailsWith(harness.TooLarge, 0)
+	db.LineRead(bucket, "line", harness.From(3)).Holds(line[2]).EndsWith(4, true)
+	db.LineWrite(bucket, "line", make([]byte, after-harness.LineWriteReserve+1)).FailsWith(harness.TooLarge)
+	db.LineWrite(bucket, "line", line[2]).IsStoredAt(4)
 }
