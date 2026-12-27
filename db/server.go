@@ -26,25 +26,25 @@ const ShardOwnersQueueGroup = "shard-owners"
 type Store interface {
 	// Read returns the content of an object, or blob.ErrTooLarge without downloading
 	// the object when it has more than maxSize bytes.
-	Read(ctx context.Context, bucketName, fileName string, maxSize int64) ([]byte, error)
+	Read(ctx context.Context, fileName string, maxSize int64) ([]byte, error)
 	// Write creates or replaces an object.
-	Write(ctx context.Context, bucketName, fileName string, data []byte) error
+	Write(ctx context.Context, fileName string, data []byte) error
 	// WriteIfAbsent creates an object, or returns blob.ErrAlreadyExists when it exists.
-	WriteIfAbsent(ctx context.Context, bucketName, fileName string, data []byte) error
+	WriteIfAbsent(ctx context.Context, fileName string, data []byte) error
 
 	// Create is WriteIfAbsent that also stores an attempt id with the object. It must
 	// send the request once and never again on its own.
-	Create(ctx context.Context, bucketName, fileName string, data []byte, attempt string) error
+	Create(ctx context.Context, fileName string, data []byte, attempt string) error
 	// Head returns the attempt id an object was created with, empty if it has none,
 	// or blob.ErrNotFound when the object does not exist. It downloads nothing.
-	Head(ctx context.Context, bucketName, fileName string) (attempt string, err error)
+	Head(ctx context.Context, fileName string) (attempt string, err error)
 	// ReadWithETag is Read that also returns the etag of the object, which changes
 	// whenever the object is written.
-	ReadWithETag(ctx context.Context, bucketName, fileName string, maxSize int64) (data []byte, etag string, err error)
+	ReadWithETag(ctx context.Context, fileName string, maxSize int64) (data []byte, etag string, err error)
 	// Replace writes an object only if it still has the given etag, or, with an empty
 	// etag, only if it does not exist. It returns the new etag. Every other state of
 	// the object is an error.
-	Replace(ctx context.Context, bucketName, fileName string, data []byte, etag string) (newETag string, err error)
+	Replace(ctx context.Context, fileName string, data []byte, etag string) (newETag string, err error)
 }
 
 // request is one shard operation on its way from the NATS callback to a worker.

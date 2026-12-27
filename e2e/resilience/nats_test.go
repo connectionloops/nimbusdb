@@ -27,8 +27,7 @@ func surviveNATSOutage(t *testing.T, length time.Duration) {
 	lab := harness.NewLab(t)
 	server := lab.StartServer(nil)
 	db := server.Connect()
-	bucket := db.NewBucket()
-	worksOnEveryShard(t, db, bucket)
+	worksOnEveryShard(t, db)
 
 	lab.NATS.Stop()
 	server.WaitUntilNotReady(5 * time.Second)
@@ -49,7 +48,7 @@ func surviveNATSOutage(t *testing.T, length time.Duration) {
 	if took := time.Since(back); took > recovery {
 		t.Errorf("ready %v after NATS came back, want at most %v", took, recovery)
 	}
-	worksOnEveryShard(t, db, bucket)
+	worksOnEveryShard(t, db)
 	db.HTTP.WaitForMetrics("the reconnect is counted", func(metrics harness.Metrics) error {
 		connected, reconnects := metrics.Value(harness.NATSConnected, nil), metrics.Value(harness.NATSReconnects, nil)
 		if connected != 1 || reconnects != 1 {
@@ -70,7 +69,6 @@ authorization { users = [ { user: tester, password: tester }, { user: server, pa
 	lab := harness.NewSecuredLab(t, harness.NATSAccess{Config: config("right"), Login: "tester:tester"})
 	server := lab.StartServer(harness.Env{"NATS_URL": "nats://server:right@nats:4222"})
 	db := server.Connect()
-	bucket := db.NewBucket()
 
 	lab.ReconfigureNATS(config("changed"))
 	server.WaitUntilNotReady(10 * time.Second)
@@ -81,7 +79,7 @@ authorization { users = [ { user: tester, password: tester }, { user: server, pa
 
 	lab.ReconfigureNATS(config("right"))
 	server.WaitUntilReady()
-	worksOnEveryShard(t, db, bucket)
+	worksOnEveryShard(t, db)
 }
 
 // TestNATSRestartUnderLoad covers clients that keep sending through the outage. What they lose is known to them, and
@@ -91,7 +89,7 @@ func TestNATSRestartUnderLoad(t *testing.T) {
 	lab := harness.NewLab(t)
 	server := lab.StartServer(nil)
 	db := server.Connect()
-	clients := startTraffic(db, db.NewBucket())
+	clients := startTraffic(db)
 	clients.waitForProgress(t, 200)
 	lab.NATS.Stop()
 	lab.NATS.Start()

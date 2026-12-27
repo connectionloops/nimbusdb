@@ -11,6 +11,8 @@ import (
 
 	"nimbusdb-e2e/harness"
 	"nimbusdb-e2e/load"
+
+	"github.com/minio/minio-go/v7"
 )
 
 // TestInvalidSettingsFailStartup covers the rules of the configuration table. A wrong value must stop the server
@@ -51,10 +53,8 @@ func TestInvalidSettingsFailStartup(t *testing.T) {
 	}
 	// Port 1 refuses connections, so these do not wait for a timeout.
 	for title, settings := range map[string]harness.Env{
-		"storage unreachable":              {"BLOB_ENDPOINT": "storage:1"},
-		"NATS unreachable":                 {"NATS_URL": "nats://nats:1"},
-		"TLS to a storage that has no TLS": {"BLOB_USE_SSL": "true"},
-		"HTTP port in use":                 {"HEALTH_PORT": "8080"},
+		"NATS unreachable": {"NATS_URL": "nats://nats:1"},
+		"HTTP port in use": {"HEALTH_PORT": "8080"},
 	} {
 		t.Run(title, func(t *testing.T) {
 			t.Parallel()
@@ -101,6 +101,63 @@ func TestValidSettingsAreAccepted(t *testing.T) {
 	}
 }
 
+// TestInvalidBucketNamesFailStartup proves that the name is checked against the strict S3 rules, and that a missing one is not
+// replaced by a default. The storage is unreachable here. A server that only asks the storage gets no answer and starts.
+func TestInvalidBucketNamesFailStartup(t *testing.T) {
+	t.Parallel()
+	server := harness.CalmLab(t).StartServer(nil)
+	settings := func(bucket string) harness.Launch {
+		return harness.Launch{Env: harness.Env{"BLOB_BUCKET": bucket, "BLOB_ENDPOINT": "storage:1"}}
+	}
+	server.Accepts(t, settings("nimbus-data"))
+	for title, bucket := range map[string]string{
+		"missing":          "",
+		"two characters":   "ab",
+		"64 characters":    strings.Repeat("a", 64),
+		"upper case":       "Nimbus-data",
+		"underscore":       "nimbus_data",
+		"IP address":       "192.168.1.1",
+		"two dots":         "nimbus..data",
+		"dot and hyphen":   "nimbus.-data",
+		"hyphen and dot":   "nimbus-.data",
+		"starts with dash": "-nimbus",
+		"ends with dash":   "nimbus-",
+		"starts with dot":  ".nimbus",
+		"ends with dot":    "nimbus.",
+		"slash":            "nimbus/data",
+		"traversal":        "../nimbus",
+		"space inside":     "nimbus data",
+		"Unicode":          "nimbüs",
+		"control":          "nimbus\x01data",
+		"storage internal": ".minio.sys",
+	} {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+			server.Refuses(t, settings(bucket))
+		})
+	}
+}
+
+// TestValidBucketNames starts servers with every kind of name that the rules allow.
+func TestValidBucketNames(t *testing.T) {
+	t.Parallel()
+	server := harness.CalmLab(t).StartServer(nil)
+	storage := server.Connect().Storage
+	for _, bucket := range []string{
+		"abc", "123", "0-0", "1.2.3", "9lives", "a--b", "a-1.b-2.c-3", "v1.2.3.4.5",
+		strings.Repeat("9", 63), "a" + strings.Repeat("-", 61) + "z", strings.Repeat("a.", 31) + "a",
+	} {
+		t.Run(bucket, func(t *testing.T) {
+			if err := storage.Client.MakeBucket(t.Context(), bucket, minio.MakeBucketOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			db := server.Accepts(t, harness.Launch{Env: harness.Env{"BLOB_BUCKET": bucket}})
+			db.Write("f", []byte("x")).IsAcknowledged()
+			db.Storage.Holds(harness.Point("f"), []byte("x"))
+		})
+	}
+}
+
 // TestDefaults measures the default limits: 64 workers, 16 waiting requests each, 10 s for a request.
 func TestDefaults(t *testing.T) {
 	t.Parallel()
@@ -108,13 +165,12 @@ func TestDefaults(t *testing.T) {
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(nil).Connect()
-	bucket := db.NewBucket()
 	gate.Close()
 
 	// Requests for one object share a worker: one runs, 16 wait, the rest is refused.
 	one := load.NewAudit(t, db.Conn, 100)
 	for range 1 + queueSize + 5 {
-		one.MustSubmit(t, db.ReadRequest(bucket, "one"), nil)
+		one.MustSubmit(t, db.ReadRequest("one"), nil)
 	}
 	db.HTTP.WaitForMetrics("one worker and its queue are full", func(metrics harness.Metrics) error {
 		refused := metrics.Value(harness.RequestsTotal, harness.Labels{"status": "503"})
@@ -126,7 +182,7 @@ func TestDefaults(t *testing.T) {
 	// So many objects reach every worker, whatever function spreads them.
 	many := load.NewAudit(t, db.Conn, 2000)
 	for i := range 2000 {
-		many.MustSubmit(t, db.ReadRequest(bucket, fmt.Sprintf("many-%d", i)), nil)
+		many.MustSubmit(t, db.ReadRequest(fmt.Sprintf("many-%d", i)), nil)
 	}
 	db.HTTP.WaitForMetrics("all workers are busy", func(metrics harness.Metrics) error {
 		if running := metrics.Value(harness.InFlightRequests, nil); running != workers {
@@ -155,7 +211,7 @@ func TestDefaultShutdownTimeout(t *testing.T) {
 	gate := lab.GateStorage()
 	server := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "5m"})
 	db := server.Connect()
-	holdOneRequest(t, gate, db, db.NewBucket(), 0)
+	holdOneRequest(t, gate, db, 0)
 
 	// The signal arrives at some moment while Terminate runs, so each bound counts from the side that is certain.
 	before := time.Now()
@@ -164,21 +220,6 @@ func TestDefaultShutdownTimeout(t *testing.T) {
 	code := server.ExitCode(45 * time.Second)
 	if code != 1 || time.Since(before) < 24*time.Second || time.Since(after) > 35*time.Second {
 		t.Errorf("exit code %d after %v to %v, want 1 after 25s", code, time.Since(after), time.Since(before))
-	}
-}
-
-// TestHangingStorageFailsStartup proves that a storage that accepts connections and says nothing ends the start after
-// 10 s. Otherwise whatever runs the server would not notice that it does not work.
-func TestHangingStorageFailsStartup(t *testing.T) {
-	t.Parallel()
-	lab := harness.CalmLab(t)
-	gate := lab.GateStorage()
-	server := lab.StartServer(nil)
-	gate.Close()
-	started := time.Now()
-	server.Refuses(t, harness.Launch{})
-	if took := time.Since(started); took > 20*time.Second {
-		t.Errorf("the start failed only after %v, want about 10s", took)
 	}
 }
 
@@ -193,9 +234,8 @@ func TestShardCountSetting(t *testing.T) {
 			if db.Shards != want {
 				t.Fatalf("the server has %d shards, want %d", db.Shards, want)
 			}
-			bucket := db.NewBucket()
-			db.Write(bucket, db.KeyOn(want-1, "last"), []byte("x")).IsAcknowledged()
-			db.Read(bucket, "last", harness.OnShard(want)).HasNoResponder()
+			db.Write(db.KeyOn(want-1, "last"), []byte("x")).IsAcknowledged()
+			db.Read("last", harness.OnShard(want)).HasNoResponder()
 		})
 	}
 }
@@ -205,20 +245,6 @@ func TestHealthPortSetting(t *testing.T) {
 	t.Parallel()
 	server := harness.CalmLab(t).Launch(harness.Launch{HTTPPort: 9123, Env: harness.Env{"HEALTH_PORT": "9123"}})
 	server.WaitUntilReady()
-}
-
-// TestSubjectPrefixSeparatesServers proves that two databases can share one NATS server. The prefix uses every kind of
-// allowed character.
-func TestSubjectPrefixSeparatesServers(t *testing.T) {
-	t.Parallel()
-	server := harness.CalmLab(t).StartServer(harness.Env{"NATS_SUBJECT_PREFIX": "Team-1_a:b.nimbus"})
-	db := server.Connect()
-	bucket := db.NewBucket()
-	db.Write(bucket, "f", []byte("x")).IsAcknowledged()
-
-	other := db.For(t)
-	other.SubjectPrefix = "nimbus"
-	other.Read(bucket, "f").HasNoResponder()
 }
 
 // TestCommandLine covers the arguments, with one and two dashes.

@@ -110,6 +110,7 @@ func modelConfig(fake *s3fake.Server, natsURL, prefix string) *configurations.Co
 	cfg.Blob.Endpoint = fake.Endpoint()
 	cfg.Blob.AccessKeyID = "model-key"
 	cfg.Blob.SecretAccessKey = "model-secret"
+	cfg.Blob.Bucket = modelBucket
 	cfg.Db.LineReaders = 2
 	cfg.Db.MaxConcurrentReads = 4
 	cfg.Db.PointCacheDelay = modelCacheDelay
@@ -120,7 +121,7 @@ func modelConfig(fake *s3fake.Server, natsURL, prefix string) *configurations.Co
 func (m *model) start(slot *modelServer) {
 	m.t.Helper()
 	cfg := modelConfig(m.fake, m.nats, slot.prefix)
-	store, err := blob.NewClient(context.Background(), cfg)
+	store, err := blob.NewClient(cfg)
 	if err != nil {
 		m.t.Fatalf("NewClient failed: %v", err)
 	}
@@ -198,7 +199,6 @@ func modelKey(index int) string {
 func (m *model) request(slot *modelServer, operationType, key, body string, headers ...string) *nats.Msg {
 	msg := nats.NewMsg(slot.prefix + ".shards.0.op")
 	msg.Header.Set("type", operationType)
-	msg.Header.Set("bucketName", modelBucket)
 	msg.Header.Set("partitionKey", key)
 	for i := 0; i+1 < len(headers); i += 2 {
 		msg.Header.Set(headers[i], headers[i+1])

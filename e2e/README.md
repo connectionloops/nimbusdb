@@ -3,7 +3,7 @@
 These suites check NimbusDb from the outside. They talk NATS, HTTP and S3 to a running server and import nothing from the
 main module, so they can judge any implementation of the contract, for example a rewrite in another language. They use
 no language-specific metrics and no wording of the server's log. They look at the log only for what is documented: its
-format, the configuration in it, and that no secret is.
+format, the configuration in it, the name of a bucket that cannot be used, and that no secret is.
 
 [RULES.md](RULES.md) lists every documented rule with the test that proves it, and the rules that no test can prove from
 outside. It is also the checklist for another implementation.
@@ -72,8 +72,8 @@ docker network ls -q --filter label=nimbusdb-e2e | xargs docker network rm
    also start the entrypoint a second time inside a running container, with other settings.
 2. `NIMBUS_IMAGE=my/implementation:dev make up`, then run the suites with the same `NIMBUS_IMAGE`.
 
-To test a server that runs somewhere else, set the `E2E_*` endpoints below. The S3 key must be allowed to create and
-delete buckets named `nimbus-e2e-*`, and the server must be allowed to use them. Without containers, set
+To test a server that runs somewhere else, set the `E2E_*` endpoints below. The S3 key must be allowed to read, write, list and
+delete objects in the bucket of that server. The tests use only keys with random prefixes of their own, and remove them. Without containers, set
 `E2E_CONTAINER_CLI=none`: tests that need a lab are then reported as skipped, so the result is not a full verdict.
 
 ## Settings
@@ -87,6 +87,7 @@ Endpoints. The defaults match `compose.yaml`.
 | `E2E_SUBJECT_PREFIX` | `nimbus` |
 | `E2E_HTTP_URL` | `http://localhost:18080` |
 | `E2E_S3_ENDPOINT` | `localhost:19000` |
+| `E2E_BUCKET` | `nimbus-data`; the bucket of the server |
 | `E2E_S3_ACCESS_KEY`, `E2E_S3_SECRET_KEY` | the storage administrator of `compose.yaml` |
 
 Labs:
@@ -94,7 +95,7 @@ Labs:
 | Variable | Default | Meaning |
 |---|---|---|
 | `NIMBUS_IMAGE` | `localhost/nimbusdb:dev` | server under test |
-| `E2E_NATS_IMAGE`, `E2E_STORAGE_IMAGE` | as in `compose.yaml` | surroundings; the storage must be a MinIO, because one test creates a restricted key through its admin API |
+| `E2E_NATS_IMAGE`, `E2E_STORAGE_IMAGE` | as in `compose.yaml` | surroundings; the storage must be a MinIO, because some tests create restricted keys through its admin API |
 | `E2E_CONTAINER_CLI` | docker, else podman (like the `Makefile`) | container command, or `none`. It must be the one that runs the shared stack |
 | `E2E_SERVER_MEMORY` | `1g` | memory limit of each server |
 | `E2E_LONG_OUTAGE` | `150s` | length of the long NATS outage |
@@ -162,7 +163,7 @@ podman run --rm --network nimbusdb_default -v /tmp/e2e:/e2e -w /e2e \
   rules (exactly one header, known code, well-formed error body, no leaked internals) are checked thousands of times. The
   parser is strict on purpose: keys, types and digits must be exactly the documented ones.
 - Starting containers is what takes time. Tests that only need a server with settings of its own share one lab
-  (`CalmLab`), and each server there has its own subject prefix. Whoever stops or freezes NATS or the storage takes a
+  (`CalmLab`), and each server there has its own subject prefix and its own bucket. Whoever stops or freezes NATS or the storage takes a
   private lab (`NewLab`). To make the storage hang for one server only, use `GateStorage`.
   The gate also counts requests and treats chosen ones: it answers in place of the storage, delays, loses the answer,
   repeats a request, or lets it arrive long after the server gave up. To try a setting that only has
@@ -173,8 +174,9 @@ podman run --rm --network nimbusdb_default -v /tmp/e2e:/e2e -w /e2e \
   every shard, because on a single one the shard alone could be the reason for the 400.
 - Labs wait for NATS and storage from outside, over their own protocols. The storage image has no shell or tools, so
   nothing may be run inside it.
-- On a busy machine, mostly on macOS, a container cannot always reach a proxy in the test process for some seconds. The
-  server then gives up at startup, as documented, and the harness starts it again and says so in the log of the test.
+- On a busy machine, mostly on macOS, a container cannot always reach a proxy in the test process for some seconds. If that
+  is the proxy in front of NATS, the server gives up at startup, as documented, and the harness starts it again and says so
+  in the log of the test.
 - `line.go` and `layout.go` in `harness` know lines: the page of a line read is checked message by message (`PageRules`),
   and `Storage.Line` reads the files of a line and its manifest without the server.
 - The point cache only knows the writes of its own server. Tests with several instances switch it off, and so do tests that
@@ -183,4 +185,10 @@ podman run --rm --network nimbusdb_default -v /tmp/e2e:/e2e -w /e2e \
   compares the storage with them afterwards: it finds a write that was acknowledged and then lost, or replaced by an
   older one. It demands exactly the order that the documentation promises, and no more.
   `LineLedger` does the same for lines: every acknowledged object once and at its position, no gap, nothing twice.
-- Tests share no buckets, so they run in parallel wherever the machine is not the thing being tested.
+- Tests share no objects, so they run in parallel wherever the machine is not the thing being tested. A server has one bucket.
+  Every server in a lab gets a new one, and there keys are sent as the test writes them. On the shared stack all tests use the
+  same bucket, so the client from `OpenShared` puts a random prefix of 9 bytes in front of every key, for requests and for direct
+  access to the storage. A test does not notice, with two exceptions: `With` and the other options of a request set a header
+  as it is (`DB.Key` gives the complete key), and a prefix changes the shard and the length of a key. So a test about certain
+  keys, or about everything in a bucket, takes a server in a lab. `NewRange` gives a second range to one test.
+  `StartTwo` starts two instances with the same bucket.

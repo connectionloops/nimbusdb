@@ -20,34 +20,33 @@ var roomyLines = harness.Env{"DB_WORKER_QUEUE_SIZE": "4096", "DB_LINE_READERS": 
 func TestLineWritersOfOneServer(t *testing.T) {
 	t.Parallel()
 	db := harness.CalmLab(t).StartServer(roomyLines).Connect()
-	appendTogether(t, db.NewBucket(), 3, db)
+	appendTogether(t, 3, db)
 }
 
 // TestLineWritersOfTwoServers does the same through two servers, both of which remember the end of the line. They collide
 // all the time, and only the storage decides who gets a position.
 func TestLineWritersOfTwoServers(t *testing.T) {
 	t.Parallel()
-	lab := harness.CalmLab(t)
-	first, second := lab.StartServer(roomyLines).Connect(), lab.StartServer(roomyLines).Connect()
-	appendTogether(t, first.NewBucket(), 2, first, second)
+	first, second := harness.CalmLab(t).StartTwo(roomyLines)
+	appendTogether(t, 2, first.Connect(), second.Connect())
 }
 
 // appendTogether lets 16 clients append 40 objects each, while readers follow the lines. The ledger knows what every line
 // must hold in the end.
-func appendTogether(t *testing.T, bucket string, lines int, servers ...*harness.DB) {
+func appendTogether(t *testing.T, lines int, servers ...*harness.DB) {
 	t.Helper()
 	const clients, rounds = 16, 40
-	ledger := load.NewLineLedger(bucket, 200)
+	ledger := load.NewLineLedger(200)
 	name := func(number int) string { return fmt.Sprintf("line-%d", number%lines) }
 	for line := range lines {
 		body, acknowledged := ledger.Write(name(line))
-		acknowledged(servers[0].LineWrite(bucket, name(line), body).Position())
+		acknowledged(servers[0].LineWrite(name(line), body).Position())
 	}
 	done := make(chan struct{})
 	var readers, writers sync.WaitGroup
 	for _, db := range servers {
 		for line := range lines {
-			readers.Go(func() { followLine(t, db, bucket, name(line), done) })
+			readers.Go(func() { followLine(t, db, name(line), done) })
 		}
 	}
 	for client := range clients {
@@ -55,14 +54,14 @@ func appendTogether(t *testing.T, bucket string, lines int, servers ...*harness.
 		writers.Go(func() {
 			for range rounds {
 				body, acknowledged := ledger.Write(name(client / len(servers)))
-				position := db.LineWrite(bucket, name(client/len(servers)), body).Position()
+				position := db.LineWrite(name(client/len(servers)), body).Position()
 				if position == 0 {
 					return
 				}
 				acknowledged(position)
 				// Whoever has an answer must find the object, through any server.
 				reader := servers[(client+1)%len(servers)]
-				if page := reader.LineRead(bucket, name(client/len(servers)), harness.From(position), harness.Limit(1)); len(page.Objects) != 1 || !bytes.Equal(page.Objects[0], body) {
+				if page := reader.LineRead(name(client/len(servers)), harness.From(position), harness.Limit(1)); len(page.Objects) != 1 || !bytes.Equal(page.Objects[0], body) {
 					t.Errorf("position %d does not hold what was just acknowledged there: %s", position, page.Outcome())
 				}
 			}
@@ -81,7 +80,7 @@ func appendTogether(t *testing.T, bucket string, lines int, servers ...*harness.
 
 // followLine reads a line from the start to the end again and again while others append to it. What was there once must
 // stay the same, and the line must never become shorter.
-func followLine(t *testing.T, db *harness.DB, bucket, line string, done <-chan struct{}) {
+func followLine(t *testing.T, db *harness.DB, line string, done <-chan struct{}) {
 	var seen [][]byte
 	for {
 		select {
@@ -89,7 +88,7 @@ func followLine(t *testing.T, db *harness.DB, bucket, line string, done <-chan s
 			return
 		default:
 		}
-		page := db.LineRead(bucket, line)
+		page := db.LineRead(line)
 		page.EndsWith(page.Next, page.End)
 		if t.Failed() {
 			return
@@ -114,7 +113,6 @@ func TestOrderedLineWrites(t *testing.T) {
 	t.Parallel()
 	const objects, lines = 200, 3
 	db := harness.CalmLab(t).StartServer(harness.Env{"DB_WORKER_QUEUE_SIZE": "4096", "DB_LINE_READERS": "256"}).Connect()
-	bucket := db.NewBucket()
 	audit := load.NewAudit(t, db.Conn, objects*lines)
 	var pages []*harness.PageStream
 	var least []int
@@ -122,7 +120,7 @@ func TestOrderedLineWrites(t *testing.T) {
 	name := func(number int) string { return []string{"line-%d", "/line-%d"}[number%2] }
 	for i, body := range line {
 		for number := range lines {
-			audit.MustSubmit(t, db.LineWriteRequest(bucket, fmt.Sprintf(name(i), number), body), func(status int, reply []byte) error {
+			audit.MustSubmit(t, db.LineWriteRequest(fmt.Sprintf(name(i), number), body), func(status int, reply []byte) error {
 				if status != harness.OK {
 					return fmt.Errorf("a line write failed with %d", status)
 				}
@@ -134,7 +132,7 @@ func TestOrderedLineWrites(t *testing.T) {
 			})
 			if i%5 == 4 {
 				from := harness.From(i - 3)
-				pages = append(pages, db.OpenLineRead(db.LineReadRequest(bucket, fmt.Sprintf(name(i+1), number), from)))
+				pages = append(pages, db.OpenLineRead(db.LineReadRequest(fmt.Sprintf(name(i+1), number), from)))
 				least = append(least, i+1)
 			}
 		}
@@ -150,7 +148,7 @@ func TestOrderedLineWrites(t *testing.T) {
 		page.Holds(line[least[i]-5 : page.Next-1]...)
 	}
 	for number := range lines {
-		db.Storage.HoldsLine(bucket, fmt.Sprintf("line-%d", number), line...)
+		db.Storage.HoldsLine(fmt.Sprintf("line-%d", number), line...)
 	}
 }
 
@@ -161,16 +159,15 @@ func TestLineWritesOfOneLineNeverOverlap(t *testing.T) {
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "1m"}).Connect()
-	bucket := db.NewBucket()
-	db.LineWrite(bucket, "line", []byte("first")).IsStoredAt(1)
+	db.LineWrite("line", []byte("first")).IsStoredAt(1)
 	gate.Forget()
 	gate.Close()
 	audit := load.NewAudit(t, db.Conn, 20)
 	for range 10 {
-		audit.MustSubmit(t, db.LineWriteRequest(bucket, "line", []byte("x")), nil)
+		audit.MustSubmit(t, db.LineWriteRequest("line", []byte("x")), nil)
 	}
 	for i := range 10 {
-		audit.MustSubmit(t, db.LineWriteRequest(bucket, fmt.Sprintf("other-%d", i), []byte("x")), nil)
+		audit.MustSubmit(t, db.LineWriteRequest(fmt.Sprintf("other-%d", i), []byte("x")), nil)
 	}
 	harness.Eventually(t, 10*time.Second, "other lines are processed meanwhile", func() error {
 		if waiting := gate.Waiting(); waiting < 2 {
@@ -178,12 +175,12 @@ func TestLineWritesOfOneLineNeverOverlap(t *testing.T) {
 		}
 		return nil
 	})
-	if requests := gate.Requests(bucket, "line/*"); len(requests) != 1 {
+	if requests := gate.Requests("line/*"); len(requests) != 1 {
 		t.Errorf("%v are at the storage at the same time for one line, want one PUT", requests)
 	}
 	gate.Open()
 	audit.Finish(20 * time.Second).EveryRequestAnsweredOnce(t)
-	db.LineRead(bucket, "line").EndsWith(12, true)
+	db.LineRead("line").EndsWith(12, true)
 }
 
 // TestNoLineWriteIsAcknowledgedBeforeItIsStored holds an object back on its way to the storage.
@@ -192,11 +189,10 @@ func TestNoLineWriteIsAcknowledgedBeforeItIsStored(t *testing.T) {
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "1m"}).Connect()
-	bucket := db.NewBucket()
-	db.LineWrite(bucket, "line", []byte("1")).IsStoredAt(1)
+	db.LineWrite("line", []byte("1")).IsStoredAt(1)
 	gate.Close()
 	audit := load.NewAudit(t, db.Conn, 1)
-	audit.MustSubmit(t, db.LineWriteRequest(bucket, "line", []byte("2")), nil)
+	audit.MustSubmit(t, db.LineWriteRequest("line", []byte("2")), nil)
 	harness.Eventually(t, 10*time.Second, "the write is on its way to the storage", func() error {
 		if gate.Waiting() == 0 {
 			return errors.New("nothing arrived")
@@ -209,7 +205,7 @@ func TestNoLineWriteIsAcknowledgedBeforeItIsStored(t *testing.T) {
 	}
 	gate.Open()
 	audit.Finish(10 * time.Second).EveryRequestAnsweredOnce(t)
-	db.Storage.HoldsLine(bucket, "line", []byte("1"), []byte("2"))
+	db.Storage.HoldsLine("line", []byte("1"), []byte("2"))
 }
 
 // TestCachedReadYourWrite lets each client replace and read its own point again and again, several times per write, so that
@@ -217,7 +213,6 @@ func TestNoLineWriteIsAcknowledgedBeforeItIsStored(t *testing.T) {
 func TestCachedReadYourWrite(t *testing.T) {
 	t.Parallel()
 	db := harness.CalmLab(t).StartServer(harness.Env{"DB_POINT_CACHE_MB": "1"}).Connect()
-	bucket := db.NewBucket()
 	var clients sync.WaitGroup
 	for client := range 16 {
 		clients.Go(func() {
@@ -225,11 +220,11 @@ func TestCachedReadYourWrite(t *testing.T) {
 			for round := range 60 {
 				// Together the objects are larger than the cache, so entries come and go.
 				body := bytes.Repeat(fmt.Appendf(nil, "client %d round %d|", client, round), 5000)
-				db.Write(bucket, file, body).IsAcknowledged()
-				db.Read(bucket, file).Returns(body)
-				db.Write(bucket, file, []byte("x"), harness.CreateOnly()).FailsWith(harness.Conflict)
-				db.Read(bucket, file).Returns(body)
-				db.Read(bucket, "/"+file).Returns(body)
+				db.Write(file, body).IsAcknowledged()
+				db.Read(file).Returns(body)
+				db.Write(file, []byte("x"), harness.CreateOnly()).FailsWith(harness.Conflict)
+				db.Read(file).Returns(body)
+				db.Read("/" + file).Returns(body)
 				if t.Failed() {
 					return
 				}

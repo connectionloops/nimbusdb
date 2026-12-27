@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -20,13 +19,16 @@ const (
 	maxRetries = 3
 	// noRetries is the value of the MinIO client for "try once".
 	noRetries = 1
-	// startupCheckTimeout limits the connection test in NewClient.
-	startupCheckTimeout = 10 * time.Second
+	// probeObject is the name CheckBucket asks for. No object of NimbusDb can have it:
+	// they all lie under a key, so their names contain a slash.
+	probeObject = "nimbusdb-startup-check"
 )
 
-// Client wraps the MinIO client and provides blob storage operations.
-// It is safe for concurrent use.
+// Client wraps the MinIO client and provides blob storage operations on the one bucket
+// of this server. It is safe for concurrent use.
 type Client struct {
+	// bucket is the name of the bucket that all operations use.
+	bucket string
 	// minioClient is the low-level MinIO client for everything that changes nothing:
 	// reading and asking. It tries again by itself. Core is used instead of
 	// minio.Client because its GetObject needs one round trip where minio.Client needs two.
@@ -47,19 +49,18 @@ type Client struct {
 	writeClient *minio.Core
 }
 
-// NewClient creates a new MinIO client with the provided configuration and checks
-// that the object store is reachable and accepts the credentials.
+// NewClient creates a client for the bucket in the configuration. It does not contact
+// the object store, see CheckBucket.
 // It expects a configuration from configurations.Load, which has made sure that
-// endpoint and credentials are set.
+// endpoint, credentials and bucket are set.
 //
 // params:
-//   - ctx: Context for the connection check
-//   - cfg: Configuration containing MinIO endpoint, credentials and worker count
+//   - cfg: Configuration containing MinIO endpoint, credentials, bucket and worker count
 //
 // return:
 //   - *Client: A new blob client instance
-//   - error: An error if the client could not be initialized or the check failed
-func NewClient(ctx context.Context, cfg *configurations.Config) (*Client, error) {
+//   - error: An error if the client could not be initialized
+func NewClient(cfg *configurations.Config) (*Client, error) {
 	// Both clients share one transport, and with it one connection pool.
 	transport, transportErr := newTransport(cfg)
 	minioClient, err := newMinioCore(cfg, transport, maxRetries)
@@ -67,12 +68,7 @@ func NewClient(ctx context.Context, cfg *configurations.Config) (*Client, error)
 	if err := errors.Join(transportErr, err, writeErr); err != nil {
 		return nil, fmt.Errorf("failed to create MinIO client: %w", err)
 	}
-
-	client := &Client{minioClient: minioClient, writeClient: writeClient}
-	if err := client.checkConnection(ctx, startupCheckTimeout); err != nil {
-		return nil, fmt.Errorf("failed to connect to MinIO: %w", err)
-	}
-	return client, nil
+	return &Client{bucket: cfg.Blob.Bucket, minioClient: minioClient, writeClient: writeClient}, nil
 }
 
 // newMinioCore creates the MinIO client. It does not contact the object store.
@@ -101,25 +97,23 @@ func newTransport(cfg *configurations.Config) (*http.Transport, error) {
 	return transport, err
 }
 
-// checkConnection verifies that the object store answers and knows the credentials.
-// AccessDenied counts as success: a least-privilege key may read and write objects
-// without being allowed to list buckets, and the answer still proves that the
-// endpoint is reachable and the key is valid.
+// CheckBucket asks the object store whether this server can use its bucket.
+// It reads an object that does not exist, because that needs exactly the permissions
+// that reading needs later; asking for the bucket itself needs one more on MinIO. It has
+// to be a GET: the answer to a HEAD has no body, and without one a missing bucket can
+// look like a missing object. Nothing is written, so a key that may only read passes.
 //
 // params:
-//   - ctx: Context of the caller
-//   - limit: How long to wait for the answer. An object store that accepts the
-//     connection and never answers must not hold up the start forever.
+//   - ctx: Limits the wait. An object store that accepts the connection and never
+//     answers must not hold up the start forever.
 //
 // return:
-//   - error: ErrUnavailable if there was no answer in time, or what the object store reported
-func (c *Client) checkConnection(ctx context.Context, limit time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-
-	_, err := c.minioClient.ListBuckets(ctx)
-	if err = mapError(err); errors.Is(err, ErrAccessDenied) {
-		return nil
+//   - error: Nil if the bucket can be read, ErrUnavailable if there was no clear answer,
+//     and otherwise why not: ErrBucketNotFound, ErrAccessDenied, ErrCredentialsRefused
+//     or whatever else the object store reported
+func (c *Client) CheckBucket(ctx context.Context) error {
+	if _, err := c.Read(ctx, probeObject, 0); !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrTooLarge) {
+		return err
 	}
-	return err
+	return nil
 }

@@ -9,7 +9,7 @@ import "github.com/cespare/xxhash/v2"
 //
 // The hash is taken over the bytes of the normalised key, that is the partitionKey
 // header without its one optional leading slash, so that both spellings of a key are
-// on the same shard. The bucket is not part of it. The hash is an unsigned 64-bit
+// on the same shard. The hash is an unsigned 64-bit
 // number: with signed arithmetic the result is wrong, or negative, for every key
 // whose hash has the top bit set.
 //

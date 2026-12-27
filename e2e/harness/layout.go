@@ -75,17 +75,16 @@ func ParseManifest(content []byte) (int, error) {
 // ManifestRecords asserts what the manifest of a line says. The server writes it after its reply, so this waits a little.
 //
 // params:
-//   - bucket: The bucket name.
 //   - partitionKey: The partition key of the line.
 //   - want: The position that it must record, or 0 when there must be no manifest.
-func (s *Storage) ManifestRecords(bucket, partitionKey string, want int) {
+func (s *Storage) ManifestRecords(partitionKey string, want int) {
 	s.t.Helper()
 	if want == 0 {
-		s.IsMissing(bucket, Manifest(partitionKey))
+		s.IsMissing(Manifest(partitionKey))
 		return
 	}
 	Eventually(s.t, metricsLimit, fmt.Sprintf("the manifest of %q records %d", partitionKey, want), func() error {
-		content, exists, err := s.Find(bucket, Manifest(partitionKey))
+		content, exists, err := s.Find(Manifest(partitionKey))
 		if err != nil || !exists {
 			return errors.Join(errors.New("there is none"), err)
 		}
@@ -130,21 +129,20 @@ func inParallel(count int, work func(number int) error) error {
 // PutLine stores objects of a line directly, without a manifest, as if a server had written them long ago.
 //
 // params:
-//   - bucket: The bucket name.
 //   - partitionKey: The partition key of the line.
 //   - first: The position of the first object.
 //   - bodies: The objects.
-func (s *Storage) PutLine(bucket, partitionKey string, first int, bodies ...[]byte) {
+func (s *Storage) PutLine(partitionKey string, first int, bodies ...[]byte) {
 	s.t.Helper()
 	err := inParallel(len(bodies), func(number int) error {
 		ctx, cancel := context.WithTimeout(context.Background(), storageTimeout)
 		defer cancel()
 		body := bodies[number-1]
-		_, err := s.Client.PutObject(ctx, bucket, LineFile(partitionKey, first+number-1), bytes.NewReader(body), int64(len(body)), minio.PutObjectOptions{})
+		_, err := s.Client.PutObject(ctx, s.Bucket, s.prefix+LineFile(partitionKey, first+number-1), bytes.NewReader(body), int64(len(body)), minio.PutObjectOptions{})
 		return err
 	})
 	if err != nil {
-		s.t.Fatalf("store the line %s/%q directly: %v", bucket, partitionKey, err)
+		s.t.Fatalf("store the line %q directly: %v", partitionKey, err)
 	}
 }
 
@@ -152,23 +150,22 @@ func (s *Storage) PutLine(bucket, partitionKey string, first int, bodies ...[]by
 // a gap, with ten digits, and there is nothing else except a manifest that records no more than what is there.
 //
 // params:
-//   - bucket: The bucket name.
 //   - partitionKey: The partition key of the line.
 //
 // return:
 //   - [][]byte: The objects in order.
 //   - error: The first few problems.
-func (s *Storage) Line(bucket, partitionKey string) ([][]byte, error) {
+func (s *Storage) Line(partitionKey string) ([][]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*storageTimeout)
 	defer cancel()
 	prefix := strings.TrimPrefix(partitionKey, "/") + "/"
 	found := map[string]bool{}
 	manifest := false
-	for object := range s.Client.ListObjects(ctx, bucket, minio.ListObjectsOptions{Prefix: prefix}) {
+	for object := range s.Client.ListObjects(ctx, s.Bucket, minio.ListObjectsOptions{Prefix: s.prefix + prefix}) {
 		if object.Err != nil {
 			return nil, fmt.Errorf("list %s: %w", prefix, object.Err)
 		}
-		switch key := object.Key; {
+		switch key := strings.TrimPrefix(object.Key, s.prefix); {
 		case key == Manifest(partitionKey):
 			manifest = true
 		case key == Point(partitionKey) || strings.HasSuffix(key, "/"):
@@ -183,7 +180,7 @@ func (s *Storage) Line(bucket, partitionKey string) ([][]byte, error) {
 		}
 	}
 	if manifest {
-		content, err := s.Get(bucket, Manifest(partitionKey))
+		content, err := s.Get(Manifest(partitionKey))
 		if err != nil {
 			return nil, err
 		}
@@ -198,7 +195,7 @@ func (s *Storage) Line(bucket, partitionKey string) ([][]byte, error) {
 	bodies := make([][]byte, len(found))
 	err := inParallel(len(found), func(position int) error {
 		var err error
-		bodies[position-1], err = s.Get(bucket, LineFile(partitionKey, position))
+		bodies[position-1], err = s.Get(LineFile(partitionKey, position))
 		return err
 	})
 	return bodies, err
@@ -207,22 +204,21 @@ func (s *Storage) Line(bucket, partitionKey string) ([][]byte, error) {
 // HoldsLine asserts that the storage has exactly these objects in a line.
 //
 // params:
-//   - bucket: The bucket name.
 //   - partitionKey: The partition key of the line.
 //   - want: The objects in order.
-func (s *Storage) HoldsLine(bucket, partitionKey string, want ...[]byte) {
+func (s *Storage) HoldsLine(partitionKey string, want ...[]byte) {
 	s.t.Helper()
-	got, err := s.Line(bucket, partitionKey)
+	got, err := s.Line(partitionKey)
 	if err != nil {
 		s.t.Errorf("in the storage: %v", err)
 		return
 	}
 	if len(got) != len(want) {
-		s.t.Errorf("the storage has %d objects in the line %s/%q, want %d", len(got), bucket, partitionKey, len(want))
+		s.t.Errorf("the storage has %d objects in the line %q, want %d", len(got), partitionKey, len(want))
 	}
 	for i := range min(len(got), len(want)) {
 		if !bytes.Equal(got[i], want[i]) {
-			s.t.Errorf("the storage holds %s at position %d of %s/%q, want %s", Preview(got[i]), i+1, bucket, partitionKey, Preview(want[i]))
+			s.t.Errorf("the storage holds %s at position %d of %q, want %s", Preview(got[i]), i+1, partitionKey, Preview(want[i]))
 			break
 		}
 	}

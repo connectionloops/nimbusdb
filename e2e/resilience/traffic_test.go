@@ -21,8 +21,6 @@ import (
 type traffic struct {
 	// db is the client all of them use.
 	db *harness.DB
-	// bucket receives the objects.
-	bucket string
 	// ledger knows what the objects may hold in the end, and lines the same for the lines.
 	ledger *load.Ledger
 	lines  *load.LineLedger
@@ -46,9 +44,9 @@ type traffic struct {
 }
 
 // startTraffic starts the clients. They pause briefly between requests: the point is constant traffic, not overload.
-func startTraffic(db *harness.DB, bucket string) *traffic {
+func startTraffic(db *harness.DB) *traffic {
 	// While something is broken, a write may reach the storage after its 503, however quick that was.
-	l := &traffic{db: db, bucket: bucket, ledger: load.NewLedger(bucket, 200, 0), lines: load.NewLineLedger(bucket, 200), stop: make(chan struct{}), refused: map[int]int{}}
+	l := &traffic{db: db, ledger: load.NewLedger(200, 0), lines: load.NewLineLedger(200), stop: make(chan struct{}), refused: map[int]int{}}
 	for client := range 20 {
 		l.clients.Go(func() {
 			for i := 0; ; i++ {
@@ -69,7 +67,7 @@ func startTraffic(db *harness.DB, bucket string) *traffic {
 // write stores one object and books the outcome.
 func (l *traffic) write(file string) {
 	body, answered := l.ledger.Write(file)
-	reply := l.db.Write(l.bucket, file, body)
+	reply := l.db.Write(file, body)
 	if reply.Err == nil {
 		answered(reply.Status)
 	}
@@ -79,7 +77,7 @@ func (l *traffic) write(file string) {
 // append adds one object to a line and books the outcome.
 func (l *traffic) append(line string) {
 	body, acknowledged := l.lines.Write(line)
-	reply := l.db.LineWrite(l.bucket, line, body)
+	reply := l.db.LineWrite(line, body)
 	if reply.Err == nil && reply.Status == harness.OK {
 		acknowledged(reply.Position())
 	}

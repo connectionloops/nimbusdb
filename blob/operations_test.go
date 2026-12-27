@@ -54,14 +54,14 @@ func TestWriteAndRead_RoundTrip(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			key := "dir/" + strings.ReplaceAll(tt.name, " ", "-")
-			if err := client.Write(ctx, "bucket", key, tt.data); err != nil {
+			if err := client.Write(ctx, key, tt.data); err != nil {
 				t.Fatalf("Write failed: %v", err)
 			}
 			if stored := object(t, fake, key); !bytes.Equal(stored, tt.data) {
 				t.Fatalf("stored %d bytes, want the %d bytes written", len(stored), len(tt.data))
 			}
 
-			got, err := client.Read(ctx, "bucket", key, int64(len(tt.data)))
+			got, err := client.Read(ctx, key, int64(len(tt.data)))
 			if err != nil {
 				t.Fatalf("Read failed: %v", err)
 			}
@@ -77,7 +77,7 @@ func TestWrite_ReplacesExistingObject(t *testing.T) {
 	ctx := context.Background()
 
 	for _, content := range []string{"first", "second"} {
-		if err := client.Write(ctx, "bucket", "key", []byte(content)); err != nil {
+		if err := client.Write(ctx, "key", []byte(content)); err != nil {
 			t.Fatalf("Write(%q) failed: %v", content, err)
 		}
 	}
@@ -106,7 +106,7 @@ func TestWrite_UsesOneRequest(t *testing.T) {
 	})
 	data := bytes.Repeat([]byte("0123456789abcdef"), 17<<16) // 17 MiB
 
-	if err := client.Write(context.Background(), "bucket", "key", data); err != nil {
+	if err := client.Write(context.Background(), "key", data); err != nil {
 		t.Fatalf("Write failed: %v", err)
 	}
 	if puts.Load() != 1 || multipart.Load() != 0 {
@@ -124,10 +124,10 @@ func TestWriteIfAbsent_CreatesOnlyOnce(t *testing.T) {
 	client, fake := newTestClient(t)
 	ctx := context.Background()
 
-	if err := client.WriteIfAbsent(ctx, "bucket", "key", []byte("first")); err != nil {
+	if err := client.WriteIfAbsent(ctx, "key", []byte("first")); err != nil {
 		t.Fatalf("first WriteIfAbsent failed: %v", err)
 	}
-	err := client.WriteIfAbsent(ctx, "bucket", "key", []byte("second"))
+	err := client.WriteIfAbsent(ctx, "key", []byte("second"))
 	if !errors.Is(err, ErrAlreadyExists) {
 		t.Fatalf("second WriteIfAbsent error = %v, want ErrAlreadyExists", err)
 	}
@@ -148,7 +148,7 @@ func TestWriteIfAbsent_HasOneWinnerUnderConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			err := client.WriteIfAbsent(context.Background(), "bucket", "raced", []byte{byte(i)})
+			err := client.WriteIfAbsent(context.Background(), "raced", []byte{byte(i)})
 			switch {
 			case err == nil:
 				wins.Add(1)
@@ -174,13 +174,13 @@ func TestWrite_DoesNotSendCondition(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	if err := client.Write(context.Background(), "bucket", "key", []byte("x")); err != nil {
+	if err := client.Write(context.Background(), "key", []byte("x")); err != nil {
 		t.Fatalf("Write failed: %v", err)
 	}
 	if condition.Load() != "" {
 		t.Errorf("Write sent If-None-Match %q, want none", condition.Load())
 	}
-	if err := client.WriteIfAbsent(context.Background(), "bucket", "key", []byte("x")); err != nil {
+	if err := client.WriteIfAbsent(context.Background(), "key", []byte("x")); err != nil {
 		t.Fatalf("WriteIfAbsent failed: %v", err)
 	}
 	if condition.Load() != "*" {
@@ -188,21 +188,59 @@ func TestWrite_DoesNotSendCondition(t *testing.T) {
 	}
 }
 
-func TestReadAndWrite_MissingObjectOrBucket(t *testing.T) {
+func TestRead_MissingObject(t *testing.T) {
 	client, _ := newTestClient(t)
-	ctx := context.Background()
-
-	if _, err := client.Read(ctx, "bucket", "missing", 100); !errors.Is(err, ErrNotFound) {
+	if _, err := client.Read(context.Background(), "missing", 100); !errors.Is(err, ErrNotFound) || errors.Is(err, ErrBucketNotFound) {
 		t.Errorf("Read of a missing object: error = %v, want ErrNotFound", err)
 	}
-	if _, err := client.Read(ctx, "no-such-bucket", "key", 100); !errors.Is(err, ErrNotFound) {
-		t.Errorf("Read from a missing bucket: error = %v, want ErrNotFound", err)
+}
+
+// A missing bucket is something else than a missing object, and the error for the log
+// names it. It disappears here while the client runs: at the first use the MinIO library
+// looks up the region of the bucket and would find out in that way.
+func TestAllOperations_MissingBucket(t *testing.T) {
+	client, fake := newTestClient(t)
+	ctx := context.Background()
+	if err := errors.Join(client.Write(ctx, "key", []byte("x")), client.CheckBucket(ctx)); err != nil {
+		t.Fatalf("Write or CheckBucket failed: %v", err)
 	}
-	if err := client.Write(ctx, "no-such-bucket", "key", []byte("x")); !errors.Is(err, ErrNotFound) {
-		t.Errorf("Write to a missing bucket: error = %v, want ErrNotFound", err)
+	fake.DeleteBucket("bucket")
+
+	// The answer to a HEAD has no body that could name the bucket. This comes first: after
+	// an answer that does, the library looks up the region again and finds out.
+	if _, err := client.Head(ctx, "key"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Head error = %v, want ErrNotFound", err)
 	}
-	if err := client.WriteIfAbsent(ctx, "no-such-bucket", "key", []byte("x")); !errors.Is(err, ErrNotFound) {
-		t.Errorf("WriteIfAbsent to a missing bucket: error = %v, want ErrNotFound", err)
+
+	_, replaceErr := client.Replace(ctx, "key", []byte("x"), "")
+	errs := allOperations(client)
+	errs["Create"], errs["Replace"] = client.Create(ctx, "key", []byte("x"), "attempt"), replaceErr
+	for operation, err := range errs {
+		if !errors.Is(err, ErrBucketNotFound) || errors.Is(err, ErrNotFound) {
+			t.Errorf("%s error = %v, want ErrBucketNotFound and not ErrNotFound", operation, err)
+		} else if !strings.Contains(err.Error(), "key") || !strings.Contains(err.Error(), "bucket bucket") {
+			t.Errorf("%s error = %v, want it to name the object and the bucket", operation, err)
+		}
+	}
+}
+
+// A write that needs no file to be there cannot miss one. A 404 for it means that there
+// is no bucket, also when the answer does not say so.
+func TestWrites_NotFoundMeansTheBucket(t *testing.T) {
+	client, fake := newTestClient(t)
+	ctx := context.Background()
+	interceptObject(fake, http.MethodPut, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
+
+	_, created := client.Replace(ctx, "key", []byte("x"), "")
+	for operation, err := range map[string]error{
+		"Write": client.Write(ctx, "key", []byte("x")), "Create": client.Create(ctx, "key", []byte("x"), "attempt"), "Replace": created,
+	} {
+		if !errors.Is(err, ErrBucketNotFound) || errors.Is(err, ErrNotFound) {
+			t.Errorf("%s error = %v, want ErrBucketNotFound and not ErrNotFound", operation, err)
+		}
+	}
+	if _, err := client.Replace(ctx, "key", []byte("x"), "etag"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Replace with an etag: error = %v, want ErrNotFound", err)
 	}
 }
 
@@ -210,15 +248,15 @@ func TestRead_SizeLimit(t *testing.T) {
 	client, _ := newTestClient(t)
 	ctx := context.Background()
 	data := bytes.Repeat([]byte("x"), 1000)
-	if err := client.Write(ctx, "bucket", "key", data); err != nil {
+	if err := client.Write(ctx, "key", data); err != nil {
 		t.Fatalf("Write failed: %v", err)
 	}
 
-	got, err := client.Read(ctx, "bucket", "key", 1000)
+	got, err := client.Read(ctx, "key", 1000)
 	if err != nil || len(got) != 1000 {
 		t.Errorf("Read at the limit: %d bytes, error %v; want 1000 bytes", len(got), err)
 	}
-	got, err = client.Read(ctx, "bucket", "key", 999)
+	got, err = client.Read(ctx, "key", 999)
 	if !errors.Is(err, ErrTooLarge) || got != nil {
 		t.Errorf("Read one byte above the limit: %d bytes, error %v; want ErrTooLarge", len(got), err)
 	}
@@ -240,7 +278,7 @@ func TestRead_RefusesOversizeObjectWithoutReadingIt(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, err := client.Read(ctx, "bucket", "huge", 1<<20)
+	_, err := client.Read(ctx, "huge", 1<<20)
 	if !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("Read error = %v, want ErrTooLarge", err)
 	}
@@ -255,7 +293,7 @@ func TestRead_FailsWithoutContentLength(t *testing.T) {
 		_, _ = w.Write([]byte("data"))
 	})
 
-	_, err := client.Read(context.Background(), "bucket", "key", 100)
+	_, err := client.Read(context.Background(), "key", 100)
 	if err == nil || !strings.Contains(err.Error(), "did not report its size") {
 		t.Fatalf("Read error = %v, want a missing size error", err)
 	}
@@ -269,7 +307,7 @@ func TestRead_CutOffBodyIsUnavailable(t *testing.T) {
 		_, _ = w.Write([]byte("only this")) // the server closes the connection after a short body
 	})
 
-	_, err := client.Read(context.Background(), "bucket", "key", 100)
+	_, err := client.Read(context.Background(), "key", 100)
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Read error = %v, want ErrUnavailable", err)
 	}
@@ -285,7 +323,7 @@ func TestRead_RetriesServerErrorsThreeTimes(t *testing.T) {
 		s3fake.WriteError(w, http.StatusServiceUnavailable, "SlowDown")
 	})
 
-	_, err := client.Read(context.Background(), "bucket", "key", 100)
+	_, err := client.Read(context.Background(), "key", 100)
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Read error = %v, want ErrUnavailable", err)
 	}
@@ -300,18 +338,20 @@ func TestReadAndWrite_OtherStorageErrorsAreNotTyped(t *testing.T) {
 		if r.URL.Query().Has("location") {
 			return false
 		}
-		s3fake.WriteError(w, http.StatusForbidden, "SignatureDoesNotMatch")
+		s3fake.WriteError(w, http.StatusBadRequest, "InvalidArgument")
 		return true
 	})
 	ctx := context.Background()
 
-	_, readErr := client.Read(ctx, "bucket", "key", 100)
-	writeErr := client.Write(ctx, "bucket", "key", []byte("x"))
+	_, readErr := client.Read(ctx, "key", 100)
+	writeErr := client.Write(ctx, "key", []byte("x"))
 	for _, err := range []error{readErr, writeErr} {
 		if err == nil {
-			t.Fatal("expected an error for SignatureDoesNotMatch")
+			t.Fatal("expected an error for InvalidArgument")
 		}
-		for _, typed := range []error{ErrNotFound, ErrAlreadyExists, ErrTooLarge, ErrAccessDenied, ErrInvalidName, ErrUnavailable} {
+		for _, typed := range []error{
+			ErrNotFound, ErrBucketNotFound, ErrAlreadyExists, ErrTooLarge, ErrAccessDenied, ErrCredentialsRefused, ErrInvalidName, ErrUnavailable,
+		} {
 			if errors.Is(err, typed) {
 				t.Errorf("error %v matches %v, want no typed error", err, typed)
 			}
@@ -322,7 +362,7 @@ func TestReadAndWrite_OtherStorageErrorsAreNotTyped(t *testing.T) {
 func TestReadAndWrite_DeadlineIsUnavailable(t *testing.T) {
 	client, fake := newTestClient(t)
 	// Warm up the bucket lookup of the MinIO client, so that only object requests hang.
-	if err := client.Write(context.Background(), "bucket", "key", []byte("x")); err != nil {
+	if err := client.Write(context.Background(), "key", []byte("x")); err != nil {
 		t.Fatalf("Write failed: %v", err)
 	}
 	fake.Intercept(func(_ http.ResponseWriter, r *http.Request) bool {
@@ -332,10 +372,10 @@ func TestReadAndWrite_DeadlineIsUnavailable(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := client.Read(ctx, "bucket", "key", 100); !errors.Is(err, ErrUnavailable) {
+	if _, err := client.Read(ctx, "key", 100); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("Read error = %v, want ErrUnavailable", err)
 	}
-	if err := client.Write(ctx, "bucket", "key", []byte("y")); !errors.Is(err, ErrUnavailable) {
+	if err := client.Write(ctx, "key", []byte("y")); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("Write error = %v, want ErrUnavailable", err)
 	}
 }
@@ -354,11 +394,11 @@ func answerObjectRequests(fake *s3fake.Server, status int, code string) {
 // allOperations runs a read, a write and a create-only write and returns their errors.
 func allOperations(client *Client) map[string]error {
 	ctx := context.Background()
-	_, readErr := client.Read(ctx, "bucket", "key", 100)
+	_, readErr := client.Read(ctx, "key", 100)
 	return map[string]error{
 		"Read":          readErr,
-		"Write":         client.Write(ctx, "bucket", "key", []byte("x")),
-		"WriteIfAbsent": client.WriteIfAbsent(ctx, "bucket", "key", []byte("x")),
+		"Write":         client.Write(ctx, "key", []byte("x")),
+		"WriteIfAbsent": client.WriteIfAbsent(ctx, "key", []byte("x")),
 	}
 }
 
@@ -370,6 +410,7 @@ func TestAllOperations_TypedStorageAnswers(t *testing.T) {
 		want   error
 	}{
 		{"key may not use the bucket", http.StatusForbidden, "AccessDenied", ErrAccessDenied},
+		{"wrong secret key", http.StatusForbidden, "SignatureDoesNotMatch", ErrCredentialsRefused},
 		{"name the store does not accept", http.StatusBadRequest, "XMinioInvalidObjectName", ErrInvalidName},
 	}
 	for _, tt := range tests {
@@ -429,13 +470,13 @@ func TestWriteIfAbsent_LostAnswerIsUnavailableNotAlreadyExists(t *testing.T) {
 	ctx := context.Background()
 	// A first request, so that the create goes over a connection that is already in use:
 	// that is the case in which net/http resends some requests on its own.
-	if err := client.Write(ctx, "bucket", "warm-up", []byte("x")); err != nil {
+	if err := client.Write(ctx, "warm-up", []byte("x")); err != nil {
 		t.Fatalf("Write failed: %v", err)
 	}
 	var puts atomic.Int32
 	fake.LoseAnswers(countPuts(&puts))
 
-	err := client.WriteIfAbsent(ctx, "bucket", "key", []byte("created"))
+	err := client.WriteIfAbsent(ctx, "key", []byte("created"))
 
 	if errors.Is(err, ErrAlreadyExists) {
 		t.Fatalf("the create that stored the object was told that it already exists: %v", err)
@@ -459,7 +500,7 @@ func TestWriteIfAbsent_IsNotRetriedOnServerErrors(t *testing.T) {
 		s3fake.WriteError(w, http.StatusServiceUnavailable, "SlowDown")
 	})
 
-	err := client.WriteIfAbsent(context.Background(), "bucket", "key", []byte("x"))
+	err := client.WriteIfAbsent(context.Background(), "key", []byte("x"))
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("WriteIfAbsent error = %v, want ErrUnavailable", err)
 	}
@@ -477,11 +518,11 @@ func TestWriteIfAbsent_IsNotRetriedOnServerErrors(t *testing.T) {
 // try again, and the object store must have seen it once.
 func TestWrites_AreNotRepeatedByTheTransport(t *testing.T) {
 	writes := map[string]func(client *Client) error{
-		"Write":         func(c *Client) error { return c.Write(context.Background(), "bucket", "key", []byte("x")) },
-		"WriteIfAbsent": func(c *Client) error { return c.WriteIfAbsent(context.Background(), "bucket", "key", []byte("x")) },
-		"Create":        func(c *Client) error { return c.Create(context.Background(), "bucket", "key", []byte("x"), "attempt") },
+		"Write":         func(c *Client) error { return c.Write(context.Background(), "key", []byte("x")) },
+		"WriteIfAbsent": func(c *Client) error { return c.WriteIfAbsent(context.Background(), "key", []byte("x")) },
+		"Create":        func(c *Client) error { return c.Create(context.Background(), "key", []byte("x"), "attempt") },
 		"Replace": func(c *Client) error {
-			_, err := c.Replace(context.Background(), "bucket", "key", []byte("x"), "")
+			_, err := c.Replace(context.Background(), "key", []byte("x"), "")
 			return err
 		},
 	}
@@ -489,7 +530,7 @@ func TestWrites_AreNotRepeatedByTheTransport(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			client, fake := newTestClient(t)
 			// The connection is in the pool after this, and the bucket lookup is done
-			if err := client.Write(context.Background(), "bucket", "warm-up", []byte("x")); err != nil {
+			if err := client.Write(context.Background(), "warm-up", []byte("x")); err != nil {
 				t.Fatalf("Write failed: %v", err)
 			}
 
@@ -563,7 +604,7 @@ func TestWrite_IsNotRetriedAfterALostAnswer(t *testing.T) {
 	count := countPuts(&puts)
 	fake.LoseAnswers(func(r *http.Request) bool { return count(r) && puts.Load() == 1 })
 
-	if err := client.Write(context.Background(), "bucket", "key", []byte("written")); !errors.Is(err, ErrUnavailable) {
+	if err := client.Write(context.Background(), "key", []byte("written")); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Write error = %v, want ErrUnavailable for the lost answer", err)
 	}
 	if puts.Load() != 1 {

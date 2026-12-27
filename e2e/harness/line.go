@@ -48,42 +48,39 @@ func Limit(objects int) Option { return With("limit", strconv.Itoa(objects)) }
 // LineWriteRequest builds a line write without sending it.
 //
 // params:
-//   - bucket: The bucketName header.
 //   - key: The partitionKey header.
 //   - body: The object to append.
 //   - options: Changes to the plain request.
 //
 // return:
 //   - *nats.Msg: The request message.
-func (db *DB) LineWriteRequest(bucket, key string, body []byte, options ...Option) *nats.Msg {
-	return db.request(TypeLineWrite, bucket, key, body, options)
+func (db *DB) LineWriteRequest(key string, body []byte, options ...Option) *nats.Msg {
+	return db.request(TypeLineWrite, key, body, options)
 }
 
 // LineReadRequest builds a line read without sending it.
 //
 // params:
-//   - bucket: The bucketName header.
 //   - key: The partitionKey header.
 //   - options: Changes to the plain request.
 //
 // return:
 //   - *nats.Msg: The request message.
-func (db *DB) LineReadRequest(bucket, key string, options ...Option) *nats.Msg {
-	return db.request(TypeLineRead, bucket, key, nil, options)
+func (db *DB) LineReadRequest(key string, options ...Option) *nats.Msg {
+	return db.request(TypeLineRead, key, nil, options)
 }
 
 // LineWrite appends an object to a line.
 //
 // params:
-//   - bucket: The bucket name.
 //   - key: The key of the line.
 //   - body: The object.
 //   - options: Changes to the plain request.
 //
 // return:
 //   - *Reply: The answer.
-func (db *DB) LineWrite(bucket, key string, body []byte, options ...Option) *Reply {
-	return db.Send(db.LineWriteRequest(bucket, key, body, options...))
+func (db *DB) LineWrite(key string, body []byte, options ...Option) *Reply {
+	return db.Send(db.LineWriteRequest(key, body, options...))
 }
 
 // IsStoredAt asserts that a line write succeeded and that the object got this position.
@@ -312,15 +309,14 @@ func NewPageRules(request *nats.Msg) *PageRules {
 // LineRead reads one page of a line.
 //
 // params:
-//   - bucket: The bucket name.
 //   - key: The key of the line.
 //   - options: Changes to the plain request, such as From and Limit.
 //
 // return:
 //   - *Page: The answer.
-func (db *DB) LineRead(bucket, key string, options ...Option) *Page {
+func (db *DB) LineRead(key string, options ...Option) *Page {
 	db.t.Helper()
-	return db.SendLineRead(db.LineReadRequest(bucket, key, options...))
+	return db.SendLineRead(db.LineReadRequest(key, options...))
 }
 
 // SendLineRead sends any line read and collects its messages until the last one. Whatever comes after that makes the test
@@ -528,17 +524,16 @@ func (p *Page) HasNoResponder() {
 // ReadLine reads a line page by page, as a client has to, until it hears that the line ends.
 //
 // params:
-//   - bucket: The bucket name.
 //   - key: The key of the line.
 //   - options: Changes to each request, such as Limit. From is set by this function.
 //
 // return:
 //   - [][]byte: All objects. A page that fails ends the test.
-func (db *DB) ReadLine(bucket, key string, options ...Option) [][]byte {
+func (db *DB) ReadLine(key string, options ...Option) [][]byte {
 	db.t.Helper()
 	var objects [][]byte
 	for {
-		page := db.LineRead(bucket, key, append([]Option{From(len(objects) + 1)}, options...)...)
+		page := db.LineRead(key, append([]Option{From(len(objects) + 1)}, options...)...)
 		if !page.hasStatus(OK) {
 			db.t.FailNow()
 		}

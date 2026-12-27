@@ -76,7 +76,7 @@ func TestLedgerJudgesContent(t *testing.T) {
 		"refused between two others": {[]int{ok, busy, ok}, time.Minute, []int{2}, false},
 		"none acknowledged":          {[]int{busy, silence}, time.Minute, []int{0, 1}, true},
 	} {
-		ledger := NewLedger("bucket", 200, test.timeout)
+		ledger := NewLedger(200, test.timeout)
 		var bodies [][]byte
 		for _, status := range test.replies {
 			body, answered := ledger.Write(file)
@@ -99,7 +99,7 @@ func TestLedgerJudgesContent(t *testing.T) {
 
 // TestLedgerFindsForeignAndDamagedContent feeds contents that no write of the object had.
 func TestLedgerFindsForeignAndDamagedContent(t *testing.T) {
-	ledger := NewLedger("bucket", 200, time.Minute)
+	ledger := NewLedger(200, time.Minute)
 	first, _ := ledger.Write("a")
 	early := ledger.Read("a")
 	second, _ := ledger.Write("a")
@@ -143,7 +143,7 @@ func TestLineLedgerJudgesLines(t *testing.T) {
 		"position given twice":        {[]int{1, 1}, []int{0, 1}, false},
 		"more than was sent":          {[]int{1}, []int{0, 7}, false},
 	} {
-		ledger := NewLineLedger("bucket", 200)
+		ledger := NewLineLedger(200)
 		for _, position := range test.said {
 			_, acknowledged := ledger.Write("line")
 			time.Sleep(time.Microsecond)
@@ -160,7 +160,7 @@ func TestLineLedgerJudgesLines(t *testing.T) {
 			t.Errorf("%s: judged as %v", title, err)
 		}
 	}
-	ledger := NewLineLedger("bucket", 200)
+	ledger := NewLineLedger(200)
 	body, _ := ledger.Write("line")
 	for title, content := range map[string][]byte{
 		"foreign": numberedContent("other", 0, 200), "cut": body[:100], "empty": {}, "longer": fmt.Append(body, "x"),

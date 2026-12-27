@@ -67,8 +67,7 @@ func TestStorageErrors(t *testing.T) {
 	lab.ProxyStorage(storage.intercept)
 	server := lab.StartServer(nil)
 	db := server.Connect()
-	bucket := db.NewBucket()
-	db.Write(bucket, "normal", []byte("x")).IsAcknowledged()
+	db.Write("normal", []byte("x")).IsAcknowledged()
 
 	tests := []struct {
 		// answer is the status and the S3 error code of the storage.
@@ -80,8 +79,11 @@ func TestStorageErrors(t *testing.T) {
 	}{
 		{"418/E2EStrange", harness.InternalError, harness.InternalError, harness.InternalError, "error"},
 		{"400/InvalidRequest", harness.InternalError, harness.InternalError, harness.InternalError, "error"},
-		{"403/AccessDenied", harness.Forbidden, harness.Forbidden, harness.Forbidden, "access_denied"},
-		{"404/NoSuchBucket", harness.NotFound, harness.NotFound, harness.NotFound, "not_found"},
+		// These are no fault of the client.
+		{"403/AccessDenied", harness.InternalError, harness.InternalError, harness.InternalError, "access_denied"},
+		{"403/InvalidAccessKeyId", harness.InternalError, harness.InternalError, harness.InternalError, "error"},
+		{"403/SignatureDoesNotMatch", harness.InternalError, harness.InternalError, harness.InternalError, "error"},
+		{"404/NoSuchBucket", harness.InternalError, harness.InternalError, harness.InternalError, "error"},
 		{"500/InternalError", harness.Busy, harness.Busy, harness.Busy, "unavailable"},
 		{"503/SlowDown", harness.Busy, harness.Busy, harness.Busy, "unavailable"},
 		{"504/GatewayTimeout", harness.Busy, harness.Busy, harness.Busy, "unavailable"},
@@ -98,9 +100,9 @@ func TestStorageErrors(t *testing.T) {
 				db := db.For(t)
 				script := fmt.Sprintf("%s/%d/", test.answer, always)
 				for operation, reply := range map[string]*harness.Reply{
-					"read":   db.Read(bucket, "answer/"+script+"read").FailsWith(test.read),
-					"write":  db.Write(bucket, "answer/"+script+"write", []byte("x")).FailsWith(test.write),
-					"create": db.Write(bucket, "answer/"+script+"create", []byte("x"), harness.CreateOnly()).FailsWith(test.create),
+					"read":   db.Read("answer/" + script + "read").FailsWith(test.read),
+					"write":  db.Write("answer/"+script+"write", []byte("x")).FailsWith(test.write),
+					"create": db.Write("answer/"+script+"create", []byte("x"), harness.CreateOnly()).FailsWith(test.create),
 				} {
 					// The codes are written like InvalidRequest, which no sentence of the server's own contains.
 					_, code, _ := strings.Cut(test.answer, "/")
@@ -151,21 +153,20 @@ func TestShortStorageTroubleIsHiddenFromReads(t *testing.T) {
 	lab := harness.CalmLab(t)
 	lab.ProxyStorage(storage.intercept)
 	db := lab.StartServer(nil).Connect()
-	bucket := db.NewBucket()
 	const script = "503/SlowDown/2/"
-	db.Storage.Put(bucket, harness.Point("answer/"+script+"read"), []byte("there"))
+	db.Storage.Put(harness.Point("answer/"+script+"read"), []byte("there"))
 
-	db.Read(bucket, "answer/"+script+"read").Returns([]byte("there"))
+	db.Read("answer/" + script + "read").Returns([]byte("there"))
 	for file, options := range map[string][]harness.Option{"write": nil, "create": {harness.CreateOnly()}} {
 		for try := 1; try <= 2; try++ {
-			db.Write(bucket, "answer/"+script+file, []byte("stored"), options...).FailsWith(harness.Busy)
+			db.Write("answer/"+script+file, []byte("stored"), options...).FailsWith(harness.Busy)
 			if arrived := storage.count("PUT", harness.Point(script+file)); arrived != try {
 				t.Errorf("%s: after %d requests of the client the storage has got %d writes", file, try, arrived)
 			}
 		}
-		db.Storage.IsMissing(bucket, harness.Point("answer/"+script+file))
-		db.Write(bucket, "answer/"+script+file, []byte("stored"), options...).IsAcknowledged()
-		db.Storage.Holds(bucket, harness.Point("answer/"+script+file), []byte("stored"))
+		db.Storage.IsMissing(harness.Point("answer/" + script + file))
+		db.Write("answer/"+script+file, []byte("stored"), options...).IsAcknowledged()
+		db.Storage.Holds(harness.Point("answer/"+script+file), []byte("stored"))
 	}
 }
 
@@ -178,9 +179,8 @@ func TestCreateOnlyAnswersOfTheStorage(t *testing.T) {
 	lab := harness.CalmLab(t)
 	lab.ProxyStorage(storage.intercept)
 	db := lab.StartServer(nil).Connect()
-	bucket := db.NewBucket()
-	db.Write(bucket, "answer/412/PreconditionFailed/1000/f", []byte("x"), harness.CreateOnly()).FailsWith(harness.Conflict)
-	db.Write(bucket, "answer/409/ConditionalRequestConflict/1000/f", []byte("x"), harness.CreateOnly()).FailsWith(harness.Busy)
+	db.Write("answer/412/PreconditionFailed/1000/f", []byte("x"), harness.CreateOnly()).FailsWith(harness.Conflict)
+	db.Write("answer/409/ConditionalRequestConflict/1000/f", []byte("x"), harness.CreateOnly()).FailsWith(harness.Busy)
 }
 
 // TestOneStorageRequestPerOperation counts what arrives at the storage. A second request for the same operation, such as
@@ -190,21 +190,20 @@ func TestOneStorageRequestPerOperation(t *testing.T) {
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(nil).Connect()
-	bucket := db.NewBucket()
-	db.Storage.Put(bucket, harness.Point("read"), []byte("x"))
-	db.Storage.Put(bucket, harness.Point("big"), make([]byte, db.Conn.MaxPayload()+1))
+	db.Storage.Put(harness.Point("read"), []byte("x"))
+	db.Storage.Put(harness.Point("big"), make([]byte, db.Conn.MaxPayload()+1))
 
-	db.Read(bucket, "read").Returns([]byte("x"))
-	db.Read(bucket, "missing").FailsWith(harness.NotFound)
-	db.Read(bucket, "big").FailsWith(harness.TooLarge)
-	db.Write(bucket, "new", []byte("x")).IsAcknowledged()
-	db.Write(bucket, "largest", make([]byte, db.LargestWrite(bucket, "largest"))).IsAcknowledged()
-	db.Write(bucket, "created", []byte("x"), harness.CreateOnly()).IsAcknowledged()
+	db.Read("read").Returns([]byte("x"))
+	db.Read("missing").FailsWith(harness.NotFound)
+	db.Read("big").FailsWith(harness.TooLarge)
+	db.Write("new", []byte("x")).IsAcknowledged()
+	db.Write("largest", make([]byte, db.LargestWrite("largest"))).IsAcknowledged()
+	db.Write("created", []byte("x"), harness.CreateOnly()).IsAcknowledged()
 
 	for file, method := range map[string]string{
 		"read": "GET", "missing": "GET", "big": "GET", "new": "PUT", "largest": "PUT", "created": "PUT",
 	} {
-		if requests := gate.Requests(bucket, file+"/*"); len(requests) != 1 || requests[0].Method != method {
+		if requests := gate.Requests(file + "/*"); len(requests) != 1 || requests[0].Method != method {
 			t.Errorf("%q needed the storage requests %v, want one %s", file, requests, method)
 		}
 	}
@@ -227,5 +226,5 @@ func TestTooLargeObjectsAreNotDownloaded(t *testing.T) {
 		<-request.Context().Done()
 	})
 	db := lab.StartServer(nil).Connect()
-	db.Read(db.NewBucket(), "endless").FailsWith(harness.TooLarge).Within(5 * time.Second)
+	db.Read("endless").FailsWith(harness.TooLarge).Within(5 * time.Second)
 }

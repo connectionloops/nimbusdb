@@ -2,7 +2,6 @@ package db
 
 import (
 	"NimbusDb/blob"
-	"NimbusDb/cache"
 	"NimbusDb/metrics"
 	"context"
 	"errors"
@@ -42,22 +41,20 @@ func sizeOfLineState(state lineState) int {
 //
 // params:
 //   - ctx: Carries the deadline of the request
-//   - bucketName: The bucket of the line
 //   - key: The normalised partition key
 //
 // return:
 //   - lineState: The state, with the position of the last object
 //   - error: A typed error of package blob, or errForeignManifest
-func (s *Server) lineEnd(ctx context.Context, bucketName, key string) (lineState, error) {
-	cacheKey := cache.Key{Bucket: bucketName, Name: key}
-	if state, known := s.lines.Get(cacheKey); known {
+func (s *Server) lineEnd(ctx context.Context, key string) (lineState, error) {
+	if state, known := s.lines.Get(key); known {
 		return state, nil
 	}
-	state, err := s.coldStart(ctx, bucketName, key)
+	state, err := s.coldStart(ctx, key)
 	if err != nil {
 		return lineState{}, err
 	}
-	s.lines.Set(cacheKey, state)
+	s.lines.Set(key, state)
 	return state, nil
 }
 
@@ -65,13 +62,13 @@ func (s *Server) lineEnd(ctx context.Context, bucketName, key string) (lineState
 // The manifest says where the end was at some time in the past. If the file it
 // names really exists, the search starts there instead of at the beginning; if not,
 // the manifest is wrong and is not believed at all.
-func (s *Server) coldStart(ctx context.Context, bucketName, key string) (lineState, error) {
-	state, err := s.readManifest(ctx, bucketName, key)
+func (s *Server) coldStart(ctx context.Context, key string) (lineState, error) {
+	state, err := s.readManifest(ctx, key)
 	if err != nil {
 		return lineState{}, err
 	}
 	if state.last > 0 {
-		exists, err := s.lineObjectExists(ctx, bucketName, key, state.last)
+		exists, err := s.lineObjectExists(ctx, key, state.last)
 		if err != nil {
 			return lineState{}, err
 		}
@@ -79,7 +76,7 @@ func (s *Server) coldStart(ctx context.Context, bucketName, key string) (lineSta
 			state.last = 0
 		}
 	}
-	state.last, err = s.searchEnd(ctx, bucketName, key, state.last)
+	state.last, err = s.searchEnd(ctx, key, state.last)
 	return state, err
 }
 
@@ -91,19 +88,18 @@ func (s *Server) coldStart(ctx context.Context, bucketName, key string) (lineSta
 //
 // params:
 //   - ctx: Carries the deadline of the request
-//   - bucketName: The bucket of the line
 //   - key: The normalised partition key
 //   - start: A position that is known to exist, or 0
 //
 // return:
 //   - int64: The position of the last object, start if nothing follows it
 //   - error: A typed error of package blob
-func (s *Server) searchEnd(ctx context.Context, bucketName, key string, start int64) (int64, error) {
+func (s *Server) searchEnd(ctx context.Context, key string, start int64) (int64, error) {
 	s.metrics.LineEndSearches.Inc()
 	// found exists (or is the start), missing does not, and the end is in between
 	found, missing := start, int64(0)
 	for distance := int64(1); missing == 0; distance *= 2 {
-		exists, err := s.lineObjectExists(ctx, bucketName, key, start+distance)
+		exists, err := s.lineObjectExists(ctx, key, start+distance)
 		if err != nil {
 			return 0, err
 		}
@@ -115,7 +111,7 @@ func (s *Server) searchEnd(ctx context.Context, bucketName, key string, start in
 	}
 	for missing-found > 1 {
 		middle := found + (missing-found)/2
-		exists, err := s.lineObjectExists(ctx, bucketName, key, middle)
+		exists, err := s.lineObjectExists(ctx, key, middle)
 		if err != nil {
 			return 0, err
 		}
@@ -131,10 +127,12 @@ func (s *Server) searchEnd(ctx context.Context, bucketName, key string, start in
 // lineObjectExists asks the object store whether a position of a line has an object.
 //
 // return:
-//   - bool: Whether the object exists. A missing bucket counts as "no".
+//   - bool: Whether the object exists. Not every object store tells a missing bucket
+//     from a missing object here, so a "no" is not enough to tell a client that something
+//     does not exist.
 //   - error: A typed error of package blob for every other answer than yes and no
-func (s *Server) lineObjectExists(ctx context.Context, bucketName, key string, position int64) (bool, error) {
-	_, err := s.headLineObject(ctx, bucketName, key, position)
+func (s *Server) lineObjectExists(ctx context.Context, key string, position int64) (bool, error) {
+	_, err := s.headLineObject(ctx, key, position)
 	if errors.Is(err, blob.ErrNotFound) {
 		return false, nil
 	}
@@ -146,9 +144,9 @@ func (s *Server) lineObjectExists(ctx context.Context, bucketName, key string, p
 // return:
 //   - string: The attempt id the object was created with
 //   - error: A typed error of package blob, blob.ErrNotFound if there is no such object
-func (s *Server) headLineObject(ctx context.Context, bucketName, key string, position int64) (string, error) {
+func (s *Server) headLineObject(ctx context.Context, key string, position int64) (string, error) {
 	started := s.now()
-	attempt, err := s.store.Head(ctx, bucketName, lineObject(key, position))
+	attempt, err := s.store.Head(ctx, lineObject(key, position))
 	s.observeStorage(metrics.StorageHead, started, err)
 	return attempt, err
 }

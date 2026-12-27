@@ -14,8 +14,6 @@ import (
 // LineLedger remembers what clients appended to a set of lines, and decides afterwards whether each line is right. Every
 // attempt has a content of its own, so an object that was lost, stored twice, damaged or put into another line shows.
 type LineLedger struct {
-	// bucket holds the lines.
-	bucket string
 	// size is the length of each object in bytes.
 	size int
 
@@ -36,13 +34,12 @@ type attempt struct {
 // NewLineLedger starts with a set of lines that do not exist yet.
 //
 // params:
-//   - bucket: The bucket of the lines.
 //   - size: The length of each object in bytes, at least 128.
 //
 // return:
 //   - *LineLedger: The empty ledger.
-func NewLineLedger(bucket string, size int) *LineLedger {
-	return &LineLedger{bucket: bucket, size: max(size, smallestSize), attempts: map[string][]attempt{}}
+func NewLineLedger(size int) *LineLedger {
+	return &LineLedger{size: max(size, smallestSize), attempts: map[string][]attempt{}}
 }
 
 // Write announces the next object of a line. Send it at once.
@@ -77,7 +74,7 @@ func (l *LineLedger) Write(line string) (body []byte, acknowledged func(position
 //   - error: Why it could not be sent.
 func (l *LineLedger) SubmitWrite(audit *Audit, db *harness.DB, line string) error {
 	body, acknowledged := l.Write(line)
-	return audit.Submit(db.LineWriteRequest(l.bucket, line, body), func(status int, body []byte) error {
+	return audit.Submit(db.LineWriteRequest(line, body), func(status int, body []byte) error {
 		if status != harness.OK {
 			return nil
 		}
@@ -100,7 +97,7 @@ func (l *LineLedger) SubmitWrite(audit *Audit, db *harness.DB, line string) erro
 // return:
 //   - error: Why it could not be sent.
 func (l *LineLedger) SubmitRead(audit *Audit, db *harness.DB, line string, options ...harness.Option) error {
-	return audit.SubmitLineRead(db.LineReadRequest(l.bucket, line, options...), func(position int, body []byte) error {
+	return audit.SubmitLineRead(db.LineReadRequest(line, options...), func(position int, body []byte) error {
 		number, err := numberOfContent(line, body, l.size)
 		if err != nil {
 			return err
@@ -197,7 +194,7 @@ func orderOf(line string, attempts []attempt) error {
 //   - int: How many writes were acknowledged.
 func (l *LineLedger) Verify(t testing.TB, storage *harness.Storage) int {
 	t.Helper()
-	return l.verify(t, func(line string) ([][]byte, error) { return storage.Line(l.bucket, line) })
+	return l.verify(t, func(line string) ([][]byte, error) { return storage.Line(line) })
 }
 
 // VerifyThrough does the same through a server, page by page.
@@ -211,7 +208,7 @@ func (l *LineLedger) VerifyThrough(t testing.TB, db *harness.DB) {
 		if l.acknowledged(line) == 0 {
 			return nil, nil
 		}
-		return db.ReadLine(l.bucket, line), nil
+		return db.ReadLine(line), nil
 	})
 }
 

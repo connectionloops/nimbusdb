@@ -17,7 +17,7 @@ func TestPointCache_IsFilledOnlyAfterTheDelay(t *testing.T) {
 	clock := &fakeClock{current: time.Now()}
 	h.server.now = clock.now
 	h.start()
-	h.store.put("bucket/k/0.bin", "value")
+	h.store.put("k/0.bin", "value")
 
 	h.assertRead("k", "value", 1)
 	h.assertRead("k", "value", 2)
@@ -38,7 +38,7 @@ func TestPointCache_WithoutADelayIsFilledAtOnce(t *testing.T) {
 	clock := &fakeClock{current: time.Now()}
 	h.server.now = clock.now
 	h.start()
-	h.store.put("bucket/k/0.bin", "value")
+	h.store.put("k/0.bin", "value")
 
 	h.assertRead("k", "value", 1)
 	h.assertRead("k", "value", 1)

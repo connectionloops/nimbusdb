@@ -3,6 +3,7 @@ package blob
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -19,15 +20,15 @@ const attemptMetadata = "Nimbus-Attempt"
 //
 // params:
 //   - ctx: Context for the operation
-//   - bucketName: The name of the bucket to read from
 //   - fileName: The name of the file to read
 //   - maxSize: The largest object size in bytes the caller can accept
 //
 // return:
 //   - []byte: The file contents
-//   - error: ErrNotFound, ErrTooLarge, ErrAccessDenied, ErrInvalidName, ErrUnavailable or another error
-func (c *Client) Read(ctx context.Context, bucketName, fileName string, maxSize int64) ([]byte, error) {
-	data, _, err := c.ReadWithETag(ctx, bucketName, fileName, maxSize)
+//   - error: ErrNotFound, ErrTooLarge, ErrBucketNotFound, ErrAccessDenied, ErrCredentialsRefused,
+//     ErrInvalidName, ErrUnavailable or another error
+func (c *Client) Read(ctx context.Context, fileName string, maxSize int64) ([]byte, error) {
+	data, _, err := c.ReadWithETag(ctx, fileName, maxSize)
 	return data, err
 }
 
@@ -36,18 +37,18 @@ func (c *Client) Read(ctx context.Context, bucketName, fileName string, maxSize 
 //
 // params:
 //   - ctx: Context for the operation
-//   - bucketName: The name of the bucket to read from
 //   - fileName: The name of the file to read
 //   - maxSize: The largest object size in bytes the caller can accept
 //
 // return:
 //   - []byte: The file contents
 //   - string: The etag of what was read. It changes whenever the file is written.
-//   - error: ErrNotFound, ErrTooLarge, ErrAccessDenied, ErrInvalidName, ErrUnavailable or another error
-func (c *Client) ReadWithETag(ctx context.Context, bucketName, fileName string, maxSize int64) ([]byte, string, error) {
-	object, info, _, err := c.minioClient.GetObject(ctx, bucketName, fileName, minio.GetObjectOptions{})
+//   - error: ErrNotFound, ErrTooLarge, ErrBucketNotFound, ErrAccessDenied, ErrCredentialsRefused,
+//     ErrInvalidName, ErrUnavailable or another error
+func (c *Client) ReadWithETag(ctx context.Context, fileName string, maxSize int64) ([]byte, string, error) {
+	object, info, _, err := c.minioClient.GetObject(ctx, c.bucket, fileName, minio.GetObjectOptions{})
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to get object %s: %w", fileName, mapError(err))
+		return nil, "", fmt.Errorf("failed to get object %s from bucket %s: %w", fileName, c.bucket, mapError(err))
 	}
 	defer func() { _ = object.Close() }()
 
@@ -68,18 +69,22 @@ func (c *Client) ReadWithETag(ctx context.Context, bucketName, fileName string, 
 // Head asks whether a file exists without downloading it, and returns the attempt id
 // it was created with.
 //
+// The answer to a HEAD has no body. MinIO names the reason of a 404 in a header, but
+// other object stores do not, and then a missing bucket looks like a missing file: do not
+// conclude from ErrNotFound alone that a file is missing if a client would be told so.
+//
 // params:
 //   - ctx: Context for the operation
-//   - bucketName: The name of the bucket
 //   - fileName: The name of the file
 //
 // return:
 //   - string: The attempt id given to Create, empty if the file was written in another way
-//   - error: ErrNotFound (no such file or bucket), ErrAccessDenied, ErrInvalidName, ErrUnavailable or another error
-func (c *Client) Head(ctx context.Context, bucketName, fileName string) (string, error) {
-	info, err := c.minioClient.StatObject(ctx, bucketName, fileName, minio.StatObjectOptions{})
+//   - error: ErrNotFound, ErrBucketNotFound, ErrAccessDenied, ErrCredentialsRefused, ErrInvalidName,
+//     ErrUnavailable or another error
+func (c *Client) Head(ctx context.Context, fileName string) (string, error) {
+	info, err := c.minioClient.StatObject(ctx, c.bucket, fileName, minio.StatObjectOptions{})
 	if err != nil {
-		return "", fmt.Errorf("failed to head object %s: %w", fileName, mapError(err))
+		return "", fmt.Errorf("failed to head object %s in bucket %s: %w", fileName, c.bucket, mapError(err))
 	}
 	return info.UserMetadata[attemptMetadata], nil
 }
@@ -90,14 +95,13 @@ func (c *Client) Head(ctx context.Context, bucketName, fileName string) (string,
 //
 // params:
 //   - ctx: Context for the operation
-//   - bucketName: The name of the bucket to write to
 //   - fileName: The name of the file to write
 //   - data: The data to write. Empty data creates an empty file.
 //
 // return:
-//   - error: ErrNotFound (no such bucket), ErrAccessDenied, ErrInvalidName, ErrUnavailable or another error
-func (c *Client) Write(ctx context.Context, bucketName, fileName string, data []byte) error {
-	_, err := putObject(ctx, c.writeClient, bucketName, fileName, data, minio.PutObjectOptions{})
+//   - error: ErrBucketNotFound, ErrAccessDenied, ErrCredentialsRefused, ErrInvalidName, ErrUnavailable or another error
+func (c *Client) Write(ctx context.Context, fileName string, data []byte) error {
+	_, err := c.putObject(ctx, fileName, data, minio.PutObjectOptions{})
 	return err
 }
 
@@ -109,15 +113,14 @@ func (c *Client) Write(ctx context.Context, bucketName, fileName string, data []
 //
 // params:
 //   - ctx: Context for the operation
-//   - bucketName: The name of the bucket to write to
 //   - fileName: The name of the file to write
 //   - data: The data to write. Empty data creates an empty file.
 //
 // return:
-//   - error: ErrAlreadyExists, ErrNotFound (no such bucket), ErrAccessDenied, ErrInvalidName,
-//     ErrUnavailable or another error
-func (c *Client) WriteIfAbsent(ctx context.Context, bucketName, fileName string, data []byte) error {
-	return c.Create(ctx, bucketName, fileName, data, "")
+//   - error: ErrAlreadyExists, ErrBucketNotFound, ErrAccessDenied, ErrCredentialsRefused,
+//     ErrInvalidName, ErrUnavailable or another error
+func (c *Client) WriteIfAbsent(ctx context.Context, fileName string, data []byte) error {
+	return c.Create(ctx, fileName, data, "")
 }
 
 // Create is WriteIfAbsent with a mark on the file that says who created it.
@@ -127,22 +130,21 @@ func (c *Client) WriteIfAbsent(ctx context.Context, bucketName, fileName string,
 //
 // params:
 //   - ctx: Context for the operation
-//   - bucketName: The name of the bucket to write to
 //   - fileName: The name of the file to write
 //   - data: The data to write. Empty data creates an empty file.
 //   - attempt: The attempt id to store with the file as user metadata, or empty for none.
 //     It may only contain what an HTTP header value may contain.
 //
 // return:
-//   - error: ErrAlreadyExists, ErrNotFound (no such bucket), ErrAccessDenied, ErrInvalidName,
-//     ErrUnavailable or another error
-func (c *Client) Create(ctx context.Context, bucketName, fileName string, data []byte, attempt string) error {
+//   - error: ErrAlreadyExists, ErrBucketNotFound, ErrAccessDenied, ErrCredentialsRefused,
+//     ErrInvalidName, ErrUnavailable or another error
+func (c *Client) Create(ctx context.Context, fileName string, data []byte, attempt string) error {
 	opts := minio.PutObjectOptions{}
 	opts.SetMatchETagExcept("*") // sends "If-None-Match: *"
 	if attempt != "" {
 		opts.UserMetadata = map[string]string{attemptMetadata: attempt}
 	}
-	_, err := putObject(ctx, c.writeClient, bucketName, fileName, data, opts)
+	_, err := c.putObject(ctx, fileName, data, opts)
 	return err
 }
 
@@ -153,7 +155,6 @@ func (c *Client) Create(ctx context.Context, bucketName, fileName string, data [
 //
 // params:
 //   - ctx: Context for the operation
-//   - bucketName: The name of the bucket to write to
 //   - fileName: The name of the file to write
 //   - data: The data to write
 //   - etag: The etag from ReadWithETag or from an earlier Replace, or empty if the
@@ -162,16 +163,17 @@ func (c *Client) Create(ctx context.Context, bucketName, fileName string, data [
 // return:
 //   - string: The etag of the file as it is now
 //   - error: ErrAlreadyExists if the file is not the expected one (it exists although
-//     etag is empty, or it has another etag), ErrNotFound (no such bucket, or the file
-//     with that etag is gone), ErrAccessDenied, ErrInvalidName, ErrUnavailable or another error
-func (c *Client) Replace(ctx context.Context, bucketName, fileName string, data []byte, etag string) (string, error) {
+//     etag is empty, or it has another etag), ErrNotFound (the file with that etag is
+//     gone), ErrBucketNotFound, ErrAccessDenied, ErrCredentialsRefused, ErrInvalidName,
+//     ErrUnavailable or another error
+func (c *Client) Replace(ctx context.Context, fileName string, data []byte, etag string) (string, error) {
 	opts := minio.PutObjectOptions{}
 	if etag == "" {
 		opts.SetMatchETagExcept("*") // sends "If-None-Match: *"
 	} else {
 		opts.SetMatchETag(etag) // sends "If-Match"
 	}
-	return putObject(ctx, c.writeClient, bucketName, fileName, data, opts)
+	return c.putObject(ctx, fileName, data, opts)
 }
 
 // putObject uploads data with a single PUT request.
@@ -180,13 +182,19 @@ func (c *Client) Replace(ctx context.Context, bucketName, fileName string, data 
 // return:
 //   - string: The etag of the stored object
 //   - error: The typed error for the answer of the object store
-func putObject(ctx context.Context, client *minio.Core, bucketName, fileName string, data []byte, opts minio.PutObjectOptions) (string, error) {
+func (c *Client) putObject(ctx context.Context, fileName string, data []byte, opts minio.PutObjectOptions) (string, error) {
 	opts.ContentType = "application/octet-stream"
 	opts.DisableMultipart = true
 
-	info, err := client.Client.PutObject(ctx, bucketName, fileName, bytes.NewReader(data), int64(len(data)), opts)
+	info, err := c.writeClient.Client.PutObject(ctx, c.bucket, fileName, bytes.NewReader(data), int64(len(data)), opts)
 	if err != nil {
-		return "", fmt.Errorf("failed to put object %s: %w", fileName, mapError(err))
+		err = mapError(err)
+		// Only a write that expects a file can miss it. For every other write there is
+		// one thing a 404 can mean, also when its body does not say so.
+		if errors.Is(err, ErrNotFound) && opts.Header().Get("If-Match") == "" {
+			err = fmt.Errorf("%w: %s", ErrBucketNotFound, err.Error())
+		}
+		return "", fmt.Errorf("failed to put object %s into bucket %s: %w", fileName, c.bucket, err)
 	}
 	return info.ETag, nil
 }

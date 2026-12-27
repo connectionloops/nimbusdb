@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -225,15 +226,10 @@ func (l *Lab) WaitForStorage() {
 //   - policy: The policy document in JSON.
 func (l *Lab) AddStorageUser(accessKey, secretKey, policy string) {
 	l.t.Helper()
-	admin, err := madmin.NewWithOptions(l.endpoints.S3Endpoint, &madmin.Options{Creds: storageLogin(l.endpoints)})
-	if err != nil {
-		l.t.Fatalf("create storage admin client: %v", err)
-	}
+	l.SetStoragePolicy(accessKey, policy)
+	admin := l.storageAdmin()
 	ctx, cancel := context.WithTimeout(context.Background(), storageTimeout)
 	defer cancel()
-	if err := admin.AddCannedPolicy(ctx, accessKey, []byte(policy)); err != nil {
-		l.t.Fatalf("create storage policy: %v", err)
-	}
 	if err := admin.AddUser(ctx, accessKey, secretKey); err != nil {
 		l.t.Fatalf("create storage user: %v", err)
 	}
@@ -241,6 +237,43 @@ func (l *Lab) AddStorageUser(accessKey, secretKey, policy string) {
 	if _, err := admin.AttachPolicy(ctx, request); err != nil {
 		l.t.Fatalf("attach storage policy: %v", err)
 	}
+}
+
+// ObjectPolicy returns a policy that allows some actions on the objects of a bucket, and nothing else.
+//
+// params:
+//   - bucket: The bucket.
+//   - actions: What is allowed, such as s3:GetObject.
+//
+// return:
+//   - string: The policy document in JSON.
+func ObjectPolicy(bucket string, actions ...string) string {
+	return fmt.Sprintf(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["%s"],"Resource":["arn:aws:s3:::%s/*"]}]}`,
+		strings.Join(actions, `","`), bucket)
+}
+
+// SetStoragePolicy replaces the policy of a storage key.
+//
+// params:
+//   - accessKey: The access key, from AddStorageUser.
+//   - policy: The new policy document in JSON. It holds from the next request on.
+func (l *Lab) SetStoragePolicy(accessKey, policy string) {
+	l.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), storageTimeout)
+	defer cancel()
+	if err := l.storageAdmin().AddCannedPolicy(ctx, accessKey, []byte(policy)); err != nil {
+		l.t.Fatalf("set storage policy: %v", err)
+	}
+}
+
+// storageAdmin returns a client for the admin API of the storage.
+func (l *Lab) storageAdmin() *madmin.AdminClient {
+	l.t.Helper()
+	admin, err := madmin.NewWithOptions(l.endpoints.S3Endpoint, &madmin.Options{Creds: storageLogin(l.endpoints)})
+	if err != nil {
+		l.t.Fatalf("create storage admin client: %v", err)
+	}
+	return admin
 }
 
 // Server is one NimbusDb container.
@@ -283,17 +316,32 @@ const FileDirectory = "/nimbusdb-e2e"
 func (l *Lab) StartServer(settings Env) *Server {
 	l.t.Helper()
 	server := l.Launch(Launch{Env: settings})
-	if l.proxy != nil || l.nats != nil {
+	if l.nats != nil {
 		server.restartUntilReady()
 	}
 	server.WaitUntilReady()
 	return server
 }
 
-// restartUntilReady starts a server again whenever it ends before it was ready. A server gives up when NATS or the storage
-// does not answer for some seconds, and on a busy machine the way from a container to the proxy on the host can be dead for so long.
-// Whatever runs the server has to restart it then, so the harness does. It does not do so where the server talks to
-// both directly: there nothing excuses a failed start.
+// StartTwo starts two instances of one deployment: they have the same bucket and the same settings.
+//
+// params:
+//   - settings: As for StartServer. In a calm lab each instance has a subject prefix of its own unless they set one, so a test
+//     decides who gets a request.
+//
+// return:
+//   - first, second: The running servers.
+func (l *Lab) StartTwo(settings Env) (first, second *Server) {
+	l.t.Helper()
+	shared := Env{"BLOB_BUCKET": l.NewBucket()}
+	maps.Copy(shared, settings)
+	return l.StartServer(shared), l.StartServer(shared)
+}
+
+// restartUntilReady starts a server again whenever it ends before it was ready. A server gives up when NATS does not
+// answer for some seconds, and on a busy machine the way from a container to the proxy on the host can be dead for so long.
+// Whatever runs the server has to restart it then, so the harness does. It does not do so where the server talks to NATS
+// directly: there nothing excuses a failed start.
 func (s *Server) restartUntilReady() {
 	s.t.Helper()
 	eventually(s.t, startLimit, engineInterval, "the server is ready or has ended", func() error {
@@ -341,6 +389,9 @@ func (l *Lab) Launch(launch Launch) *Server {
 	if l.calm {
 		env["NATS_SUBJECT_PREFIX"] = uniquePrefix()
 	}
+	if _, chosen := launch.Env["BLOB_BUCKET"]; !chosen {
+		env["BLOB_BUCKET"] = l.NewBucket()
+	}
 	maps.Copy(env, launch.Env)
 	maps.DeleteFunc(env, func(_, value string) bool { return value == "" })
 	server := &Server{
@@ -349,6 +400,7 @@ func (l *Lab) Launch(launch Launch) *Server {
 		}),
 		endpoints: l.endpoints,
 	}
+	server.endpoints.Bucket = env["BLOB_BUCKET"]
 	server.endpoints.HTTPURL = fmt.Sprintf("http://127.0.0.1:%d", server.HostPort)
 	if prefix := env["NATS_SUBJECT_PREFIX"]; prefix != "" {
 		server.endpoints.SubjectPrefix = prefix
@@ -401,6 +453,25 @@ func (s *Server) Connect() *DB {
 	return Connect(s.t, s.endpoints)
 }
 
+// NewBucket creates an empty bucket, for tests that start several servers with the same one or break it. Every other server
+// gets one of its own anyway.
+//
+// return:
+//   - string: Its unique name. It is removed with its content when the test ends.
+func (l *Lab) NewBucket() string {
+	l.t.Helper()
+	return l.ConnectStorage().newBucket()
+}
+
+// NewVersionedBucket creates a bucket that keeps every version, so a test can count how often an object was written.
+//
+// return:
+//   - string: Its unique name. It is removed with its content when the test ends.
+func (l *Lab) NewVersionedBucket() string {
+	l.t.Helper()
+	return l.ConnectStorage().newVersionedBucket()
+}
+
 // ConnectStorage opens a direct connection to the storage of the lab.
 //
 // return:
@@ -425,15 +496,16 @@ func (l *Lab) StorageAddress() string {
 	return "storage:9000"
 }
 
-// WithPrefix tells the harness the subject prefix of a server that has it from a file.
+// WithSettings tells the harness what it cannot know of a server that has its settings from a file.
 //
 // params:
 //   - prefix: The subject prefix.
+//   - bucket: The bucket.
 //
 // return:
 //   - *Server: The same server.
-func (s *Server) WithPrefix(prefix string) *Server {
-	s.endpoints.SubjectPrefix = prefix
+func (s *Server) WithSettings(prefix, bucket string) *Server {
+	s.endpoints.SubjectPrefix, s.endpoints.Bucket = prefix, bucket
 	return s
 }
 

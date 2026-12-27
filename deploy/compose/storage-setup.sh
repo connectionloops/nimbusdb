@@ -7,6 +7,7 @@
 #   NIMBUS_ACCESS_KEY, NIMBUS_SECRET_KEY   key to create for NimbusDb
 set -eu
 
+# The bucket of the setting blob.bucket. compose.yaml and storage-policy.json name it too.
 bucket=nimbus-data
 
 # Setting the alias logs in, so it only succeeds once the store serves requests.
@@ -23,9 +24,9 @@ done
 # A plain bucket: NimbusDb needs no object versioning and no lifecycle rules.
 mc mb --ignore-existing "store/$bucket"
 
-# The policy is the least NimbusDb needs on MinIO: reading and writing objects in buckets named nimbus-*.
-# MinIO tells a missing object or bucket from a forbidden one with this alone. AWS S3 does not: there the key
-# also needs s3:ListBucket on the buckets, or a read of a missing object is answered "access denied".
+# The policy is the least NimbusDb needs on MinIO: reading and writing objects in its bucket.
+# MinIO tells a missing object from a forbidden one with this alone. AWS S3 does not: there the key also needs
+# s3:ListBucket on the bucket, or a read of a missing object is answered "access denied".
 # JSON has no comments, which is why this one is here.
 mc admin policy create store nimbusdb /setup/storage-policy.json
 mc admin user add store "$NIMBUS_ACCESS_KEY" "$NIMBUS_SECRET_KEY"

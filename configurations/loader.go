@@ -154,6 +154,7 @@ func applyEnv(cfg *Config) error {
 		override(&cfg.Blob.Endpoint, "BLOB_ENDPOINT", text, asString),
 		override(&cfg.Blob.AccessKeyID, "BLOB_ACCESS_KEY_ID", text, asString),
 		override(&cfg.Blob.SecretAccessKey, "BLOB_SECRET_ACCESS_KEY", text, asString),
+		override(&cfg.Blob.Bucket, "BLOB_BUCKET", text, asString),
 		override(&cfg.Blob.UseSSL, "BLOB_USE_SSL", boolean, strconv.ParseBool),
 
 		override(&cfg.NATS.URL, "NATS_URL", text, asString),
@@ -219,6 +220,7 @@ func logConfig(cfg *Config) {
 		Str("logLevel", cfg.LogLevel).
 		Str("shutdownTimeout", cfg.ShutdownTimeout.String()).
 		Str("blob.endpoint", cfg.Blob.Endpoint).
+		Str("blob.bucket", cfg.Blob.Bucket).
 		Bool("blob.useSSL", cfg.Blob.UseSSL).
 		Str("nats.url", RedactNATSURL(cfg.NATS.URL)).
 		Bool("nats.credsProvided", cfg.NATS.Creds != "").

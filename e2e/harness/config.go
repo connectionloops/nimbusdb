@@ -24,6 +24,8 @@ type Endpoints struct {
 	HTTPURL string
 	// S3Endpoint is the host:port of the object storage behind NimbusDb.
 	S3Endpoint string
+	// Bucket is the bucket of that NimbusDb.
+	Bucket string
 	// S3AccessKey is an access key that may create and remove buckets.
 	S3AccessKey string
 	// S3SecretKey belongs to S3AccessKey.
@@ -41,6 +43,7 @@ func SharedStack() Endpoints {
 		SubjectPrefix: Setting("E2E_SUBJECT_PREFIX", "nimbus"),
 		HTTPURL:       Setting("E2E_HTTP_URL", "http://localhost:18080"),
 		S3Endpoint:    Setting("E2E_S3_ENDPOINT", "localhost:19000"),
+		Bucket:        Setting("E2E_BUCKET", "nimbus-data"),
 		S3AccessKey:   Setting("E2E_S3_ACCESS_KEY", "storage-admin"),
 		S3SecretKey:   Setting("E2E_S3_SECRET_KEY", "throwaway-admin-secret"),
 	}

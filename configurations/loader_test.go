@@ -20,6 +20,7 @@ blob:
   endpoint: yaml-store:9000
   accessKeyID: yaml-key
   secretAccessKey: yaml-secret
+  bucket: yaml-bucket
   useSSL: true
 nats:
   url: nats://yaml-nats:4222
@@ -47,6 +48,7 @@ func fullYAMLConfig() Config {
 			Endpoint:        "yaml-store:9000",
 			AccessKeyID:     "yaml-key",
 			SecretAccessKey: "yaml-secret",
+			Bucket:          "yaml-bucket",
 			UseSSL:          true,
 		},
 		NATS: NATSConfig{
@@ -80,6 +82,7 @@ func TestLoad_Defaults(t *testing.T) {
 			Endpoint:        "store:9000",
 			AccessKeyID:     "key-id",
 			SecretAccessKey: "blob-secret",
+			Bucket:          "my-bucket",
 		},
 		NATS: NATSConfig{
 			URL:           "nats://localhost:4222",
@@ -123,6 +126,7 @@ func TestLoad_EnvOverridesYAML(t *testing.T) {
 		{"BLOB_ENDPOINT", "env:1", func(c *Config) { c.Blob.Endpoint = "env:1" }},
 		{"BLOB_ACCESS_KEY_ID", "env", func(c *Config) { c.Blob.AccessKeyID = "env" }},
 		{"BLOB_SECRET_ACCESS_KEY", "env", func(c *Config) { c.Blob.SecretAccessKey = "env" }},
+		{"BLOB_BUCKET", "env-bucket", func(c *Config) { c.Blob.Bucket = "env-bucket" }},
 		{"BLOB_USE_SSL", "false", func(c *Config) { c.Blob.UseSSL = false }},
 		{"NATS_URL", "nats://env:1", func(c *Config) { c.NATS.URL = "nats://env:1" }},
 		{"NATS_CREDS", testCreds, func(c *Config) { c.NATS.Creds = testCreds }},
@@ -188,6 +192,8 @@ func TestLoad_Limits(t *testing.T) {
 			[]string{"fatal", "panic", "verbose", "1", "disabled", " "}},
 		{"BLOB_ENDPOINT", "blob.endpoint", []string{"store", "store:9000", "[::1]:9000"},
 			[]string{"http://store:9000", "store:9000/bucket", "user@store"}},
+		{"BLOB_BUCKET", "blob.bucket", []string{"abc", "my.bucket-1", strings.Repeat("a", 63)},
+			[]string{"ab", strings.Repeat("a", 64), "My-Bucket", "my_bucket", "bucket/other", "192.168.1.1", "a..b", "-ab", " "}},
 		{"NATS_URL", "nats.url",
 			[]string{"nats://a:1,nats://b:2", "a:1, b", "tls://user:p%40ss@a", "ws://a:80",
 				"nats://user:1%2C2@a", "user:1@a,nats://user:2@b", "nats://user:1@a,b"},
@@ -275,6 +281,7 @@ func TestLoad_RequiredValues(t *testing.T) {
 		"BLOB_ENDPOINT":          "blob.endpoint is required",
 		"BLOB_ACCESS_KEY_ID":     "blob.accessKeyID is required",
 		"BLOB_SECRET_ACCESS_KEY": "blob.secretAccessKey is required",
+		"BLOB_BUCKET":            "blob.bucket is required",
 	}
 	for name, message := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -297,7 +304,7 @@ func TestLoad_ReportsAllProblems(t *testing.T) {
 
 	_, err := Load("")
 	requireError(t, err, "SHARD_COUNT", "DB_REQUEST_TIMEOUT", "healthPort", "blob.endpoint",
-		"blob.accessKeyID", "blob.secretAccessKey", "entry 2", "entry 3")
+		"blob.accessKeyID", "blob.secretAccessKey", "blob.bucket", "entry 2", "entry 3")
 }
 
 // TestLoad_InvalidYAML checks files that must be refused.
@@ -456,6 +463,7 @@ func TestLoad_ExampleFile(t *testing.T) {
 		"nats://" + natsURL.User.String() + "@",
 		" " + cfg.Blob.AccessKeyID + "\n",
 		" " + cfg.Blob.SecretAccessKey + "\n",
+		"BLOB_BUCKET: " + cfg.Blob.Bucket + "\n",
 	} {
 		if !strings.Contains(string(compose), want) {
 			t.Errorf("compose.yaml does not contain %q", want)
@@ -489,6 +497,7 @@ func TestLoad_ErrorsHideSecrets(t *testing.T) {
 		"NATS_URL":      "nats://user:s3cret@host:port",
 		"NATS_CREDS":    "s3cret",
 		"BLOB_ENDPOINT": "http://user:s3cret@store",
+		"BLOB_BUCKET":   "s3cret/with/slashes",
 	}
 	for name, value := range variables {
 		t.Run(name, func(t *testing.T) {
@@ -545,7 +554,7 @@ func TestLoad_Logging(t *testing.T) {
 	logged := output.String()
 	for _, want := range []string{
 		`"shardCount":16`, `"healthPort":8080`, `"logLevel":"info"`,
-		`"blob.endpoint":"store:9000"`, `"blob.useSSL":false`,
+		`"blob.endpoint":"store:9000"`, `"blob.bucket":"my-bucket"`, `"blob.useSSL":false`,
 		`"nats.url":"nats://xxxxx@a:1,nats://xxxxx@b:2"`, `"nats.credsProvided":true`,
 		`"nats.subjectPrefix":"nimbus"`, `"shutdownTimeout":"25s"`,
 		`"db.workerCount":64`, `"db.workerQueueSize":16`, `"db.requestTimeout":"10s"`,

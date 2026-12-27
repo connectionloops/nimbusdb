@@ -72,7 +72,7 @@ func (s *Server) lineRead(ctx context.Context, req request) response {
 	if req.msg.Reply == "" {
 		return failure(ErrorCodeBadRequest, "a line read needs a reply subject")
 	}
-	state, err := s.lineEnd(ctx, req.headers.BucketName, req.headers.PartitionKey)
+	state, err := s.lineEnd(ctx, req.headers.PartitionKey)
 	if err != nil {
 		return s.lineFailure(req, err, "Failed to find the end of the line")
 	}
@@ -168,6 +168,10 @@ func (s *Server) readPage(job lineReadJob) (resp response) {
 // a write whose answer was lost. Only looking tells which, so the end is searched
 // then. The result is not remembered: that is for the worker of the key alone.
 //
+// The search only asks whether files exist, and not every object store tells a missing
+// bucket from a missing file there. Here its result goes to the client without anything
+// being read, so the first missing file is read as well: that answer is never ambiguous.
+//
 // return:
 //   - last: The end of the line as far as it is known now
 //   - behindTheEnd: True if the page would start more than one position behind the end
@@ -177,8 +181,18 @@ func (s *Server) startOfPage(ctx context.Context, job lineReadJob) (last int64, 
 	if from <= job.last+1 {
 		return job.last, false, nil
 	}
-	last, err = s.searchEnd(ctx, job.req.headers.BucketName, job.req.headers.PartitionKey, job.last)
-	return last, from > last+1, err
+	key := job.req.headers.PartitionKey
+	last, err = s.searchEnd(ctx, key, job.last)
+	if err != nil || from <= last+1 {
+		return last, false, err
+	}
+	missing := s.fetchObject(ctx, key, last+1, s.maxLineObjectSize())
+	switch {
+	case missing.err == nil, errors.Is(missing.err, blob.ErrNotFound), errors.Is(missing.err, blob.ErrTooLarge):
+		return last, true, nil
+	default:
+		return last, false, missing.err
+	}
 }
 
 // sendObjects gets the objects of a page from the object store and sends them in order.
@@ -201,7 +215,7 @@ func (s *Server) startOfPage(ctx context.Context, job lineReadJob) (last int64, 
 // return:
 //   - response: The final message
 func (s *Server) sendObjects(ctx context.Context, p *page, last int64, stopAt time.Time) response {
-	bucketName, key := p.req.headers.BucketName, p.req.headers.PartitionKey
+	key := p.req.headers.PartitionKey
 	maxSize := s.maxLineObjectSize()
 	round := make([]fetched, s.cfg.Db.MaxConcurrentReads)
 
@@ -210,7 +224,7 @@ func (s *Server) sendObjects(ctx context.Context, p *page, last int64, stopAt ti
 		if p.next <= last {
 			count = min(int64(len(round)), last-p.next+1, int64(p.req.headers.Limit-p.sent))
 		}
-		s.fetchObjects(ctx, bucketName, key, p.next, maxSize, round[:count])
+		s.fetchObjects(ctx, key, p.next, maxSize, round[:count])
 
 		for _, object := range round[:count] {
 			switch {
@@ -222,7 +236,7 @@ func (s *Server) sendObjects(ctx context.Context, p *page, last int64, stopAt ti
 				p.end = true
 				return p.done()
 			case errors.Is(object.err, blob.ErrNotFound):
-				log.Error().Str("bucketName", bucketName).Str("partitionKey", key).Int64("position", p.next).Int64("last", last).
+				log.Error().Str("partitionKey", key).Int64("position", p.next).Int64("last", last).
 					Msg("A line is damaged: an object before its end does not exist")
 				return p.failed(ErrorCodeInternalServerError, "the line is damaged: an object before its end does not exist")
 			case object.err != nil:
@@ -250,36 +264,35 @@ func (s *Server) sendObjects(ctx context.Context, p *page, last int64, stopAt ti
 //
 // params:
 //   - ctx: Carries the deadline of the request
-//   - bucketName: The bucket of the line
 //   - key: The normalised partition key
 //   - first: The position of the first object
 //   - maxSize: The largest object that fits into a reply
 //   - into: Receives the results; its length is the number of objects to get
-func (s *Server) fetchObjects(ctx context.Context, bucketName, key string, first, maxSize int64, into []fetched) {
+func (s *Server) fetchObjects(ctx context.Context, key string, first, maxSize int64, into []fetched) {
 	if len(into) == 1 {
-		into[0] = s.fetchObject(ctx, bucketName, key, first, maxSize)
+		into[0] = s.fetchObject(ctx, key, first, maxSize)
 		return
 	}
 	var all sync.WaitGroup
 	for i := range into {
-		all.Go(func() { into[i] = s.fetchObject(ctx, bucketName, key, first+int64(i), maxSize) })
+		all.Go(func() { into[i] = s.fetchObject(ctx, key, first+int64(i), maxSize) })
 	}
 	all.Wait()
 }
 
 // fetchObject gets one object of a line. It runs on a goroutine of its own, where
 // nobody else would catch a panic, so it turns a panic into an error itself.
-func (s *Server) fetchObject(ctx context.Context, bucketName, key string, position, maxSize int64) (result fetched) {
+func (s *Server) fetchObject(ctx context.Context, key string, position, maxSize int64) (result fetched) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			log.Error().Interface("panic", recovered).Bytes("stack", debug.Stack()).
-				Str("bucketName", bucketName).Str("partitionKey", key).Int64("position", position).
+				Str("partitionKey", key).Int64("position", position).
 				Msg("Recovered from panic while fetching a line object")
 			result = fetched{err: errFetchPanic}
 		}
 	}()
 	started := s.now()
-	data, err := s.store.Read(ctx, bucketName, lineObject(key, position), maxSize)
+	data, err := s.store.Read(ctx, lineObject(key, position), maxSize)
 	s.observeStorage(metrics.StorageRead, started, err)
 	return fetched{data: data, err: err}
 }

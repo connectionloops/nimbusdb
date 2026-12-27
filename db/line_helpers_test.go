@@ -11,7 +11,7 @@ import (
 
 // lineWriteRequest builds a line write for shard 0.
 func lineWriteRequest(key, body string, headers ...string) *nats.Msg {
-	return shardRequest(body, append([]string{"type", "2", "bucketName", "bucket", "partitionKey", key}, headers...)...)
+	return shardRequest(body, append([]string{"type", "2", "partitionKey", key}, headers...)...)
 }
 
 // add writes an object to the line of a key and returns the position it got.
@@ -26,14 +26,14 @@ func (h *harness) add(key, body string) int64 {
 	return answer.Position
 }
 
-// linePath returns the "bucket/file" of a line object in the test bucket.
+// linePath returns the name of a line object.
 func linePath(key string, position int64) string {
-	return "bucket/" + lineObject(key, position)
+	return lineObject(key, position)
 }
 
-// manifestPath returns the "bucket/file" of the manifest of a line in the test bucket.
+// manifestPath returns the name of the manifest of a line.
 func manifestPath(key string) string {
-	return "bucket/" + manifestObject(key)
+	return manifestObject(key)
 }
 
 // fill puts the objects first to last into a line directly, as another writer would.
@@ -48,7 +48,7 @@ func (h *harness) fill(key string, first, last int64) {
 // line object 5, "read manifest", "create 6", "read point" and so on.
 func (h *harness) lineCalls(key string) string {
 	var short []string
-	prefix := "bucket/" + key + "/"
+	prefix := key + "/"
 	for _, call := range h.store.callList() {
 		operation, path, _ := strings.Cut(call, " ")
 		file, ofKey := strings.CutPrefix(path, prefix)
@@ -109,7 +109,7 @@ func (h *harness) settled(key string) {
 // lineReadRequest builds a line read for shard 0. headers are name, value pairs, for
 // example "from", "5", "limit", "10".
 func lineReadRequest(key string, headers ...string) *nats.Msg {
-	return shardRequest("", append([]string{"type", "3", "bucketName", "bucket", "partitionKey", key}, headers...)...)
+	return shardRequest("", append([]string{"type", "3", "partitionKey", key}, headers...)...)
 }
 
 // linePage is what a client got for one line read.

@@ -103,6 +103,16 @@ func (s *Server) CreateBucket(name string) {
 	s.buckets[name] = make(map[string]*object)
 }
 
+// DeleteBucket removes a bucket with everything in it, as an operator would by mistake.
+//
+// params:
+//   - name: The bucket name
+func (s *Server) DeleteBucket(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.buckets, name)
+}
+
 // Put stores an object directly, without going through HTTP.
 //
 // params:
@@ -244,8 +254,7 @@ func WriteError(w http.ResponseWriter, status int, code string) {
 	_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>fake %s</Message></Error>`, code, code)
 }
 
-// serve routes one request: "/" lists buckets,
-// "/bucket/" is a bucket operation and "/bucket/key" an object operation (path-style addressing).
+// serve routes one request: "/bucket/" is a bucket operation and "/bucket/key" an object operation (path-style addressing).
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	intercept, loseAnswer := s.intercept, s.loseAnswer
@@ -271,8 +280,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	bucket, bucketExists := s.buckets[bucketName]
 	switch {
-	case bucketName == "":
-		s.listBuckets(w)
 	case key == "":
 		s.serveBucket(w, r, bucketName)
 	case r.Method == http.MethodPut:
@@ -295,15 +302,6 @@ func dropAnswer(w http.ResponseWriter) (http.ResponseWriter, func()) {
 	// The test server speaks HTTP/1.1, where taking the connection always works
 	connection, _, _ := w.(http.Hijacker).Hijack()
 	return httptest.NewRecorder(), func() { _ = connection.Close() }
-}
-
-// listBuckets answers GET /.
-func (s *Server) listBuckets(w http.ResponseWriter) {
-	var names strings.Builder
-	for name := range s.buckets {
-		names.WriteString("<Bucket><Name>" + name + "</Name></Bucket>")
-	}
-	_, _ = fmt.Fprintf(w, `<ListAllMyBucketsResult><Buckets>%s</Buckets></ListAllMyBucketsResult>`, names.String())
 }
 
 // serveBucket answers bucket operations: create, exists and location.

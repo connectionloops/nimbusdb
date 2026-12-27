@@ -6,10 +6,10 @@ import (
 )
 
 // benchKeys returns this many different keys.
-func benchKeys(count int) []Key {
-	keys := make([]Key, count)
+func benchKeys(count int) []string {
+	keys := make([]string, count)
 	for i := range keys {
-		keys[i] = Key{Bucket: "bucket", Name: "visits/" + strconv.Itoa(i)}
+		keys[i] = "visits/" + strconv.Itoa(i)
 	}
 	return keys
 }

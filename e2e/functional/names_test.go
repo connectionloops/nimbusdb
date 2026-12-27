@@ -22,8 +22,8 @@ func longMultiByteName(size int) string {
 // TestValidKeys proves that unusual but valid keys are accepted and stored exactly as they are.
 func TestValidKeys(t *testing.T) {
 	t.Parallel()
-	db := harness.OpenShared(t)
-	bucket := db.NewBucket()
+	// A bucket of its own, because on the shared stack every key gets a prefix. So also in the next tests.
+	db := harness.CalmLab(t).StartServer(nil).Connect()
 
 	for title, name := range map[string]string{
 		"one letter":             "a",
@@ -65,12 +65,12 @@ func TestValidKeys(t *testing.T) {
 		t.Run(title, func(t *testing.T) {
 			db := db.For(t)
 			body := []byte(title)
-			db.Write(bucket, name, body).IsAcknowledged()
-			db.Read(bucket, name).Returns(body)
-			db.LineWrite(bucket, name, []byte("in a line")).IsStoredAt(1)
-			db.LineRead(bucket, name).Holds([]byte("in a line")).EndsWith(2, true)
-			db.Storage.Holds(bucket, harness.Point(name), body)
-			db.Storage.Holds(bucket, harness.LineFile(name, 1), []byte("in a line"))
+			db.Write(name, body).IsAcknowledged()
+			db.Read(name).Returns(body)
+			db.LineWrite(name, []byte("in a line")).IsStoredAt(1)
+			db.LineRead(name).Holds([]byte("in a line")).EndsWith(2, true)
+			db.Storage.Holds(harness.Point(name), body)
+			db.Storage.Holds(harness.LineFile(name, 1), []byte("in a line"))
 		})
 	}
 }
@@ -79,53 +79,50 @@ func TestValidKeys(t *testing.T) {
 func TestUnicodeFormsStayDistinct(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
-	bucket := db.NewBucket()
-	db.Write(bucket, "\u00e9", []byte("composed")).IsAcknowledged()
-	db.Read(bucket, "e\u0301").FailsWith(harness.NotFound)
-	db.Write(bucket, "e\u0301", []byte("decomposed")).IsAcknowledged()
-	db.Read(bucket, "\u00e9").Returns([]byte("composed"))
+	db.Write("\u00e9", []byte("composed")).IsAcknowledged()
+	db.Read("e\u0301").FailsWith(harness.NotFound)
+	db.Write("e\u0301", []byte("decomposed")).IsAcknowledged()
+	db.Read("\u00e9").Returns([]byte("composed"))
 }
 
 // TestOneLeadingSlashIsIgnored proves that /a and a are the same object for every operation.
 func TestOneLeadingSlashIsIgnored(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
-	bucket := db.NewBucket()
 
-	db.Write(bucket, "/a/b", []byte("with slash")).IsAcknowledged()
-	db.Read(bucket, "a/b").Returns([]byte("with slash"))
-	db.Write(bucket, "a/b", []byte("without slash")).IsAcknowledged()
-	db.Read(bucket, "/a/b").Returns([]byte("without slash"))
-	db.Write(bucket, "/a/b", []byte("again"), harness.CreateOnly()).FailsWith(harness.Conflict)
-	db.Storage.Holds(bucket, harness.Point("a/b"), []byte("without slash"))
+	db.Write("/a/b", []byte("with slash")).IsAcknowledged()
+	db.Read("a/b").Returns([]byte("with slash"))
+	db.Write("a/b", []byte("without slash")).IsAcknowledged()
+	db.Read("/a/b").Returns([]byte("without slash"))
+	db.Write("/a/b", []byte("again"), harness.CreateOnly()).FailsWith(harness.Conflict)
+	db.Storage.Holds(harness.Point("a/b"), []byte("without slash"))
 
 	line := harness.NumberedObjects(1, 4)
 	for i, name := range []string{"/a/b", "a/b", "/a/b", "a/b"} {
-		db.LineWrite(bucket, name, line[i]).IsStoredAt(i + 1)
+		db.LineWrite(name, line[i]).IsStoredAt(i + 1)
 	}
-	db.LineRead(bucket, "/a/b").Holds(line...)
-	db.LineRead(bucket, "a/b").Holds(line...)
+	db.LineRead("/a/b").Holds(line...)
+	db.LineRead("a/b").Holds(line...)
 }
 
 // refusedOnEveryShard sends reads and writes that must be answered with 400 to every shard. A server that accepts what it
 // must refuse, or repairs it first, would serve it on one of them. On a single shard the answer could be 400 only because
 // that is another shard than the server expects.
-func refusedOnEveryShard(db *harness.DB, bucket, file string, options ...harness.Option) {
+func refusedOnEveryShard(db *harness.DB, file string, options ...harness.Option) {
 	for shard := range db.Shards {
 		change := append([]harness.Option{harness.OnShard(shard)}, options...)
-		db.Read(bucket, file, change...).FailsWith(harness.BadRequest)
-		db.Write(bucket, file, []byte("x"), change...).FailsWith(harness.BadRequest)
-		db.Write(bucket, file, []byte("x"), append(change, harness.CreateOnly())...).FailsWith(harness.BadRequest)
-		db.LineWrite(bucket, file, []byte("x"), change...).FailsWith(harness.BadRequest)
-		db.LineRead(bucket, file, change...).FailsWith(harness.BadRequest, 0)
+		db.Read(file, change...).FailsWith(harness.BadRequest)
+		db.Write(file, []byte("x"), change...).FailsWith(harness.BadRequest)
+		db.Write(file, []byte("x"), append(change, harness.CreateOnly())...).FailsWith(harness.BadRequest)
+		db.LineWrite(file, []byte("x"), change...).FailsWith(harness.BadRequest)
+		db.LineRead(file, change...).FailsWith(harness.BadRequest, 0)
 	}
 }
 
 // TestInvalidKeys proves that every forbidden key is refused for reads and writes.
 func TestInvalidKeys(t *testing.T) {
 	t.Parallel()
-	db := harness.OpenShared(t)
-	bucket := db.NewBucket()
+	db := harness.CalmLab(t).StartServer(nil).Connect()
 
 	for title, name := range map[string]string{
 		"only a slash":                "/",
@@ -175,10 +172,10 @@ func TestInvalidKeys(t *testing.T) {
 		"manifest in the middle":      "a/manifest.json/b",
 	} {
 		t.Run(title, func(t *testing.T) {
-			refusedOnEveryShard(db.For(t), bucket, name)
+			refusedOnEveryShard(db.For(t), name)
 		})
 	}
-	if stored := db.Storage.Versions(bucket); len(stored) != 0 {
+	if stored := db.Storage.Versions(); len(stored) != 0 {
 		t.Errorf("refused writes were stored: %v", stored)
 	}
 }
@@ -187,67 +184,16 @@ func TestInvalidKeys(t *testing.T) {
 // implementation may use a shorter list of its own.
 func TestEveryControlCharacterAndWhiteSpaceIsRefused(t *testing.T) {
 	t.Parallel()
-	db := harness.OpenShared(t)
-	bucket := db.NewBucket()
+	db := harness.CalmLab(t).StartServer(nil).Connect()
 	for code := range rune(0xa0) {
 		// CR and LF end a header, so they never arrive.
 		if (code < 0x20 || code >= 0x7f) && code != '\r' && code != '\n' {
-			refusedOnEveryShard(db, bucket, "a"+string(code)+"b")
+			refusedOnEveryShard(db, "a"+string(code)+"b")
 		}
 	}
 	for _, space := range " \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000" {
-		refusedOnEveryShard(db, bucket, string(space))
-		refusedOnEveryShard(db, bucket, "/"+string(space)+string(space))
-	}
-}
-
-// TestInvalidBucketNames proves that the strict S3 rules apply before the storage is asked.
-func TestInvalidBucketNames(t *testing.T) {
-	t.Parallel()
-	db := harness.OpenShared(t)
-	for title, bucket := range map[string]string{
-		"two characters":   "ab",
-		"64 characters":    strings.Repeat("a", 64),
-		"upper case":       "Nimbus-data",
-		"underscore":       "nimbus_data",
-		"IP address":       "192.168.1.1",
-		"two dots":         "nimbus..data",
-		"dot and hyphen":   "nimbus.-data",
-		"hyphen and dot":   "nimbus-.data",
-		"starts with dash": "-nimbus",
-		"ends with dash":   "nimbus-",
-		"starts with dot":  ".nimbus",
-		"ends with dot":    "nimbus.",
-		"slash":            "nimbus/data",
-		"traversal":        "../nimbus",
-		"space inside":     "nimbus data",
-		"Unicode":          "nimbüs",
-		"control":          "nimbus\x01data",
-		"storage internal": ".minio.sys",
-	} {
-		t.Run(title, func(t *testing.T) {
-			db := db.For(t)
-			db.Write(bucket, "f", []byte("x")).FailsWith(harness.BadRequest)
-			db.Read(bucket, "f").FailsWith(harness.BadRequest)
-			db.LineWrite(bucket, "f", []byte("x")).FailsWith(harness.BadRequest)
-			db.LineRead(bucket, "f").FailsWith(harness.BadRequest, 0)
-		})
-	}
-}
-
-// TestValidBucketNames proves that every kind of name that the rules allow passes. The buckets do not exist, so 404 is
-// the proof. The key of this server may use any bucket.
-func TestValidBucketNames(t *testing.T) {
-	t.Parallel()
-	db := harness.CalmLab(t).StartServer(nil).Connect()
-	for _, bucket := range []string{
-		"abc", "a-b", "a.b", "a1b", "123", "0-0", "1.2.3", "1a.b2", "9lives", "a--b", "a-1.b-2.c-3", "v1.2.3.4.5",
-		strings.Repeat("a", 63), strings.Repeat("9", 63), "a" + strings.Repeat("-", 61) + "z", strings.Repeat("a.", 31) + "a",
-	} {
-		db.Read(bucket, "f").FailsWith(harness.NotFound)
-		db.Write(bucket, "f", []byte("x")).FailsWith(harness.NotFound)
-		db.LineWrite(bucket, "f", []byte("x")).FailsWith(harness.NotFound)
-		db.LineRead(bucket, "f").FailsWith(harness.NotFound, 0)
+		refusedOnEveryShard(db, string(space))
+		refusedOnEveryShard(db, "/"+string(space)+string(space))
 	}
 }
 
@@ -256,12 +202,11 @@ func TestValidBucketNames(t *testing.T) {
 func TestNamesTheStorageRejects(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
-	bucket := db.NewBucket()
 	for _, name := range []string{strings.Repeat("s", 256), "folder/" + strings.Repeat("s", 256) + "/file"} {
-		db.Write(bucket, name, []byte("x")).FailsWith(harness.BadRequest)
-		db.Write(bucket, name, []byte("x"), harness.CreateOnly()).FailsWith(harness.BadRequest)
-		db.Read(bucket, name).FailsWith(harness.BadRequest)
-		db.LineWrite(bucket, name, []byte("x")).FailsWith(harness.BadRequest)
-		db.LineRead(bucket, name).FailsWith(harness.BadRequest, 0)
+		db.Write(name, []byte("x")).FailsWith(harness.BadRequest)
+		db.Write(name, []byte("x"), harness.CreateOnly()).FailsWith(harness.BadRequest)
+		db.Read(name).FailsWith(harness.BadRequest)
+		db.LineWrite(name, []byte("x")).FailsWith(harness.BadRequest)
+		db.LineRead(name).FailsWith(harness.BadRequest, 0)
 	}
 }

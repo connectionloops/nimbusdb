@@ -8,7 +8,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/minio/minio-go/v7/pkg/s3utils"
 	"github.com/nats-io/nats.go"
 )
 
@@ -20,15 +19,14 @@ const (
 	// ErrorCodeBadRequest means a header is missing or invalid, or the object
 	// store does not accept the key (400).
 	ErrorCodeBadRequest = 400
-	// ErrorCodeForbidden means the storage key may not use this bucket or object (403).
-	ErrorCodeForbidden = 403
-	// ErrorCodeNotFound means the object or the bucket does not exist (404).
+	// ErrorCodeNotFound means the object or the line does not exist (404).
 	ErrorCodeNotFound = 404
 	// ErrorCodeConflict means overwrite=false and the object exists (409).
 	ErrorCodeConflict = 409
 	// ErrorCodeTooLarge means the object does not fit into one NATS reply (413).
 	ErrorCodeTooLarge = 413
-	// ErrorCodeInternalServerError means an unexpected failure or a recovered panic (500).
+	// ErrorCodeInternalServerError means an unexpected failure, a recovered panic, or an
+	// object store that does not let this server use its bucket (500).
 	ErrorCodeInternalServerError = 500
 	// ErrorCodeUnavailable means busy, too late or storage unreachable; retry with backoff (503).
 	ErrorCodeUnavailable = 503
@@ -53,8 +51,6 @@ const (
 var (
 	errMissingType      = errors.New("missing 'type' header")
 	errInvalidType      = errors.New("invalid 'type' header: must be 0, 1, 2 or 3")
-	errMissingBucket    = errors.New("missing 'bucketName' header")
-	errInvalidBucket    = errors.New("invalid 'bucketName' header: not a valid S3 bucket name")
 	errMissingKey       = errors.New("missing 'partitionKey' header")
 	errKeyBlank         = errors.New("invalid 'partitionKey' header: consists of white space only")
 	errKeyTooLong       = errors.New("invalid 'partitionKey' header: longer than 1000 bytes")
@@ -106,7 +102,7 @@ func jsonBody(value any) []byte {
 // Replies share these maps instead of allocating one per reply; nats.go only reads them.
 func newStatusHeaders() map[int]nats.Header {
 	statuses := []int{
-		SuccessCode, ErrorCodeBadRequest, ErrorCodeForbidden, ErrorCodeNotFound, ErrorCodeConflict, ErrorCodeTooLarge,
+		SuccessCode, ErrorCodeBadRequest, ErrorCodeNotFound, ErrorCodeConflict, ErrorCodeTooLarge,
 		ErrorCodeInternalServerError, ErrorCodeUnavailable,
 	}
 	headers := make(map[int]nats.Header, len(statuses))
@@ -117,8 +113,7 @@ func newStatusHeaders() map[int]nats.Header {
 }
 
 // ExtractShardOperationHeaders extracts and validates the headers of a shard operation request.
-// Bucket name and key are validated here, once, and the returned values are the ones to use
-// from then on.
+// The key is validated here, once, and the returned key is the one to use from then on.
 // Header names are case-sensitive.
 //
 // params:
@@ -143,16 +138,6 @@ func ExtractShardOperationHeaders(msg *nats.Msg) (ShardOperationHeaders, error) 
 	}
 	op := int(opStr[0] - '0')
 	headers.OperationType = op
-
-	// --- bucketName ---
-	bn := h.Get("bucketName")
-	if bn == "" {
-		return headers, errMissingBucket
-	}
-	if s3utils.CheckValidBucketNameStrict(bn) != nil {
-		return headers, errInvalidBucket
-	}
-	headers.BucketName = bn
 
 	// --- partitionKey ---
 	var err error

@@ -90,6 +90,7 @@ func testConfig(natsURL string, fake *s3fake.Server) *configurations.Config {
 	cfg.Blob.Endpoint = fake.Endpoint()
 	cfg.Blob.AccessKeyID = "test-key"
 	cfg.Blob.SecretAccessKey = "test-secret"
+	cfg.Blob.Bucket = "bucket"
 	cfg.Db.WorkerCount = 4
 	cfg.Db.WorkerQueueSize = 64
 	cfg.Db.RequestTimeout = testWait
@@ -119,6 +120,7 @@ func startApp(t *testing.T, natsOptions *natsserver.Options, change func(cfg *co
 	if change != nil {
 		change(env.cfg)
 	}
+	env.s3.CreateBucket(env.cfg.Blob.Bucket)
 	app, err := New(t.Context(), env.cfg, opts)
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
@@ -140,11 +142,10 @@ func stopAtEnd(t *testing.T, app *App) {
 	})
 }
 
-// shardRequest builds a request for shard 0 of bucket "bucket".
+// shardRequest builds a request for shard 0.
 func shardRequest(operationType, key, body string) *nats.Msg {
 	msg := nats.NewMsg("nimbus.shards.0.op")
 	msg.Header.Set("type", operationType)
-	msg.Header.Set("bucketName", "bucket")
 	msg.Header.Set("partitionKey", key)
 	msg.Data = []byte(body)
 	return msg

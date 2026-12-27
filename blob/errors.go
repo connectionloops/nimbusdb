@@ -14,14 +14,21 @@ import (
 // The failures callers are expected to tell apart. Match them with errors.Is.
 // The returned errors also wrap the original storage error, which is meant for the log only.
 var (
-	// ErrNotFound means the object or its bucket does not exist.
-	ErrNotFound = errors.New("object or bucket not found")
+	// ErrNotFound means the object does not exist.
+	ErrNotFound = errors.New("object not found")
+	// ErrBucketNotFound means the bucket of this server does not exist. It is not an
+	// ErrNotFound on purpose: nothing can be said about any object then, and nobody
+	// may take it for "there is no such object".
+	ErrBucketNotFound = errors.New("bucket not found")
 	// ErrAlreadyExists means a create-only write found an existing object.
 	ErrAlreadyExists = errors.New("object already exists")
 	// ErrTooLarge means the object is larger than the size limit of the read.
 	ErrTooLarge = errors.New("object too large")
-	// ErrAccessDenied means the storage key is not allowed to use this bucket or object.
+	// ErrAccessDenied means the storage key is not allowed to use the bucket or the object.
 	ErrAccessDenied = errors.New("access denied")
+	// ErrCredentialsRefused means the object store does not know the access key, or the
+	// secret key does not belong to it.
+	ErrCredentialsRefused = errors.New("credentials refused")
 	// ErrInvalidName means storage does not accept the object name, for example
 	// because one path segment is longer than 255 bytes.
 	ErrInvalidName = errors.New("invalid object name")
@@ -47,12 +54,16 @@ const statusClientClosedRequest = 499
 // 503 is due.
 func typedError(response minio.ErrorResponse) error {
 	switch response.Code {
-	case minio.NoSuchKey, minio.NoSuchBucket:
+	case minio.NoSuchKey:
 		return ErrNotFound
+	case minio.NoSuchBucket:
+		return ErrBucketNotFound
 	case minio.PreconditionFailed:
 		return ErrAlreadyExists
 	case minio.AccessDenied:
 		return ErrAccessDenied
+	case "InvalidAccessKeyId", "SignatureDoesNotMatch":
+		return ErrCredentialsRefused
 	case minio.XMinioInvalidObjectName, "XMinioInvalidResourceName", "KeyTooLongError":
 		return ErrInvalidName
 	case "RequestTimeout", "SlowDown", "SlowDownRead", "SlowDownWrite", "ServiceUnavailable",
@@ -77,7 +88,7 @@ func typedError(response minio.ErrorResponse) error {
 
 // mapError turns an error of the MinIO client into one of the typed errors above.
 // Together with typedError this is the only place that knows S3 error codes. Errors it does not recognise
-// (for example a wrong signature) are returned unchanged.
+// (for example a request the object store takes for malformed) are returned unchanged.
 //
 // params:
 //   - err: The error returned by the MinIO client, or nil.

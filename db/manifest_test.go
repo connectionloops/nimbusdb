@@ -46,7 +46,7 @@ func TestManifest_IsWrittenAfterTheReply(t *testing.T) {
 	h := startHarness(t, nil)
 	h.addMany("k", 63)
 	entered, release := make(chan struct{}), make(chan struct{})
-	h.store.setHook(func(_ context.Context, operation, _, _ string) error {
+	h.store.setHook(func(_ context.Context, operation, _ string) error {
 		if operation == "replace" {
 			close(entered)
 			<-release
@@ -129,7 +129,7 @@ func TestManifest_FailedWriteIsIgnoredAndTheEtagForgotten(t *testing.T) {
 	h.addMany("k", 64)
 	h.settled("k")
 
-	h.store.setHook(func(_ context.Context, operation, _, _ string) error {
+	h.store.setHook(func(_ context.Context, operation, _ string) error {
 		if operation == "replace" {
 			return fmt.Errorf("%w: fake", blob.ErrUnavailable)
 		}
@@ -216,7 +216,7 @@ func TestManifest_ThatMayBeAheadIsKeptWhenItsFileCannotBeChecked(t *testing.T) {
 	h.store.put(manifestPath("k"), `{"format":1,"last":100000}`)
 	// The cold start looks for the same file; only the look after the write fails
 	var written atomic.Bool
-	h.store.setHook(func(_ context.Context, operation, _, file string) error {
+	h.store.setHook(func(_ context.Context, operation, file string) error {
 		if operation == "create" {
 			written.Store(true)
 		}
@@ -231,6 +231,40 @@ func TestManifest_ThatMayBeAheadIsKeptWhenItsFileCannotBeChecked(t *testing.T) {
 	h.settled("k")
 	h.assertManifest("k", `{"format":1,"last":100000}`)
 	assertMetric(t, h.metrics, `nimbusdb_manifest_write_failures_total 1`)
+}
+
+// The client has its answer when the manifest is written, so a problem with the bucket
+// shows only in the log. An operator has to look at that one; anything else passes by itself.
+func TestManifest_LogLevelOfAFailedWrite(t *testing.T) {
+	for err, level := range map[error]string{
+		blob.ErrBucketNotFound: "error", blob.ErrAccessDenied: "error", blob.ErrCredentialsRefused: "error",
+		blob.ErrUnavailable: "warn", blob.ErrAlreadyExists: "warn",
+	} {
+		t.Run(err.Error(), func(t *testing.T) {
+			logged := captureLog(t)
+			h := startHarness(t, nil)
+			h.fill("k", 1, 63)
+			h.store.setHook(func(_ context.Context, operation, _ string) error {
+				if operation == "replace" {
+					return err
+				}
+				return nil
+			})
+			if got := h.add("k", "x"); got != 64 {
+				t.Fatalf("position = %d, want 64", got)
+			}
+			h.settled("k")
+			for line := range strings.Lines(logged.String()) {
+				if strings.Contains(line, "Failed to write the manifest") {
+					if !strings.Contains(line, `"level":"`+level+`"`) {
+						t.Errorf("log line %s, want level %s", line, level)
+					}
+					return
+				}
+			}
+			t.Errorf("log = %s, want the failed write", logged.String())
+		})
+	}
 }
 
 // A manifest that names the same position needs no write.
@@ -281,7 +315,7 @@ func TestManifest_PanicDoesNotStopTheWorker(t *testing.T) {
 	logged := captureLog(t)
 	h := startHarness(t, nil)
 	h.addMany("k", 63)
-	h.store.setHook(func(_ context.Context, operation, _, _ string) error {
+	h.store.setHook(func(_ context.Context, operation, _ string) error {
 		if operation == "replace" {
 			panic("test panic in the store")
 		}

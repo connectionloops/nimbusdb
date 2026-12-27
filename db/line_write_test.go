@@ -33,23 +33,16 @@ func TestLineWrite_AddsObjectsInOrder(t *testing.T) {
 	assertMetric(t, h.metrics, `nimbusdb_storage_operation_duration_seconds_count{operation="head",result="not_found"} 1`)
 }
 
-// The point object and the line of a key do not know of each other, and lines of
-// the same name in two buckets are two lines.
-func TestLineWrite_KeepsPointsAndBucketsApart(t *testing.T) {
+// The point object and the line of a key do not know of each other.
+func TestLineWrite_KeepsPointAndLineApart(t *testing.T) {
 	h := startHarness(t, nil)
 	assertReply(t, h.request(writeRequest("k", "the point")), SuccessCode, okBody)
 	if got := h.add("k", "of the line"); got != 1 {
 		t.Errorf("first line object got position %d", got)
 	}
-	inOther := lineWriteRequest("k", "other bucket")
-	inOther.Header.Set("bucketName", "other")
-	assertReply(t, h.request(inOther), SuccessCode, `{"error":"","status":200,"position":1}`)
 
 	assertReply(t, h.request(readRequest("k")), SuccessCode, "the point")
 	h.assertLine("k", "of the line")
-	if got, _ := h.store.object("other/k/0000000001.bin"); string(got) != "other bucket" {
-		t.Errorf("object in the other bucket = %q", got)
-	}
 }
 
 func TestLineWrite_IsRefusedOnTheWrongShard(t *testing.T) {
@@ -139,7 +132,7 @@ func TestSearchEnd(t *testing.T) {
 		}
 		for start := int64(0); start <= length; start++ {
 			h.store.clearCalls()
-			got, err := h.server.searchEnd(context.Background(), "bucket", "k", start)
+			got, err := h.server.searchEnd(context.Background(), "k", start)
 			if err != nil || got != length {
 				t.Fatalf("searchEnd from %d in a line of %d = %d, %v", start, length, got, err)
 			}
@@ -151,7 +144,7 @@ func TestSearchEnd(t *testing.T) {
 
 	h.fill("long", 1, 100000)
 	h.store.clearCalls()
-	if got, err := h.server.searchEnd(context.Background(), "bucket", "long", 0); err != nil || got != 100000 {
+	if got, err := h.server.searchEnd(context.Background(), "long", 0); err != nil || got != 100000 {
 		t.Fatalf("searchEnd in a line of 100000 = %d, %v", got, err)
 	}
 	if requests := len(h.store.callList()); requests > 34 {
@@ -213,7 +206,7 @@ func TestLineWrite_RepeatedRequestIsOurOwnObject(t *testing.T) {
 func TestLineWrite_UnknownOutcomeDoesNotMoveTheEnd(t *testing.T) {
 	h := startHarness(t, nil)
 	h.add("k", "one")
-	h.store.setHook(func(_ context.Context, operation, _, _ string) error {
+	h.store.setHook(func(_ context.Context, operation, _ string) error {
 		if operation == "create" {
 			return fmt.Errorf("%w: timeout", blob.ErrUnavailable)
 		}
@@ -255,7 +248,7 @@ func TestLineWrite_UnknownOwnerIsAnUnknownOutcome(t *testing.T) {
 		h := startHarness(t, nil)
 		h.add("k", "one")
 		h.fill("k", 2, 2)
-		h.store.setHook(func(_ context.Context, operation, _, _ string) error {
+		h.store.setHook(func(_ context.Context, operation, _ string) error {
 			if operation == "head" {
 				return headError
 			}
@@ -277,17 +270,20 @@ func TestLineWrite_StorageAnswers(t *testing.T) {
 		err       error
 		want      int
 	}{
-		{"create", blob.ErrNotFound, ErrorCodeNotFound},
-		{"create", blob.ErrAccessDenied, ErrorCodeForbidden},
+		{"create", blob.ErrBucketNotFound, ErrorCodeInternalServerError},
+		{"create", blob.ErrAccessDenied, ErrorCodeInternalServerError},
+		{"create", blob.ErrCredentialsRefused, ErrorCodeInternalServerError},
 		{"create", blob.ErrInvalidName, ErrorCodeBadRequest},
 		{"create", blob.ErrUnavailable, ErrorCodeUnavailable},
 		{"create", blob.ErrTooLarge, ErrorCodeUnavailable},
 		{"create", errors.New("unexpected http://storage.internal:9000"), ErrorCodeUnavailable},
 		// Looking for the end writes nothing, so its failures are what they are
-		{"read", blob.ErrAccessDenied, ErrorCodeForbidden},
+		{"read", blob.ErrBucketNotFound, ErrorCodeInternalServerError},
+		{"read", blob.ErrAccessDenied, ErrorCodeInternalServerError},
 		{"read", blob.ErrUnavailable, ErrorCodeUnavailable},
 		{"read", errors.New("unexpected http://storage.internal:9000"), ErrorCodeInternalServerError},
-		{"head", blob.ErrAccessDenied, ErrorCodeForbidden},
+		{"head", blob.ErrBucketNotFound, ErrorCodeInternalServerError},
+		{"head", blob.ErrAccessDenied, ErrorCodeInternalServerError},
 		{"head", blob.ErrUnavailable, ErrorCodeUnavailable},
 		{"head", errors.New("unexpected http://storage.internal:9000"), ErrorCodeInternalServerError},
 	}
@@ -295,7 +291,7 @@ func TestLineWrite_StorageAnswers(t *testing.T) {
 		t.Run(fmt.Sprintf("%s %v", tt.operation, tt.err), func(t *testing.T) {
 			logged := captureLog(t)
 			h := startHarness(t, nil)
-			h.store.setHook(func(_ context.Context, operation, _, _ string) error {
+			h.store.setHook(func(_ context.Context, operation, _ string) error {
 				if operation == tt.operation {
 					return tt.err
 				}
@@ -323,7 +319,7 @@ func TestLineWrite_SearchAfterRefusalsFails(t *testing.T) {
 	h := startHarness(t, nil)
 	h.add("k", "one")
 	h.fill("k", 2, 9)
-	h.store.setHook(func(_ context.Context, operation, _, fileName string) error {
+	h.store.setHook(func(_ context.Context, operation, fileName string) error {
 		if operation == "head" && fileName == lineObject("k", 5) {
 			return blob.ErrUnavailable
 		}
@@ -363,7 +359,7 @@ func TestLineWrite_ColdStartFailsAtAnyRequest(t *testing.T) {
 		h := startHarness(t, nil)
 		h.fill("k", 1, 70)
 		h.store.put(manifestPath("k"), `{"format":1,"last":64}`)
-		h.store.setHook(func(_ context.Context, operation, _, fileName string) error {
+		h.store.setHook(func(_ context.Context, operation, fileName string) error {
 			if operation == "head" && fileName == lineObject("k", failing) {
 				return blob.ErrUnavailable
 			}

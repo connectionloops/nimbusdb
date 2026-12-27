@@ -89,39 +89,37 @@ func (db *DB) ShardSubject(shard int) string {
 // WriteRequest builds a write without sending it.
 //
 // params:
-//   - bucket: The bucketName header.
 //   - key: The partitionKey header.
 //   - body: The bytes to store.
 //   - options: Changes to the plain request.
 //
 // return:
 //   - *nats.Msg: The request message.
-func (db *DB) WriteRequest(bucket, key string, body []byte, options ...Option) *nats.Msg {
-	return db.request(TypeWrite, bucket, key, body, options)
+func (db *DB) WriteRequest(key string, body []byte, options ...Option) *nats.Msg {
+	return db.request(TypeWrite, key, body, options)
 }
 
 // ReadRequest builds a read without sending it.
 //
 // params:
-//   - bucket: The bucketName header.
 //   - key: The partitionKey header.
 //   - options: Changes to the plain request.
 //
 // return:
 //   - *nats.Msg: The request message.
-func (db *DB) ReadRequest(bucket, key string, options ...Option) *nats.Msg {
-	return db.request(TypeRead, bucket, key, nil, options)
+func (db *DB) ReadRequest(key string, options ...Option) *nats.Msg {
+	return db.request(TypeRead, key, nil, options)
 }
 
 // request builds one operation. Without an option that says otherwise it goes to the shard of its key. Header names are
 // set directly because nats.Header is case-sensitive and so is the contract.
-func (db *DB) request(kind, bucket, key string, body []byte, options []Option) *nats.Msg {
-	msg := &nats.Msg{Header: nats.Header{"type": {kind}, "bucketName": {bucket}, "partitionKey": {key}}, Data: body}
+func (db *DB) request(kind, key string, body []byte, options []Option) *nats.Msg {
+	msg := &nats.Msg{Header: nats.Header{"type": {kind}, "partitionKey": {db.Key(key)}}, Data: body}
 	for _, option := range options {
 		option(db, msg)
 	}
 	if msg.Subject == "" {
-		msg.Subject = db.ShardSubject(db.keyShard(msg, key))
+		msg.Subject = db.ShardSubject(db.keyShard(msg, db.Key(key)))
 	}
 	return msg
 }
@@ -140,11 +138,10 @@ func headerSize(header nats.Header) int {
 // LargestWrite returns how many bytes a write of this object can carry before NATS refuses the message.
 //
 // params:
-//   - bucket: The bucket of the write.
 //   - key: The key of the write.
 //
 // return:
 //   - int: The maximum body size in bytes.
-func (db *DB) LargestWrite(bucket, key string) int {
-	return int(db.Conn.MaxPayload()) - headerSize(db.WriteRequest(bucket, key, nil).Header)
+func (db *DB) LargestWrite(key string) int {
+	return int(db.Conn.MaxPayload()) - headerSize(db.WriteRequest(key, nil).Header)
 }

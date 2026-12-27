@@ -12,6 +12,7 @@ blob:
   endpoint: localhost:19000
   accessKeyID: nimbusdb
   secretAccessKey: throwaway-nimbusdb-secret
+  bucket: nimbus-data
   useSSL: false
 nats:
   url: nats://nimbusdb-server:throwaway-server-password@localhost:14222

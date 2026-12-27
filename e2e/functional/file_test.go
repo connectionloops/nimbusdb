@@ -21,6 +21,7 @@ var variables = map[string]string{
 	"logLevel":              "LOG_LEVEL",
 	"shutdownTimeout":       "SHUTDOWN_TIMEOUT",
 	"blob.endpoint":         "BLOB_ENDPOINT",
+	"blob.bucket":           "BLOB_BUCKET",
 	"blob.accessKeyID":      "BLOB_ACCESS_KEY_ID",
 	"blob.secretAccessKey":  "BLOB_SECRET_ACCESS_KEY",
 	"blob.useSSL":           "BLOB_USE_SSL",
@@ -41,11 +42,11 @@ var variables = map[string]string{
 type settings map[string]string
 
 // workingSettings returns a value for every key, with which a server starts in a calm lab.
-func workingSettings(prefix string, port int, endpoint string) settings {
+func workingSettings(prefix string, port int, endpoint, bucket string) settings {
 	accessKey, secretKey := harness.StorageLogin()
 	return settings{
 		"shardCount": "3", "healthPort": strconv.Itoa(port), "logLevel": "debug", "shutdownTimeout": "1s",
-		"blob.endpoint": endpoint, "blob.accessKeyID": accessKey, "blob.secretAccessKey": secretKey, "blob.useSSL": "false",
+		"blob.endpoint": endpoint, "blob.bucket": bucket, "blob.accessKeyID": accessKey, "blob.secretAccessKey": secretKey, "blob.useSSL": "false",
 		"nats.url": "nats://nats:4222", "nats.creds": "", "nats.subjectPrefix": prefix,
 		"db.workerCount": "2", "db.workerQueueSize": "3", "db.requestTimeout": "3s",
 		"db.lineReaders": "1", "db.maxConcurrentReads": "2", "db.pointCacheMb": "0", "db.pointCacheDelay": "0s", "db.manifestCacheMb": "0",
@@ -103,15 +104,22 @@ func noVariables() harness.Env {
 // fileServer is a running server whose container holds many configuration files, for other processes to try.
 type fileServer struct {
 	*harness.Server
+	// lab is where it runs, and bucket exists there, for all files.
+	lab    *harness.Lab
+	bucket string
 	// files holds the content by name, until the server starts.
 	files map[string]string
 }
 
+// newFileServer prepares the server. It starts later, when it has its files.
+func newFileServer(t *testing.T) *fileServer {
+	t.Helper()
+	lab := harness.CalmLab(t)
+	return &fileServer{lab: lab, bucket: lab.NewBucket(), files: map[string]string{}}
+}
+
 // add stores a file and returns the arguments that make a server read it.
 func (f *fileServer) add(content string) []string {
-	if f.files == nil {
-		f.files = map[string]string{}
-	}
 	name := fmt.Sprintf("file-%c%c.yml", 'a'+len(f.files)/26, 'a'+len(f.files)%26)
 	f.files[name] = content
 	return []string{"-config", harness.FileDirectory + "/" + name}
@@ -120,13 +128,13 @@ func (f *fileServer) add(content string) []string {
 // next returns working settings with a port and a prefix that no other file has, so that nothing but a deliberate change
 // can make them fail.
 func (f *fileServer) next() settings {
-	return workingSettings(fmt.Sprintf("from-file-%d", len(f.files)), 30000+len(f.files), "storage:9000")
+	return workingSettings(fmt.Sprintf("from-file-%d", len(f.files)), 30000+len(f.files), "storage:9000", f.bucket)
 }
 
 // start launches the server that holds the files. It does not use them itself.
 func (f *fileServer) start(t *testing.T) {
 	t.Helper()
-	f.Server = harness.CalmLab(t).Launch(harness.Launch{Files: f.files})
+	f.Server = f.lab.Launch(harness.Launch{Files: f.files})
 	f.WaitUntilReady()
 }
 
@@ -134,8 +142,9 @@ func (f *fileServer) start(t *testing.T) {
 // lab.
 var wrongValues = settings{
 	"shardCount": "257", "healthPort": "65536", "logLevel": "loud", "shutdownTimeout": "0s",
-	"blob.endpoint": "http://storage:9000", "blob.accessKeyID": "nobody", "blob.secretAccessKey": "wrong-secret", "blob.useSSL": "true",
-	"nats.url": "nats://nats:1", "nats.creds": "/run/secrets/nimbusdb.creds", "nats.subjectPrefix": "a..b",
+	"blob.endpoint": "http://storage:9000", "blob.bucket": "no-such-bucket", "blob.accessKeyID": "nobody", "blob.secretAccessKey": "wrong-secret",
+	"blob.useSSL": "maybe",
+	"nats.url":    "nats://nats:1", "nats.creds": "/run/secrets/nimbusdb.creds", "nats.subjectPrefix": "a..b",
 	"db.workerCount": "4097", "db.workerQueueSize": "65537", "db.requestTimeout": "0s",
 	"db.lineReaders": "257", "db.maxConcurrentReads": "65", "db.pointCacheMb": "1048577", "db.pointCacheDelay": "61m",
 	"db.manifestCacheMb": "1048577",
@@ -146,7 +155,7 @@ var wrongValues = settings{
 // that the variable wins.
 func TestEveryKeyIsReadFromFileAndVariable(t *testing.T) {
 	t.Parallel()
-	var server fileServer
+	server := newFileServer(t)
 	working := server.add(server.next().yaml())
 	spoiled := map[string][]string{}
 	for key := range variables {
@@ -171,7 +180,7 @@ func TestEveryKeyIsReadFromFileAndVariable(t *testing.T) {
 // TestMistakesInTheFileAreErrors covers what is wrong with a file apart from the values.
 func TestMistakesInTheFileAreErrors(t *testing.T) {
 	t.Parallel()
-	var server fileServer
+	server := newFileServer(t)
 	mistakes := map[string][]string{
 		"unknown key":           server.add(server.next().with("shardCuont", "3").yaml()),
 		"unknown nested key":    server.add(server.next().with("db.channelBufferSize", "256").yaml()),
@@ -198,7 +207,7 @@ func TestMistakesInTheFileAreErrors(t *testing.T) {
 // TestWhereTheFileIsFound covers the default file in the working directory and both spellings of the argument.
 func TestWhereTheFileIsFound(t *testing.T) {
 	t.Parallel()
-	var server fileServer
+	server := newFileServer(t)
 	inDirectory, named := server.next(), []string(nil)
 	inDirectory["shardCount"] = "4"
 	server.add(inDirectory.yaml())
@@ -236,7 +245,7 @@ func TestEverySettingHasAnEffect(t *testing.T) {
 	// All of these are valid, so only their effect can show that the server uses them.
 	other := settings{
 		"shardCount": "5", "healthPort": "9292", "logLevel": "error", "shutdownTimeout": "3m",
-		"blob.endpoint": "storage:1", "blob.accessKeyID": "nobody", "blob.secretAccessKey": "wrong-secret", "blob.useSSL": "true",
+		"blob.endpoint": "storage:1", "blob.bucket": "other-bucket", "blob.accessKeyID": "nobody", "blob.secretAccessKey": "wrong-secret", "blob.useSSL": "true",
 		"nats.url": "nats://nats:1", "nats.creds": "", "nats.subjectPrefix": "other.prefix",
 		"db.workerCount": "7", "db.workerQueueSize": "9", "db.requestTimeout": "2m",
 		"db.lineReaders": "6", "db.maxConcurrentReads": "9", "db.pointCacheMb": "100", "db.pointCacheDelay": "2m", "db.manifestCacheMb": "100",
@@ -258,13 +267,14 @@ func followsSettings(t *testing.T, prefix string, configure func(settings) (stri
 	const port, requestTimeout = 9191, 3 * time.Second
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
-	wanted := workingSettings(prefix, port, lab.StorageAddress())
+	bucket := lab.NewBucket()
+	wanted := workingSettings(prefix, port, lab.StorageAddress(), bucket)
 	launch := func(wanted settings) *harness.Server {
 		file, env := configure(wanted)
 		server := lab.Launch(harness.Launch{
 			Files: map[string]string{"settings.yml": file}, Args: []string{"--config", harness.FileDirectory + "/settings.yml"},
 			Env: env, HTTPPort: port,
-		}).WithPrefix(prefix)
+		}).WithSettings(prefix, bucket)
 		server.WaitUntilReady()
 		return server
 	}
@@ -275,13 +285,13 @@ func followsSettings(t *testing.T, prefix string, configure func(settings) (stri
 	if db.Shards != 3 {
 		t.Errorf("the server has %d shards, want 3", db.Shards)
 	}
-	bucket := db.NewBucket()
-	db.Write(bucket, "f", []byte("x")).IsAcknowledged()
+	db.Write("f", []byte("x")).IsAcknowledged()
+	db.Storage.Holds(harness.Point("f"), []byte("x"))
 	waitForQueues(t, db, 0, 0)
 	gate.Close()
 	audit := load.NewAudit(t, db.Conn, 100)
 	for i := range 100 {
-		audit.MustSubmit(t, db.ReadRequest(bucket, fmt.Sprint(i)), nil)
+		audit.MustSubmit(t, db.ReadRequest(fmt.Sprint(i)), nil)
 	}
 	// Two workers, and three waiting requests for each.
 	waitForQueues(t, db, 2, 6)
@@ -297,8 +307,8 @@ func followsSettings(t *testing.T, prefix string, configure func(settings) (stri
 	gate.Open()
 	server = launch(wanted.with("db.requestTimeout", "5m"))
 	db = server.Connect()
-	followsLineSettings(t, gate, db, bucket)
-	holdOneRequest(t, gate, db, bucket, 0)
+	followsLineSettings(t, gate, db)
+	holdOneRequest(t, gate, db, 0)
 	server.Terminate()
 	if code := server.ExitCode(15 * time.Second); code != 1 {
 		t.Errorf("exit code %d, want 1 soon after the shutdownTimeout of 1s", code)
@@ -307,20 +317,20 @@ func followsSettings(t *testing.T, prefix string, configure func(settings) (stri
 
 // followsLineSettings measures that both caches are off, and one line reader with two files at a time. The requests of the
 // server must not expire.
-func followsLineSettings(t *testing.T, gate *harness.Gate, db *harness.DB, bucket string) {
+func followsLineSettings(t *testing.T, gate *harness.Gate, db *harness.DB) {
 	t.Helper()
 	line := harness.NumberedObjects(1, 10)
-	db.Storage.PutLine(bucket, "line", 1, line...)
+	db.Storage.PutLine("line", 1, line...)
 	gate.Forget()
 	for range 2 {
-		db.Read(bucket, "f").Returns([]byte("x"))
-		db.LineRead(bucket, "line").Holds(line...)
+		db.Read("f").Returns([]byte("x"))
+		db.LineRead("line").Holds(line...)
 	}
-	if points, manifests := gate.Arrived("GET", bucket, harness.Point("f")), gate.Arrived("GET", bucket, harness.Manifest("line")); points != 2 || manifests != 2 {
+	if points, manifests := gate.Arrived("GET", harness.Point("f")), gate.Arrived("GET", harness.Manifest("line")); points != 2 || manifests != 2 {
 		t.Errorf("without caches two reads led to %d requests for the object and %d for the manifest, want 2 and 2", points, manifests)
 	}
 
-	fillLineReaders(t, gate, db, bucket, 1, 2)()
+	fillLineReaders(t, gate, db, 1, 2)()
 }
 
 // secretInTheWrongPlace is a value that must never be printed.
@@ -337,7 +347,7 @@ func TestTypeErrorsNameThePlaceAndHideTheValue(t *testing.T) {
 	}
 	// So many comments give the settings line numbers that no time stamp contains.
 	const comments = 700
-	var server fileServer
+	server := newFileServer(t)
 	type mistake struct {
 		// arguments make the server read the file.
 		arguments []string

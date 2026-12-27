@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,11 +20,15 @@ const storageTimeout = 30 * time.Second
 // bucketPrefix starts every test bucket. The key NimbusDb gets in compose.yaml may only touch buckets named nimbus-*.
 const bucketPrefix = "nimbus-e2e-"
 
-// Storage talks S3 to the object storage behind NimbusDb.
+// Storage talks S3 to the bucket of a NimbusDb.
 type Storage struct {
 	// Client is the raw S3 client, for load tests that need full control.
 	Client *minio.Client
+	// Bucket is the bucket of the server.
+	Bucket string
 
+	// prefix starts every key, see DB.NewRange.
+	prefix string
 	// t is the test that owns the client.
 	t testing.TB
 }
@@ -37,7 +42,7 @@ func newStorage(t testing.TB, endpoints Endpoints) *Storage {
 	if err != nil {
 		t.Fatalf("create S3 client for %s: %v", endpoints.S3Endpoint, err)
 	}
-	return &Storage{Client: client, t: t}
+	return &Storage{Client: client, Bucket: endpoints.Bucket, t: t}
 }
 
 // storageLogin returns the S3 login of a stack.
@@ -46,13 +51,17 @@ func storageLogin(endpoints Endpoints) *credentials.Credentials {
 }
 
 // forTest returns the same client bound to another test.
-func (s *Storage) forTest(t testing.TB) *Storage { return &Storage{Client: s.Client, t: t} }
+func (s *Storage) forTest(t testing.TB) *Storage {
+	bound := *s
+	bound.t = t
+	return &bound
+}
 
-// NewBucket creates an empty bucket that is removed with its content when the test ends.
+// newBucket creates an empty bucket that is removed with its content when the test ends.
 //
 // return:
 //   - string: The unique bucket name.
-func (s *Storage) NewBucket() string {
+func (s *Storage) newBucket() string {
 	s.t.Helper()
 	bucket := fmt.Sprintf("%s%016x", bucketPrefix, rand.Uint64())
 	ctx, cancel := context.WithTimeout(context.Background(), storageTimeout)
@@ -64,13 +73,13 @@ func (s *Storage) NewBucket() string {
 	return bucket
 }
 
-// NewVersionedBucket creates a bucket that keeps every version, so a test can count how often an object was written.
+// newVersionedBucket creates a bucket that keeps every version, so a test can count how often an object was written.
 //
 // return:
 //   - string: The unique bucket name.
-func (s *Storage) NewVersionedBucket() string {
+func (s *Storage) newVersionedBucket() string {
 	s.t.Helper()
-	bucket := s.NewBucket()
+	bucket := s.newBucket()
 	ctx, cancel := context.WithTimeout(context.Background(), storageTimeout)
 	defer cancel()
 	if err := s.Client.EnableVersioning(ctx, bucket); err != nil {
@@ -88,35 +97,43 @@ func (s *Storage) removeBucket(bucket string) {
 	}
 }
 
+// removeRange deletes all objects whose keys start with the prefix. What is left behind does not disturb anybody.
+func (s *Storage) removeRange() {
+	ctx, cancel := context.WithTimeout(context.Background(), storageTimeout)
+	defer cancel()
+	// With this option, MinIO removes everything below a key.
+	if err := s.Client.RemoveObject(ctx, s.Bucket, s.prefix, minio.RemoveObjectOptions{ForceDelete: true}); err != nil {
+		s.t.Logf("the objects under %s were left behind: %v", s.prefix, err)
+	}
+}
+
 // Put stores an object directly.
 //
 // params:
-//   - bucket: The bucket name.
 //   - key: The object key.
 //   - body: The bytes to store.
-func (s *Storage) Put(bucket, key string, body []byte) {
+func (s *Storage) Put(key string, body []byte) {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), storageTimeout)
 	defer cancel()
-	_, err := s.Client.PutObject(ctx, bucket, key, bytes.NewReader(body), int64(len(body)), minio.PutObjectOptions{})
+	_, err := s.Client.PutObject(ctx, s.Bucket, s.prefix+key, bytes.NewReader(body), int64(len(body)), minio.PutObjectOptions{})
 	if err != nil {
-		s.t.Fatalf("put %s/%q directly: %v", bucket, key, err)
+		s.t.Fatalf("put %q directly: %v", key, err)
 	}
 }
 
 // Get fetches an object directly.
 //
 // params:
-//   - bucket: The bucket name.
 //   - key: The object key.
 //
 // return:
 //   - []byte: The stored bytes.
 //   - error: Why the object could not be read, for example because it does not exist.
-func (s *Storage) Get(bucket, key string) ([]byte, error) {
+func (s *Storage) Get(key string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), storageTimeout)
 	defer cancel()
-	object, err := s.Client.GetObject(ctx, bucket, key, minio.GetObjectOptions{})
+	object, err := s.Client.GetObject(ctx, s.Bucket, s.prefix+key, minio.GetObjectOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -127,15 +144,14 @@ func (s *Storage) Get(bucket, key string) ([]byte, error) {
 // Find fetches an object directly and tells a missing object from a failure.
 //
 // params:
-//   - bucket: The bucket name.
 //   - key: The object key.
 //
 // return:
 //   - content: The stored bytes.
 //   - exists: False when there is no such object.
 //   - err: Why nobody knows, for example because the storage does not answer.
-func (s *Storage) Find(bucket, key string) (content []byte, exists bool, err error) {
-	content, err = s.Get(bucket, key)
+func (s *Storage) Find(key string) (content []byte, exists bool, err error) {
+	content, err = s.Get(key)
 	if minio.ToErrorResponse(err).Code == minio.NoSuchKey {
 		return nil, false, nil
 	}
@@ -145,62 +161,58 @@ func (s *Storage) Find(bucket, key string) (content []byte, exists bool, err err
 // IsMissing asserts that the storage has no such object.
 //
 // params:
-//   - bucket: The bucket name.
 //   - key: The object key.
-func (s *Storage) IsMissing(bucket, key string) {
+func (s *Storage) IsMissing(key string) {
 	s.t.Helper()
-	if content, exists, err := s.Find(bucket, key); exists || err != nil {
-		s.t.Errorf("%s/%q must not exist in the storage, but it holds %s, error %v", bucket, key, Preview(content), err)
+	if content, exists, err := s.Find(key); exists || err != nil {
+		s.t.Errorf("%q must not exist in the storage, but it holds %s, error %v", key, Preview(content), err)
 	}
 }
 
 // Holds asserts that the storage has exactly these bytes under this key.
 //
 // params:
-//   - bucket: The bucket name.
 //   - key: The object key.
 //   - want: The expected bytes.
-func (s *Storage) Holds(bucket, key string, want []byte) {
+func (s *Storage) Holds(key string, want []byte) {
 	s.t.Helper()
-	got, err := s.Get(bucket, key)
+	got, err := s.Get(key)
 	if err != nil {
-		s.t.Errorf("read %s/%q directly: %v", bucket, key, err)
+		s.t.Errorf("read %q directly: %v", key, err)
 	} else if !bytes.Equal(got, want) {
-		s.t.Errorf("storage holds %s under %s/%q, want %s", Preview(got), bucket, key, Preview(want))
+		s.t.Errorf("storage holds %s under %q, want %s", Preview(got), key, Preview(want))
 	}
 }
 
 // Remove deletes an object directly.
 //
 // params:
-//   - bucket: The bucket name.
 //   - key: The object key.
-func (s *Storage) Remove(bucket, key string) {
+func (s *Storage) Remove(key string) {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), storageTimeout)
 	defer cancel()
-	if err := s.Client.RemoveObject(ctx, bucket, key, minio.RemoveObjectOptions{}); err != nil {
-		s.t.Fatalf("remove %s/%q directly: %v", bucket, key, err)
+	if err := s.Client.RemoveObject(ctx, s.Bucket, s.prefix+key, minio.RemoveObjectOptions{}); err != nil {
+		s.t.Fatalf("remove %q directly: %v", key, err)
 	}
 }
 
-// Versions counts the stored versions of every object in a versioned bucket.
+// Versions counts the stored versions of every object. In a bucket without versions that is one for each.
 //
 // params:
-//   - bucket: The bucket name.
 //
 // return:
 //   - map[string]int: The number of versions by object key.
-func (s *Storage) Versions(bucket string) map[string]int {
+func (s *Storage) Versions() map[string]int {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), storageTimeout)
 	defer cancel()
 	versions := map[string]int{}
-	for object := range s.Client.ListObjects(ctx, bucket, minio.ListObjectsOptions{WithVersions: true, Recursive: true}) {
+	for object := range s.Client.ListObjects(ctx, s.Bucket, minio.ListObjectsOptions{Prefix: s.prefix, WithVersions: true, Recursive: true}) {
 		if object.Err != nil {
-			s.t.Fatalf("list versions in %s: %v", bucket, object.Err)
+			s.t.Fatalf("list the bucket %s: %v", s.Bucket, object.Err)
 		}
-		versions[object.Key]++
+		versions[strings.TrimPrefix(object.Key, s.prefix)]++
 	}
 	return versions
 }

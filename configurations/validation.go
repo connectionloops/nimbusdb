@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/minio/minio-go/v7/pkg/s3utils"
 )
 
 // subjectPrefixPattern matches dot-separated tokens, none of them empty. Wildcards,
@@ -28,6 +30,7 @@ func validate(cfg *Config) error {
 		checkBlobEndpoint(cfg.Blob.Endpoint),
 		checkRequired("blob.accessKeyID", cfg.Blob.AccessKeyID),
 		checkRequired("blob.secretAccessKey", cfg.Blob.SecretAccessKey),
+		checkBucket(cfg.Blob.Bucket),
 
 		natsURLError,
 		checkNATSCreds(cfg.NATS.Creds),
@@ -84,6 +87,16 @@ func checkBlobEndpoint(endpoint string) error {
 		return errors.New("blob.endpoint must be host or host:port, without scheme, user or path")
 	}
 	return checkRequired("blob.endpoint", endpoint)
+}
+
+// checkBucket reports a missing bucket name or one that breaks the strict S3 rules. The
+// value is not repeated in the error because a value in the wrong place can be a secret.
+func checkBucket(name string) error {
+	if name != "" && s3utils.CheckValidBucketNameStrict(name) != nil {
+		return errors.New("blob.bucket must be a valid S3 bucket name: 3 to 63 lowercase letters, digits, dots and hyphens, " +
+			"with a letter or digit at both ends, without '..', '.-' or '-.', and not an IP address")
+	}
+	return checkRequired("blob.bucket", name)
 }
 
 // checkNATSCreds reports credentials that are not the content of a creds file.

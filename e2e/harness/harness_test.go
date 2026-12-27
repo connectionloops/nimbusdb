@@ -89,17 +89,17 @@ func TestSameImage(t *testing.T) {
 // TestLabServesNATSAndStorage proves that a lab is usable before any server test relies on it.
 func TestLabServesNATSAndStorage(t *testing.T) {
 	lab := NewLab(t)
-	storage := newStorage(t, lab.endpoints)
-	bucket := storage.NewBucket()
-	storage.Put(bucket, "a/b.txt", []byte("hello"))
-	storage.Holds(bucket, "a/b.txt", []byte("hello"))
+	storage := lab.ConnectStorage()
+	storage.Bucket = lab.NewBucket()
+	storage.Put("a/b.txt", []byte("hello"))
+	storage.Holds("a/b.txt", []byte("hello"))
 	lab.NATS.Stop()
 	lab.NATS.Start()
 	lab.WaitForNATS()
 	lab.Storage.Pause()
 	lab.Storage.Unpause()
 	lab.WaitForStorage()
-	storage.Holds(bucket, "a/b.txt", []byte("hello"))
+	storage.Holds("a/b.txt", []byte("hello"))
 }
 
 // TestShardOf checks the shards of the tests against the reference library, because all requests depend on them.
@@ -126,7 +126,7 @@ func TestRequestsGoToTheirShard(t *testing.T) {
 	db := &DB{Endpoints: Endpoints{SubjectPrefix: "p"}, Shards: 10}
 	used := map[string]bool{}
 	for i := range 200 {
-		used[db.ReadRequest("bucket", strconv.Itoa(i)).Subject] = true
+		used[db.ReadRequest(strconv.Itoa(i)).Subject] = true
 	}
 	if len(used) != db.Shards {
 		t.Errorf("200 objects use only %d of %d shards", len(used), db.Shards)
@@ -145,12 +145,36 @@ func TestRequestsGoToTheirShard(t *testing.T) {
 		"chosen shard":    {[]Option{OnShard(77)}, 77},
 		"wrong shard":     {[]Option{OnWrongShard()}, 6},
 	} {
-		if msg := db.WriteRequest("bucket", "visits/42", nil, test.options...); msg.Subject != db.ShardSubject(test.shard) {
+		if msg := db.WriteRequest("visits/42", nil, test.options...); msg.Subject != db.ShardSubject(test.shard) {
 			t.Errorf("%s: the request goes to %s, want shard %d", title, msg.Subject, test.shard)
 		}
 	}
 	if key := db.KeyOn(3, "f"); ShardOf(key, db.Shards) != 3 {
 		t.Errorf("%s does not belong to shard 3", key)
+	}
+}
+
+// TestKeysOfARange covers the prefix of a client: it is in every request, behind the one slash that may come first, and the
+// shard is that of the complete key. Options still send exactly what they say.
+func TestKeysOfARange(t *testing.T) {
+	db := &DB{Endpoints: Endpoints{SubjectPrefix: "p"}, Shards: 10, prefix: "range/"}
+	for title, test := range map[string]struct {
+		// msg is the request, and want the key in it.
+		msg  *nats.Msg
+		want string
+	}{
+		"write":        {db.WriteRequest("a", nil), "range/a"},
+		"read":         {db.ReadRequest("/a"), "/range/a"},
+		"line write":   {db.LineWriteRequest("a/b", nil), "range/a/b"},
+		"line read":    {db.LineReadRequest(db.KeyOn(3, "f")), db.Key(db.KeyOn(3, "f"))},
+		"by an option": {db.ReadRequest("a", With("partitionKey", "b")), "b"},
+	} {
+		if got := test.msg.Header["partitionKey"][0]; got != test.want || test.msg.Subject != db.ShardSubject(ShardOf(test.want, db.Shards)) {
+			t.Errorf("%s: the key %q goes to %s, want %q on its own shard", title, got, test.msg.Subject, test.want)
+		}
+	}
+	if shard := ShardOf(db.Key(db.KeyOn(3, "f")), db.Shards); shard != 3 {
+		t.Errorf("a key for shard 3 belongs to shard %d", shard)
 	}
 }
 
@@ -209,7 +233,7 @@ func TestPageRulesAreStrict(t *testing.T) {
 		"object with a third header": {1, 9, []*nats.Msg{{Header: nats.Header{StatusHeader: {"200"}, PositionHeader: {"1"}, "x": {"y"}}}}, false},
 		"object without a status":    {1, 9, []*nats.Msg{{Header: nats.Header{PositionHeader: {"1"}}}}, false},
 	} {
-		rules := NewPageRules((&DB{Shards: 1}).LineReadRequest("bucket", "f", From(test.from), Limit(test.limit)))
+		rules := NewPageRules((&DB{Shards: 1}).LineReadRequest("f", From(test.from), Limit(test.limit)))
 		var err error
 		for i, msg := range test.messages {
 			var complete bool
@@ -271,8 +295,8 @@ func TestGateTreatsRequests(t *testing.T) {
 		gate.intercept(answer, httptest.NewRequest(method, "/bucket/"+key, strings.NewReader("body")), storage)
 		return answer.Code
 	}
-	gate.Treat("PUT", "bucket", "f/0*", 2, Answer(http.StatusTeapot, "x"))
-	gate.Treat("PUT", "bucket", "g", 1, Repeat())
+	gate.Treat("PUT", "f/0*", 2, Answer(http.StatusTeapot, "x"))
+	gate.Treat("PUT", "g", 1, Repeat())
 	for i, step := range []struct {
 		// method and key are the request.
 		method, key string
@@ -287,7 +311,7 @@ func TestGateTreatsRequests(t *testing.T) {
 			t.Errorf("step %d: status %d and %d requests at the storage, want %d and %d", i+1, status, stored, step.status, step.stored)
 		}
 	}
-	if arrived, passed := gate.Arrived("PUT", "bucket", "f/0*"), gate.Passed("PUT", "bucket", "f/03"); arrived != 3 || passed != 1 {
+	if arrived, passed := gate.Arrived("PUT", "f/0*"), gate.Passed("PUT", "f/03"); arrived != 3 || passed != 1 {
 		t.Errorf("%d requests have arrived and %d passed, want 3 and 1", arrived, passed)
 	}
 }

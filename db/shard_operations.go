@@ -80,8 +80,8 @@ func (s *Server) handleShardOperation(shardID uint64, msg *nats.Msg) {
 
 	// The same object always goes to the same worker. That is what keeps two requests
 	// for one object from overlapping and keeps them in arrival order. The worker is not
-	// the shard: it also depends on the bucket, and its hash is internal to this server.
-	queue := s.queues[workerIndex(headers.BucketName, headers.PartitionKey, len(s.queues))]
+	// the shard: its hash is another one, and internal to this server.
+	queue := s.queues[workerIndex(headers.PartitionKey, len(s.queues))]
 	// Counted before the send, because the worker may take the request at once.
 	s.metrics.Queued.Inc()
 	select {
@@ -92,27 +92,21 @@ func (s *Server) handleShardOperation(shardID uint64, msg *nats.Msg) {
 	}
 }
 
-// workerIndex picks the worker for an object with the FNV-1a hash of bucket and key.
-// The zero byte between the two keeps ("ab","c") and ("a","bc") apart; it cannot occur in
-// either of them.
+// workerIndex picks the worker for a key with its FNV-1a hash. It is not the hash of the
+// shard, so that the keys of every single shard spread over all workers.
 //
 // params:
-//   - bucketName: The validated bucket name
 //   - key: The normalised partition key
 //   - workerCount: The number of workers, at least 1
 //
 // return:
 //   - int: An index in [0, workerCount)
-func workerIndex(bucketName, key string, workerCount int) int {
+func workerIndex(key string, workerCount int) int {
 	const (
 		offset = 2166136261
 		prime  = 16777619
 	)
 	hash := uint32(offset)
-	for i := 0; i < len(bucketName); i++ {
-		hash = (hash ^ uint32(bucketName[i])) * prime
-	}
-	hash *= prime // the zero separator: x ^ 0 == x
 	for i := 0; i < len(key); i++ {
 		hash = (hash ^ uint32(key[i])) * prime
 	}
@@ -159,13 +153,15 @@ func classifyStorageError(err error) (result string, status int, description str
 	case err == nil:
 		return metrics.ResultOK, SuccessCode, ""
 	case errors.Is(err, blob.ErrNotFound):
-		return metrics.ResultNotFound, ErrorCodeNotFound, "object or bucket does not exist"
+		return metrics.ResultNotFound, ErrorCodeNotFound, "object does not exist"
 	case errors.Is(err, blob.ErrAlreadyExists):
 		return metrics.ResultAlreadyExists, ErrorCodeConflict, "object already exists"
 	case errors.Is(err, blob.ErrTooLarge):
 		return metrics.ResultTooLarge, ErrorCodeTooLarge, "object is too large for one reply"
 	case errors.Is(err, blob.ErrAccessDenied):
-		return metrics.ResultAccessDenied, ErrorCodeForbidden, "access to this bucket or object is denied"
+		return metrics.ResultAccessDenied, ErrorCodeInternalServerError, storeProblem
+	case isStoreProblem(err):
+		return metrics.ResultError, ErrorCodeInternalServerError, storeProblem
 	case errors.Is(err, blob.ErrInvalidName):
 		return metrics.ResultInvalidName, ErrorCodeBadRequest, "invalid 'partitionKey' header: the object store does not accept this key"
 	case errors.Is(err, blob.ErrUnavailable):
@@ -175,22 +171,29 @@ func classifyStorageError(err error) (result string, status int, description str
 	}
 }
 
+// storeProblem is the text for the client when the object store does not let this server
+// use its bucket. The client can do nothing about it, and the log has the cause.
+const storeProblem = "the server has a problem with its object store, the cause is in the server log"
+
+// isStoreProblem reports whether a storage error means that the object store does not let
+// this server use its bucket at all: the bucket is missing, the access is denied or the
+// credentials are refused. No client has caused that and none can change it.
+func isStoreProblem(err error) bool {
+	return errors.Is(err, blob.ErrBucketNotFound) || errors.Is(err, blob.ErrAccessDenied) ||
+		errors.Is(err, blob.ErrCredentialsRefused)
+}
+
 // logStorageFailure writes the full storage error to the log, where the details that are
 // kept from the client can be found. Outcomes a client can cause at will (invalid name,
 // not found, already exists, too large) are logged at debug level so they cannot flood
-// the log. A denied access is a warning: a client can cause it at will too, but it
-// can also mean that the policy of the storage key is wrong.
+// the log. Everything else is an error somebody has to look at.
 func logStorageFailure(req request, status int, err error, message string) {
 	level := zerolog.DebugLevel
-	switch {
-	case status >= ErrorCodeInternalServerError:
+	if status >= ErrorCodeInternalServerError {
 		level = zerolog.ErrorLevel
-	case status == ErrorCodeForbidden:
-		level = zerolog.WarnLevel
 	}
 	log.WithLevel(level).Err(err).
 		Str("subject", req.msg.Subject).
-		Str("bucketName", req.headers.BucketName).
 		Str("partitionKey", req.headers.PartitionKey).
 		Int("status", status).
 		Msg(message)

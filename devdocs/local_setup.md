@@ -166,7 +166,8 @@ podman compose logs nimbusdb storage-setup
 ```
 
 **NimbusDb exits right after the start**<br />
-The last log line says why. Usually a setting is invalid, or NATS or MinIO cannot be reached.
+The last log line says why. Usually a setting is invalid, NATS cannot be reached, or MinIO refuses the bucket
+in `blob.bucket`.
 
 **`nats` answers "no responders"**<br />
 No server is running, the subject prefix is different, or the shard id is not below the shard count (16 unless you set

@@ -63,29 +63,29 @@ func connect(t testing.TB, url string, opts ...nats.Option) *nats.Conn {
 type fakeStore struct {
 	// mu guards the fields below.
 	mu sync.Mutex
-	// objects maps "bucket/file" to content.
+	// objects maps a file name to content.
 	objects map[string][]byte
-	// attempts maps "bucket/file" to the attempt id the object was created with.
+	// attempts maps a file name to the attempt id the object was created with.
 	attempts map[string]string
-	// etags maps "bucket/file" to the etag of the object. Every write gives a new one.
+	// etags maps a file name to the etag of the object. Every write gives a new one.
 	etags map[string]string
 	// stored counts the writes that were carried out. The etags are made from it.
 	stored int
-	// calls lists every call in the order they began, as "operation bucket/file".
+	// calls lists every call in the order they began, as "operation file".
 	calls []string
-	// active counts the running calls per "bucket/file".
+	// active counts the running calls per file.
 	active map[string]int
 	// overlaps counts calls that began while another call for the same object ran.
 	overlaps int
 	// running and maxRunning count calls for all objects together.
 	running, maxRunning int
-	// writes lists every completed write in order, as "bucket/file=content".
+	// writes lists every completed write in order, as "file=content".
 	writes []string
 	// lastMaxSize is the size limit of the latest Read.
 	lastMaxSize int64
 	// hook, if set, runs at the start of every call, outside the lock.
 	// A non-nil error is returned as the result of the call.
-	hook func(ctx context.Context, operation, bucketName, fileName string) error
+	hook func(ctx context.Context, operation, fileName string) error
 	// lose, if set, selects calls that are carried out although the caller gets
 	// blob.ErrUnavailable: the answer of the object store was lost on the way.
 	lose func(operation, key string) bool
@@ -102,8 +102,7 @@ func newFakeStore() *fakeStore {
 }
 
 // begin records the start of a call and runs the hook.
-func (f *fakeStore) begin(ctx context.Context, operation, bucketName, fileName string) error {
-	key := bucketName + "/" + fileName
+func (f *fakeStore) begin(ctx context.Context, operation, key string) error {
 	f.mu.Lock()
 	f.calls = append(f.calls, operation+" "+key)
 	if f.active[key] > 0 {
@@ -122,19 +121,19 @@ func (f *fakeStore) begin(ctx context.Context, operation, bucketName, fileName s
 		f.mu.Unlock()
 	}()
 	if hook != nil {
-		return hook(ctx, operation, bucketName, fileName)
+		return hook(ctx, operation, key)
 	}
 	return nil
 }
 
-func (f *fakeStore) Read(ctx context.Context, bucketName, fileName string, maxSize int64) ([]byte, error) {
-	if err := f.begin(ctx, "read", bucketName, fileName); err != nil {
+func (f *fakeStore) Read(ctx context.Context, fileName string, maxSize int64) ([]byte, error) {
+	if err := f.begin(ctx, "read", fileName); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lastMaxSize = maxSize
-	data, ok := f.objects[bucketName+"/"+fileName]
+	data, ok := f.objects[fileName]
 	if !ok {
 		return nil, fmt.Errorf("%w: fake", blob.ErrNotFound)
 	}
@@ -144,33 +143,33 @@ func (f *fakeStore) Read(ctx context.Context, bucketName, fileName string, maxSi
 	return data, nil
 }
 
-func (f *fakeStore) ReadWithETag(ctx context.Context, bucketName, fileName string, maxSize int64) ([]byte, string, error) {
-	data, err := f.Read(ctx, bucketName, fileName, maxSize)
+func (f *fakeStore) ReadWithETag(ctx context.Context, fileName string, maxSize int64) ([]byte, string, error) {
+	data, err := f.Read(ctx, fileName, maxSize)
 	if err != nil {
 		return nil, "", err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return data, f.etags[bucketName+"/"+fileName], nil
+	return data, f.etags[fileName], nil
 }
 
-func (f *fakeStore) Head(ctx context.Context, bucketName, fileName string) (string, error) {
-	if err := f.begin(ctx, "head", bucketName, fileName); err != nil {
+func (f *fakeStore) Head(ctx context.Context, fileName string) (string, error) {
+	if err := f.begin(ctx, "head", fileName); err != nil {
 		return "", err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, exists := f.objects[bucketName+"/"+fileName]; !exists {
+	if _, exists := f.objects[fileName]; !exists {
 		return "", fmt.Errorf("%w: fake", blob.ErrNotFound)
 	}
-	return f.attempts[bucketName+"/"+fileName], nil
+	return f.attempts[fileName], nil
 }
 
-func (f *fakeStore) Create(ctx context.Context, bucketName, fileName string, data []byte, attempt string) error {
-	if err := f.begin(ctx, "create", bucketName, fileName); err != nil {
+func (f *fakeStore) Create(ctx context.Context, fileName string, data []byte, attempt string) error {
+	if err := f.begin(ctx, "create", fileName); err != nil {
 		return err
 	}
-	key := bucketName + "/" + fileName
+	key := fileName
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.repeat != nil && f.repeat(key) {
@@ -202,11 +201,11 @@ func (f *fakeStore) storeLocked(key string, data []byte) {
 	f.writes = append(f.writes, key+"="+string(data))
 }
 
-func (f *fakeStore) Replace(ctx context.Context, bucketName, fileName string, data []byte, etag string) (string, error) {
-	if err := f.begin(ctx, "replace", bucketName, fileName); err != nil {
+func (f *fakeStore) Replace(ctx context.Context, fileName string, data []byte, etag string) (string, error) {
+	if err := f.begin(ctx, "replace", fileName); err != nil {
 		return "", err
 	}
-	key := bucketName + "/" + fileName
+	key := fileName
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.etags[key] != etag {
@@ -216,26 +215,26 @@ func (f *fakeStore) Replace(ctx context.Context, bucketName, fileName string, da
 	return f.etags[key], f.answer("replace", key)
 }
 
-func (f *fakeStore) Write(ctx context.Context, bucketName, fileName string, data []byte) error {
-	if err := f.begin(ctx, "write", bucketName, fileName); err != nil {
+func (f *fakeStore) Write(ctx context.Context, fileName string, data []byte) error {
+	if err := f.begin(ctx, "write", fileName); err != nil {
 		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.storeLocked(bucketName+"/"+fileName, data)
-	return f.answer("write", bucketName+"/"+fileName)
+	f.storeLocked(fileName, data)
+	return f.answer("write", fileName)
 }
 
-func (f *fakeStore) WriteIfAbsent(ctx context.Context, bucketName, fileName string, data []byte) error {
-	if err := f.begin(ctx, "write_if_absent", bucketName, fileName); err != nil {
+func (f *fakeStore) WriteIfAbsent(ctx context.Context, fileName string, data []byte) error {
+	if err := f.begin(ctx, "write_if_absent", fileName); err != nil {
 		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.createLocked(bucketName+"/"+fileName, data, "") {
+	if !f.createLocked(fileName, data, "") {
 		return fmt.Errorf("%w: fake", blob.ErrAlreadyExists)
 	}
-	return f.answer("write_if_absent", bucketName+"/"+fileName)
+	return f.answer("write_if_absent", fileName)
 }
 
 // answer returns the result of a call that was carried out: nil, or
@@ -285,7 +284,7 @@ func (f *fakeStore) repeatCreates(repeat func(key string) bool) {
 	f.repeat = repeat
 }
 
-// count returns how many calls of an operation were made for "bucket/file".
+// count returns how many calls of an operation were made, as "operation file".
 func (f *fakeStore) count(call string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -299,7 +298,7 @@ func (f *fakeStore) count(call string) int {
 }
 
 // setHook installs the hook for all following calls.
-func (f *fakeStore) setHook(hook func(ctx context.Context, operation, bucketName, fileName string) error) {
+func (f *fakeStore) setHook(hook func(ctx context.Context, operation, fileName string) error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.hook = hook
@@ -319,19 +318,19 @@ func (f *fakeStore) writeList() []string {
 	return append([]string(nil), f.writes...)
 }
 
-// blockCalls makes every following call report its "operation bucket/file" on entered
+// blockCalls makes every following call report its "operation file" on entered
 // and then wait until release is closed. The context is ignored on purpose.
 func (f *fakeStore) blockCalls() (entered chan string, release chan struct{}) {
 	entered, release = make(chan string, 1000), make(chan struct{})
-	f.setHook(func(_ context.Context, operation, bucketName, fileName string) error {
-		entered <- operation + " " + bucketName + "/" + fileName
+	f.setHook(func(_ context.Context, operation, fileName string) error {
+		entered <- operation + " " + fileName
 		<-release
 		return nil
 	})
 	return entered, release
 }
 
-// object returns the content stored under "bucket/file".
+// object returns the content of a file.
 func (f *fakeStore) object(key string) ([]byte, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -448,12 +447,12 @@ func shardRequest(body string, headers ...string) *nats.Msg {
 
 // writeRequest builds a point write for shard 0.
 func writeRequest(key, body string, headers ...string) *nats.Msg {
-	return shardRequest(body, append([]string{"type", "0", "bucketName", "bucket", "partitionKey", key}, headers...)...)
+	return shardRequest(body, append([]string{"type", "0", "partitionKey", key}, headers...)...)
 }
 
 // readRequest builds a point read for shard 0.
 func readRequest(key string) *nats.Msg {
-	return shardRequest("", "type", "1", "bucketName", "bucket", "partitionKey", key)
+	return shardRequest("", "type", "1", "partitionKey", key)
 }
 
 // request sends a message and waits for the reply.

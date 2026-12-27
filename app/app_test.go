@@ -2,11 +2,13 @@ package app
 
 import (
 	"NimbusDb/configurations"
+	"NimbusDb/internal/s3fake"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -254,16 +256,42 @@ func TestApp_StorageOutageGives503AndStaysReady(t *testing.T) {
 	}
 }
 
-func TestApp_MissingObjectAndBucketGive404(t *testing.T) {
+func TestApp_MissingObjectGives404(t *testing.T) {
 	env := startApp(t, &natsserver.Options{}, nil, Options{})
-
 	if status, _ := env.read("missing"); status != "404" {
 		t.Errorf("read of a missing object = %s, want 404", status)
 	}
-	msg := shardRequest("0", "file", "data")
-	msg.Header.Set("bucketName", "no-such-bucket")
-	if status, _ := env.request(msg); status != "404" {
-		t.Errorf("write to a missing bucket = %s, want 404", status)
+}
+
+// A bucket that is gone is the server's problem. Nobody may be told that an object does
+// not exist or that a line is empty, and the reply does not name the bucket.
+func TestApp_MissingBucketGives500(t *testing.T) {
+	env := startApp(t, &natsserver.Options{}, func(cfg *configurations.Config) { cfg.Blob.Bucket = "the-bucket" }, Options{})
+	if status, _ := env.request(shardRequest("2", "known", "first")); status != "200" {
+		t.Fatalf("line write = %s, want 200", status)
+	}
+	env.s3.DeleteBucket("the-bucket")
+
+	createOnly := shardRequest("0", "file", "data")
+	createOnly.Header.Set("overwrite", "false")
+	farPage := shardRequest("3", "known", "")
+	farPage.Header.Set("from", "9")
+	for name, msg := range map[string]*nats.Msg{
+		"point read":                    shardRequest("1", "file", ""),
+		"point write":                   shardRequest("0", "file", "data"),
+		"create-only write":             createOnly,
+		"write to an unknown line":      shardRequest("2", "unknown", "data"),
+		"read of an unknown line":       shardRequest("3", "unknown", ""),
+		"read of a known line":          shardRequest("3", "known", ""),
+		"read behind the end of a line": farPage,
+	} {
+		status, body := env.request(msg)
+		if status != "500" || !strings.Contains(body, "problem with its object store") || strings.Contains(body, "the-bucket") {
+			t.Errorf("%s = %s %q, want 500 for a problem of the object store without the name of the bucket", name, status, body)
+		}
+	}
+	if status, _ := env.request(shardRequest("2", "known", "second")); status != "500" {
+		t.Errorf("write to a known line = %s, want 500", status)
 	}
 }
 
@@ -338,17 +366,97 @@ func assertNoClients(t *testing.T, server *natsserver.Server) {
 	eventually(t, "the app to close its NATS connection", func() bool { return server.NumClients() == 0 })
 }
 
-func TestNew_FailsWhenObjectStoreIsUnreachable(t *testing.T) {
+// The object store says no: that does not get better by waiting, so the start fails, and
+// the error says which bucket and which setting to look at.
+func TestNew_FailsWhenTheBucketCannotBeUsed(t *testing.T) {
+	tests := map[string]func(fake *s3fake.Server){
+		"no bucket": func(fake *s3fake.Server) { fake.DeleteBucket("bucket") },
+	}
+	for _, code := range []string{"AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch", "InvalidArgument"} {
+		tests[code] = func(fake *s3fake.Server) {
+			fake.Intercept(func(w http.ResponseWriter, _ *http.Request) bool {
+				s3fake.WriteError(w, http.StatusForbidden, code)
+				return true
+			})
+		}
+	}
+	for name, breakStore := range tests {
+		t.Run(name, func(t *testing.T) {
+			server, fake := startNATS(t, 0, &natsserver.Options{}), startS3(t)
+			breakStore(fake)
+
+			_, err := New(t.Context(), testConfig(server.ClientURL(), fake), Options{})
+			if err == nil || !strings.Contains(err.Error(), `"bucket"`) || !strings.Contains(err.Error(), "blob.bucket (BLOB_BUCKET)") {
+				t.Fatalf("New error = %v, want one that names the bucket and the setting", err)
+			}
+			// A denied access has two possible causes, and the error names both
+			hinted := strings.Contains(err.Error(), "s3:GetObject") && strings.Contains(err.Error(), "s3:ListBucket")
+			if hinted != (name == "AccessDenied") {
+				t.Errorf("New error = %v, want both permissions named exactly when the access is denied", err)
+			}
+			assertNoClients(t, server)
+		})
+	}
+}
+
+func TestNew_FailsWhenTheStorageClientCannotBeCreated(t *testing.T) {
 	server := startNATS(t, 0, &natsserver.Options{})
-	fake := startS3(t)
-	cfg := testConfig(server.ClientURL(), fake)
-	fake.Close()
+	cfg := testConfig(server.ClientURL(), startS3(t))
+	cfg.Blob.Endpoint = "localhost/path"
 
 	_, err := New(t.Context(), cfg, Options{})
 	if err == nil || !strings.Contains(err.Error(), "failed to create blob client") {
 		t.Fatalf("New error = %v, want a blob client failure", err)
 	}
 	assertNoClients(t, server)
+}
+
+// Without a clear answer the server starts and says 503 until the object store is back.
+func TestNew_StartsWhileTheObjectStoreIsDown(t *testing.T) {
+	server, fake := startNATS(t, 0, &natsserver.Options{}), startS3(t)
+	var down atomic.Bool
+	down.Store(true)
+	fake.Intercept(func(w http.ResponseWriter, _ *http.Request) bool {
+		if down.Load() {
+			s3fake.WriteError(w, http.StatusServiceUnavailable, "SlowDown")
+		}
+		return down.Load()
+	})
+	env := &environment{t: t, nats: server, s3: fake, cfg: testConfig(server.ClientURL(), fake)}
+	app, err := New(t.Context(), env.cfg, Options{})
+	if err != nil {
+		t.Fatalf("New failed while the object store was down: %v", err)
+	}
+	stopAtEnd(t, app)
+	env.app, env.client = app, connect(t, server.ClientURL())
+
+	if status, _ := env.write("file", "data"); status != "503" {
+		t.Errorf("write while the object store is down = %s, want 503", status)
+	}
+	down.Store(false)
+	if status, _ := env.write("file", "data"); status != "200" {
+		t.Errorf("write after the object store came back = %s, want 200", status)
+	}
+}
+
+// An object store that never answers holds up the start for db.requestTimeout, not longer.
+func TestNew_BucketCheckEndsWithTheRequestTimeout(t *testing.T) {
+	server, fake := startNATS(t, 0, &natsserver.Options{}), startS3(t)
+	fake.Intercept(func(_ http.ResponseWriter, r *http.Request) bool {
+		<-r.Context().Done()
+		return true
+	})
+	cfg := testConfig(server.ClientURL(), fake)
+	cfg.Db.RequestTimeout = 50 * time.Millisecond
+
+	// The test itself gives up later, so that it cannot hang
+	ctx, cancel := context.WithTimeout(t.Context(), testWait)
+	defer cancel()
+	app, err := New(ctx, cfg, Options{})
+	if err != nil || ctx.Err() != nil {
+		t.Fatalf("New error = %v, context error = %v, want a start after the limit of the check", err, ctx.Err())
+	}
+	stopAtEnd(t, app)
 }
 
 func TestNew_FailsWhenASubscriptionIsDenied(t *testing.T) {

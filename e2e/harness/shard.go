@@ -45,7 +45,7 @@ func ShardOf(key string, shards int) int {
 	return int(xxhash.Sum64String(strings.TrimPrefix(key, "/")) % uint64(shards))
 }
 
-// KeyOn returns a key that belongs to a shard.
+// KeyOn returns a key of the test that belongs to a shard.
 //
 // params:
 //   - shard: The shard id, which must exist.
@@ -55,7 +55,7 @@ func ShardOf(key string, shards int) int {
 //   - string: The key, always the same for the same arguments.
 func (db *DB) KeyOn(shard int, name string) string {
 	for number := 0; ; number++ {
-		if key := fmt.Sprintf("%s-%d", name, number); ShardOf(key, db.Shards) == shard {
+		if key := fmt.Sprintf("%s-%d", name, number); ShardOf(db.Key(key), db.Shards) == shard {
 			return key
 		}
 	}

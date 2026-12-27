@@ -38,9 +38,8 @@ func TestShutdownUnderLoadAnswersEverything(t *testing.T) {
 	t.Parallel()
 	server := harness.CalmLab(t).StartServer(harness.Env{"DB_WORKER_COUNT": "2", "DB_WORKER_QUEUE_SIZE": "1000"})
 	db := server.Connect()
-	bucket := db.NewBucket()
 	audit := load.NewAudit(t, db.Conn, 400)
-	ledger := load.NewLedger(bucket, 200, time.Minute)
+	ledger := load.NewLedger(200, time.Minute)
 	sent := 0
 	submit := func(count int) {
 		for range count {
@@ -82,19 +81,18 @@ func TestShutdownForgetsNothingOnTheWay(t *testing.T) {
 	proxy := lab.ProxyNATS()
 	server := lab.StartServer(nil)
 	db := server.Connect()
-	bucket := db.NewBucket()
 	const onTheWay = 200
 	audit := load.NewAudit(t, db.Conn, onTheWay+100*(db.Shards+1))
 
 	proxy.Hold()
 	for i := range onTheWay {
-		audit.MustSubmit(t, db.ReadRequest(bucket, fmt.Sprintf("f%d", i)), nil)
+		audit.MustSubmit(t, db.ReadRequest(fmt.Sprintf("f%d", i)), nil)
 	}
 	if err := db.Conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
 	server.Terminate()
-	waitUntilNobodyListens(t, audit, db, bucket)
+	waitUntilNobodyListens(t, audit, db)
 	if answered := audit.Answered(); answered != 0 {
 		t.Fatalf("%d requests were answered although the proxy holds them, the test proves nothing", answered)
 	}
@@ -123,13 +121,12 @@ func TestDrainingServerIsNotReadyButAlive(t *testing.T) {
 			// Neither limit may end the shutdown while the test is looking. Opening the gate does.
 			server := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "5m", "SHUTDOWN_TIMEOUT": "4m"})
 			db := server.Connect()
-			bucket := db.NewBucket()
-			open := holdOneRequest(t, gate, db, bucket, 100*(db.Shards+1))
+			open := holdOneRequest(t, gate, db, 100*(db.Shards+1))
 
 			server.Signal(signal)
 			server.WaitUntilNotReady(20 * time.Second)
 			// The subscriptions end a moment later. What still arrives until then has to be answered too.
-			waitUntilNobodyListens(t, open, db, bucket)
+			waitUntilNobodyListens(t, open, db)
 			if !db.HTTP.IsAlive() || !db.HTTP.IsNotReady() {
 				t.Error("until the shutdown is complete /health must answer 200 and /ready 503")
 			}
@@ -161,7 +158,7 @@ func TestShutdownHasATimeLimit(t *testing.T) {
 	gate := lab.GateStorage()
 	server := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "5m", "SHUTDOWN_TIMEOUT": "2s"})
 	db := server.Connect()
-	holdOneRequest(t, gate, db, db.NewBucket(), 0)
+	holdOneRequest(t, gate, db, 0)
 
 	server.Terminate()
 	// The default limit is 25 s.
@@ -182,7 +179,7 @@ func TestSecondSignalEndsTheServerAtOnce(t *testing.T) {
 				gate := lab.GateStorage()
 				server := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "5m", "SHUTDOWN_TIMEOUT": "4m"})
 				db := server.Connect()
-				holdOneRequest(t, gate, db, db.NewBucket(), 0)
+				holdOneRequest(t, gate, db, 0)
 
 				server.Signal(first)
 				server.WaitUntilNotReady(20 * time.Second)
@@ -200,13 +197,13 @@ func TestSecondSignalEndsTheServerAtOnce(t *testing.T) {
 
 // waitUntilNobodyListens sends one request to each subject again and again until NATS reports for all of them that nobody is
 // subscribed. The audit needs room for the requests that are not answered yet.
-func waitUntilNobodyListens(t *testing.T, audit *load.Audit, db *harness.DB, bucket string) {
+func waitUntilNobodyListens(t *testing.T, audit *load.Audit, db *harness.DB) {
 	t.Helper()
 	harness.Eventually(t, 20*time.Second, "NATS delivers nothing more on any subject", func() error {
 		before := audit.NoResponder()
 		audit.MustSubmit(t, &nats.Msg{Subject: db.SubjectPrefix + ".config.getShardCount"}, nil)
 		for shard := range db.Shards {
-			audit.MustSubmit(t, db.ReadRequest(bucket, db.KeyOn(shard, "late")), nil)
+			audit.MustSubmit(t, db.ReadRequest(db.KeyOn(shard, "late")), nil)
 		}
 		if err := db.Conn.Flush(); err != nil {
 			return err
@@ -220,12 +217,12 @@ func waitUntilNobodyListens(t *testing.T, audit *load.Audit, db *harness.DB, buc
 
 // holdOneRequest closes the gate to the storage and returns once a read is stuck there. The audit has room for some more
 // requests.
-func holdOneRequest(t *testing.T, gate *harness.Gate, db *harness.DB, bucket string, more int) *load.Audit {
+func holdOneRequest(t *testing.T, gate *harness.Gate, db *harness.DB, more int) *load.Audit {
 	t.Helper()
 	waitForQueues(t, db, 0, 0)
 	gate.Close()
 	audit := load.NewAudit(t, db.Conn, 1+more)
-	audit.MustSubmit(t, db.ReadRequest(bucket, "stuck"), nil)
+	audit.MustSubmit(t, db.ReadRequest("stuck"), nil)
 	harness.Eventually(t, 10*time.Second, "the request is at the storage", func() error {
 		if gate.Waiting() == 0 {
 			return errors.New("it has not arrived")

@@ -3,7 +3,6 @@ package blob
 import (
 	"NimbusDb/configurations"
 	"NimbusDb/internal/s3fake"
-	"context"
 	"testing"
 )
 
@@ -13,6 +12,7 @@ func testConfig(fake *s3fake.Server) *configurations.Config {
 	cfg.Blob.Endpoint = fake.Endpoint()
 	cfg.Blob.AccessKeyID = "test-key"
 	cfg.Blob.SecretAccessKey = "test-secret"
+	cfg.Blob.Bucket = "bucket"
 	cfg.Db.WorkerCount = 4
 	return cfg
 }
@@ -24,7 +24,7 @@ func newTestClient(t *testing.T) (*Client, *s3fake.Server) {
 	t.Cleanup(fake.Close)
 	fake.CreateBucket("bucket")
 
-	client, err := NewClient(context.Background(), testConfig(fake))
+	client, err := NewClient(testConfig(fake))
 	if err != nil {
 		t.Fatalf("NewClient failed: %v", err)
 	}

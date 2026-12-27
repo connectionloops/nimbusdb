@@ -138,12 +138,18 @@ func (s *Server) Accepts(t testing.TB, launch Launch) *DB {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), engineLimit)
 	defer cancel()
-	command, prefix := s.process(ctx, launch, "--detach")
+	// The server has a bucket of its own, like every other one, unless the test chooses one.
+	endpoints := s.endpoints
+	if bucket, chosen := launch.Env["BLOB_BUCKET"]; chosen {
+		endpoints.Bucket = bucket
+	} else {
+		endpoints.Bucket = newStorage(t, endpoints).newBucket()
+	}
+	command, prefix := s.process(ctx, launch, "--detach", "--env", "BLOB_BUCKET="+endpoints.Bucket)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("run the server: %v: %s", err, output)
 	}
 
-	endpoints := s.endpoints
 	endpoints.SubjectPrefix = prefix
 	conn := Dial(t, endpoints)
 	Eventually(t, startLimit, "the server answers", func() error {

@@ -72,6 +72,7 @@ services:
       BLOB_ENDPOINT: storage:9000
       BLOB_ACCESS_KEY_ID: *nimbus-access-key
       BLOB_SECRET_ACCESS_KEY: *nimbus-secret-key
+      BLOB_BUCKET: nimbus-data
       HEALTH_PORT: 8080
       SHARD_COUNT: ${SHARD_COUNT:-}
       LOG_LEVEL: ${LOG_LEVEL:-}

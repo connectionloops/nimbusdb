@@ -20,7 +20,7 @@ func TestWriteThenRead(t *testing.T) {
 	assertReply(t, h.request(writeRequest("dir/file", "some bytes")), SuccessCode, okBody)
 	assertReply(t, h.request(readRequest("dir/file")), SuccessCode, "some bytes")
 
-	if calls := h.store.callList(); len(calls) != 2 || calls[0] != "write bucket/dir/file/0.bin" || calls[1] != "read bucket/dir/file/0.bin" {
+	if calls := h.store.callList(); len(calls) != 2 || calls[0] != "write dir/file/0.bin" || calls[1] != "read dir/file/0.bin" {
 		t.Errorf("store calls = %v", calls)
 	}
 }
@@ -75,8 +75,8 @@ func TestInvalidRequest_Gives400WithoutTouchingStorage(t *testing.T) {
 
 	requests := map[string]*nats.Msg{
 		"no headers":     shardRequest("data"),
-		"unknown type":   shardRequest("", "type", "9", "bucketName", "bucket", "partitionKey", "f"),
-		"bad bucket":     shardRequest("", "type", "0", "bucketName", "BAD", "partitionKey", "f"),
+		"unknown type":   shardRequest("", "type", "9", "partitionKey", "f"),
+		"no key":         shardRequest("", "type", "0", "bucketName", "my-bucket"),
 		"bad key":        writeRequest("a/../b", "data"),
 		"trailing slash": readRequest("a/"),
 		"bad overwrite":  writeRequest("f", "data", "overwrite", "perhaps"),
@@ -140,7 +140,9 @@ func TestStorageErrors_MapToStatusWithoutInternalDetail(t *testing.T) {
 		{"already exists", fmt.Errorf("%w: %s", blob.ErrAlreadyExists, internal), ErrorCodeConflict, "already_exists", "debug"},
 		{"too large", fmt.Errorf("%w: %s", blob.ErrTooLarge, internal), ErrorCodeTooLarge, "too_large", "debug"},
 		{"invalid name", fmt.Errorf("%w: %s", blob.ErrInvalidName, internal), ErrorCodeBadRequest, "invalid_name", "debug"},
-		{"access denied", fmt.Errorf("%w: %s", blob.ErrAccessDenied, internal), ErrorCodeForbidden, "access_denied", "warn"},
+		{"access denied", fmt.Errorf("%w: %s", blob.ErrAccessDenied, internal), ErrorCodeInternalServerError, "access_denied", "error"},
+		{"no bucket", fmt.Errorf("%w: %s", blob.ErrBucketNotFound, internal), ErrorCodeInternalServerError, "error", "error"},
+		{"credentials refused", fmt.Errorf("%w: %s", blob.ErrCredentialsRefused, internal), ErrorCodeInternalServerError, "error", "error"},
 		{"unavailable", fmt.Errorf("%w: %s", blob.ErrUnavailable, internal), ErrorCodeUnavailable, "unavailable", "error"},
 		{"anything else", errors.New(internal), ErrorCodeInternalServerError, "error", "error"},
 	}
@@ -148,7 +150,7 @@ func TestStorageErrors_MapToStatusWithoutInternalDetail(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			logged := captureLog(t)
 			h := startHarness(t, nil)
-			h.store.setHook(func(context.Context, string, string, string) error { return tt.err })
+			h.store.setHook(func(context.Context, string, string) error { return tt.err })
 
 			replies := []*nats.Msg{
 				h.request(readRequest("key")),
@@ -157,7 +159,7 @@ func TestStorageErrors_MapToStatusWithoutInternalDetail(t *testing.T) {
 			}
 			for _, reply := range replies {
 				assertReply(t, reply, tt.wantStatus, "")
-				for _, secret := range []string{"minio", "10.0.0.7", "9000", "http", "dial", "refused", "bucket/key"} {
+				for _, secret := range []string{"minio", "10.0.0.7", "9000", "http", "dial", "refused", "bucket", "denied"} {
 					if strings.Contains(string(reply.Data), secret) {
 						t.Errorf("reply %q leaks %q", reply.Data, secret)
 					}
@@ -214,7 +216,7 @@ func TestFullQueue_Gives503Immediately(t *testing.T) {
 	for _, await := range queued {
 		assertReply(t, await(), SuccessCode, okBody)
 	}
-	if _, exists := h.store.object("bucket/d/0.bin"); exists {
+	if _, exists := h.store.object("d/0.bin"); exists {
 		t.Error("the refused write reached storage")
 	}
 
@@ -243,8 +245,8 @@ func TestSameObject_WithAndWithoutLeadingSlashNeverOverlaps(t *testing.T) {
 	assertReply(t, first(), SuccessCode, okBody)
 	assertReply(t, second(), SuccessCode, okBody)
 
-	if calls := h.store.callList(); len(calls) != 2 || calls[0] != "write bucket/dir/a/0.bin" || calls[1] != "write bucket/dir/a/0.bin" {
-		t.Errorf("store calls = %v, want two writes of bucket/dir/a/0.bin", calls)
+	if calls := h.store.callList(); len(calls) != 2 || calls[0] != "write dir/a/0.bin" || calls[1] != "write dir/a/0.bin" {
+		t.Errorf("store calls = %v, want two writes of dir/a/0.bin", calls)
 	}
 	if h.store.overlaps != 0 {
 		t.Errorf("%d storage calls for the same object overlapped", h.store.overlaps)
@@ -269,7 +271,7 @@ func TestSameObject_RequestsRunInArrivalOrder(t *testing.T) {
 		replies = append(replies, h.send(writeRequest(name, fmt.Sprint(i))))
 		// Traffic for other objects keeps the other workers busy at the same time.
 		replies = append(replies, h.send(writeRequest(fmt.Sprintf("other-%d", i%16), "x")))
-		want = append(want, "bucket/obj/0.bin="+fmt.Sprint(i))
+		want = append(want, "obj/0.bin="+fmt.Sprint(i))
 	}
 	for _, await := range replies {
 		assertReply(t, await(), SuccessCode, okBody)
@@ -277,7 +279,7 @@ func TestSameObject_RequestsRunInArrivalOrder(t *testing.T) {
 
 	var got []string
 	for _, write := range h.store.writeList() {
-		if strings.HasPrefix(write, "bucket/obj/0.bin=") {
+		if strings.HasPrefix(write, "obj/0.bin=") {
 			got = append(got, write)
 		}
 	}
@@ -297,7 +299,7 @@ func differentWorkers(t *testing.T, workerCount int) (string, string) {
 	t.Helper()
 	for i := 1; i < 100; i++ {
 		name := fmt.Sprintf("file-%d", i)
-		if workerIndex("bucket", name, workerCount) != workerIndex("bucket", "file-0", workerCount) {
+		if workerIndex(name, workerCount) != workerIndex("file-0", workerCount) {
 			return "file-0", name
 		}
 	}
@@ -326,11 +328,11 @@ func TestDifferentObjects_RunInParallel(t *testing.T) {
 func TestWorkerIndex(t *testing.T) {
 	seen := make(map[int]bool)
 	for i := 0; i < 1000; i++ {
-		index := workerIndex("bucket", fmt.Sprintf("file-%d", i), 8)
+		index := workerIndex(fmt.Sprintf("file-%d", i), 8)
 		if index < 0 || index >= 8 {
 			t.Fatalf("workerIndex = %d, outside [0, 8)", index)
 		}
-		if index != workerIndex("bucket", fmt.Sprintf("file-%d", i), 8) {
+		if index != workerIndex(fmt.Sprintf("file-%d", i), 8) {
 			t.Fatal("workerIndex is not stable")
 		}
 		seen[index] = true
@@ -338,23 +340,18 @@ func TestWorkerIndex(t *testing.T) {
 	if len(seen) != 8 {
 		t.Errorf("1000 names used only %d of 8 workers", len(seen))
 	}
-	if workerIndex("bucket", "any", 1) != 0 {
+	if workerIndex("any", 1) != 0 {
 		t.Error("with one worker the index must be 0")
 	}
-	// The same key in another bucket is another object.
-	different := 0
-	for i := 0; i < 100; i++ {
-		name := fmt.Sprintf("file-%d", i)
-		if workerIndex("bucket-a", name, 1<<20) != workerIndex("bucket-b", name, 1<<20) {
-			different++
-		}
-		// Bucket and file must not simply be glued together.
-		if workerIndex("ab", "c"+name, 1<<20) != workerIndex("abc", name, 1<<20) {
-			different++
+	// The keys of one shard must not end up at a few of the workers
+	ofOneShard := make(map[int]bool)
+	for i := range 2000 {
+		if key := fmt.Sprintf("file-%d", i); ShardOf(key, 16) == 3 {
+			ofOneShard[workerIndex(key, 16)] = true
 		}
 	}
-	if different < 190 {
-		t.Errorf("only %d of 200 name pairs got different workers", different)
+	if len(ofOneShard) != 16 {
+		t.Errorf("the keys of one shard used only %d of 16 workers", len(ofOneShard))
 	}
 }
 
@@ -385,7 +382,7 @@ func TestExpiredRequest_Gives503WithoutTouchingStorage(t *testing.T) {
 	assertReply(t, lateRead(), ErrorCodeUnavailable, "")
 	assertReply(t, onTime(), SuccessCode, okBody)
 
-	if calls := strings.Join(h.store.callList(), ","); calls != "write bucket/a/0.bin,write bucket/c/0.bin" {
+	if calls := strings.Join(h.store.callList(), ","); calls != "write a/0.bin,write c/0.bin" {
 		t.Errorf("store calls = %q, want only the requests that were on time", calls)
 	}
 	// The duration of a request counts from its receipt, so the late ones took a minute.
@@ -397,7 +394,7 @@ func TestRequestTimeout_LimitsStorageCalls(t *testing.T) {
 	h := startHarness(t, func(cfg *configurations.Config) { cfg.Db.RequestTimeout = 50 * time.Millisecond })
 	sent := time.Now()
 	deadlines := make(chan time.Time, 1)
-	h.store.setHook(func(ctx context.Context, _, _, _ string) error {
+	h.store.setHook(func(ctx context.Context, _, _ string) error {
 		deadline, _ := ctx.Deadline()
 		deadlines <- deadline
 		<-ctx.Done() // a store that is stuck until the request times out
@@ -415,7 +412,7 @@ func TestRequestTimeout_LimitsStorageCalls(t *testing.T) {
 // A panic while handling one request must not take the worker down with it.
 func TestPanic_Gives500AndWorkerSurvives(t *testing.T) {
 	h := startHarness(t, func(cfg *configurations.Config) { cfg.Db.WorkerCount = 1 })
-	h.store.setHook(func(_ context.Context, _, _, fileName string) error {
+	h.store.setHook(func(_ context.Context, _, fileName string) error {
 		if fileName == "boom/0.bin" {
 			panic("secret panic text")
 		}
@@ -476,8 +473,8 @@ func TestRead_SizeLimitIsMaxPayloadMinusReplyHeader(t *testing.T) {
 	h := newHarnessOn(t, natsURL, nil).start()
 
 	largest := strings.Repeat("x", maxPayload-replyHeaderSize)
-	h.store.objects["bucket/largest/0.bin"] = []byte(largest)
-	h.store.objects["bucket/too-large/0.bin"] = []byte(largest + "x")
+	h.store.objects["largest/0.bin"] = []byte(largest)
+	h.store.objects["too-large/0.bin"] = []byte(largest + "x")
 
 	assertReply(t, h.request(readRequest("largest")), SuccessCode, largest)
 	if h.store.lastMaxSize != maxPayload-int64(replyHeaderSize) {

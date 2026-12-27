@@ -47,6 +47,7 @@ func setEnvironment(t *testing.T, natsURL, blobEndpoint string) string {
 	t.Setenv("BLOB_ENDPOINT", blobEndpoint)
 	t.Setenv("BLOB_ACCESS_KEY_ID", "test-key")
 	t.Setenv("BLOB_SECRET_ACCESS_KEY", "test-secret")
+	t.Setenv("BLOB_BUCKET", "bucket")
 	t.Setenv("HEALTH_PORT", fmt.Sprint(port))
 	t.Setenv("SHARD_COUNT", "2")
 	t.Setenv("LOG_LEVEL", "error")

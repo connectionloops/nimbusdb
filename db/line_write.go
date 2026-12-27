@@ -2,7 +2,6 @@ package db
 
 import (
 	"NimbusDb/blob"
-	"NimbusDb/cache"
 	"NimbusDb/metrics"
 	"context"
 	"crypto/rand"
@@ -42,28 +41,27 @@ func (s *Server) maxLineObjectSize() int64 {
 // return:
 //   - response: Success with the position, or the failure
 func (s *Server) lineWrite(ctx context.Context, req request) response {
-	bucketName, key, data := req.headers.BucketName, req.headers.PartitionKey, req.msg.Data
+	key, data := req.headers.PartitionKey, req.msg.Data
 	if int64(len(data)) > s.maxLineObjectSize() {
 		return failure(ErrorCodeTooLarge, "object is too large for a line: it could not be sent back in one reply")
 	}
 
-	state, err := s.lineEnd(ctx, bucketName, key)
+	state, err := s.lineEnd(ctx, key)
 	if err != nil {
 		return s.lineFailure(req, err, "Failed to find the end of the line")
 	}
 
 	// The attempt id marks the file as created by this request and by nothing else.
 	attempt := rand.Text()
-	cacheKey := cache.Key{Bucket: bucketName, Name: key}
 	for taken := 0; ; {
 		position := state.last + 1
-		created, err := s.createLineObject(ctx, bucketName, key, position, data, attempt)
+		created, err := s.createLineObject(ctx, key, position, data, attempt)
 		if err != nil {
 			return s.lineWriteFailure(req, err)
 		}
 		if created {
 			state.last = position
-			s.lines.Set(cacheKey, state)
+			s.lines.Set(key, state)
 			s.metrics.ObservePayload(metrics.OperationLineWrite, len(data))
 			return response{
 				status:   SuccessCode,
@@ -79,12 +77,12 @@ func (s *Server) lineWrite(ctx context.Context, req request) response {
 		if taken >= 2 {
 			// Two in a row: this server is far behind. Walking to the end one file at
 			// a time could take longer than the request has.
-			state.last, err = s.searchEnd(ctx, bucketName, key, position)
+			state.last, err = s.searchEnd(ctx, key, position)
 			if err != nil {
 				return s.lineFailure(req, err, "Failed to find the end of the line")
 			}
 		}
-		s.lines.Set(cacheKey, state)
+		s.lines.Set(key, state)
 	}
 }
 
@@ -99,15 +97,15 @@ func (s *Server) lineWrite(ctx context.Context, req request) response {
 //   - bool: True if the file at the position is now the object of this request,
 //     false if the position is taken by another object
 //   - error: A typed error of package blob if neither is known for sure
-func (s *Server) createLineObject(ctx context.Context, bucketName, key string, position int64, data []byte, attempt string) (bool, error) {
+func (s *Server) createLineObject(ctx context.Context, key string, position int64, data []byte, attempt string) (bool, error) {
 	started := s.now()
-	err := s.store.Create(ctx, bucketName, lineObject(key, position), data, attempt)
+	err := s.store.Create(ctx, lineObject(key, position), data, attempt)
 	s.observeStorage(metrics.StorageCreate, started, err)
 	if !errors.Is(err, blob.ErrAlreadyExists) {
 		return err == nil, err
 	}
 
-	owner, err := s.headLineObject(ctx, bucketName, key, position)
+	owner, err := s.headLineObject(ctx, key, position)
 	if err != nil {
 		// Whose file it is stays unknown. "Not found" is no better: the file was there a
 		// moment ago. The cause is only text here, so that it is not taken for the outcome.
@@ -117,14 +115,12 @@ func (s *Server) createLineObject(ctx context.Context, bucketName, key string, p
 }
 
 // lineWriteFailure builds the response for a line write whose file was not created
-// for sure. A missing bucket, a denied access and a key the object store refuses are
-// definite answers: nothing was written. After everything else the object may or may
-// not be in the line, now or later, and the client is told so.
+// for sure. A key the object store refuses is the fault of the client, and an object
+// store that does not let this server use its bucket needs its operator. After everything
+// else the object may or may not be in the line, now or later, and the client is told so.
 func (s *Server) lineWriteFailure(req request, err error) response {
 	_, status, description := classifyStorageError(err)
-	switch status {
-	case ErrorCodeNotFound, ErrorCodeForbidden, ErrorCodeBadRequest:
-	default:
+	if !errors.Is(err, blob.ErrInvalidName) && !isStoreProblem(err) {
 		status = ErrorCodeUnavailable
 		description = "storage gave no definite answer: the object may or may not have been added to the line"
 	}
