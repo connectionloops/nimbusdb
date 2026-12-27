@@ -204,7 +204,7 @@ accept 503 or start a server with more readers. The same goes for requests for o
 | `db.lineReaders`, `db.maxConcurrentReads`, `db.pointCacheMb`, `db.manifestCacheMb` | `TestEverySettingHasAnEffect`, `TestPointCacheOff`, `TestPointCacheBudget`, `TestManyLinesInASmallManifestCache` |
 | `nats.url`: several URLs, a scheme that is left out, except with credentials from the second on | `TestValidSettingsAreAccepted`, `TestInvalidSettingsFailStartup`, `TestSpecialCharactersInTheNATSLogin` |
 | `nats.subjectPrefix`: ASCII letters, digits, `_`, `-`, `:`, single dots | `TestInvalidSettingsFailStartup`, `TestTwoDatabases` |
-| `blob.bucket`: required, and what the strict S3 rules forbid is refused | `TestInvalidSettingsFailStartup` |
+| `blob.bucket`: required, and what the strict S3 rules forbid is refused, whatever the storage says | `TestInvalidBucketNamesFailStartup` |
 | `blob.bucket`: everything that is allowed works, such as 3 or 63 characters, a digit first, dots, hyphens | `TestValidBucketNames` |
 | Deployments with their own prefix and bucket do not see each other | `TestTwoDatabases` |
 

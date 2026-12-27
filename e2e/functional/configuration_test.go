@@ -23,12 +23,9 @@ func TestInvalidSettingsFailStartup(t *testing.T) {
 	// The same call without changes works, so each failure below is due to the one setting it changes.
 	server.Accepts(t, harness.Launch{})
 	for name, values := range map[string][]string{
-		"SHARD_COUNT": {"0", "257", "65537", "-1", "many", "3.0"},
-		"HEALTH_PORT": {"0", "65536"},
-		"LOG_LEVEL":   {"loud", "fatal", "panic", "1"},
-		"BLOB_BUCKET": {"", "ab", strings.Repeat("a", 64), "Nimbus-data", "nimbus_data", "192.168.1.1", "nimbus..data", "nimbus.-data",
-			"nimbus-.data", "-nimbus", "nimbus-", ".nimbus", "nimbus.", "nimbus/data", "../nimbus", "nimbus data", "nimbüs",
-			"nimbus\x01data", ".minio.sys"},
+		"SHARD_COUNT":            {"0", "257", "65537", "-1", "many", "3.0"},
+		"HEALTH_PORT":            {"0", "65536"},
+		"LOG_LEVEL":              {"loud", "fatal", "panic", "1"},
 		"BLOB_ENDPOINT":          {"", "http://storage:9000", "storage:9000/path"},
 		"BLOB_ACCESS_KEY_ID":     {""},
 		"BLOB_SECRET_ACCESS_KEY": {"", "wrong-secret"},
@@ -100,6 +97,43 @@ func TestValidSettingsAreAccepted(t *testing.T) {
 		t.Run(title, func(t *testing.T) {
 			t.Parallel()
 			server.Accepts(t, harness.Launch{Env: settings})
+		})
+	}
+}
+
+// TestInvalidBucketNamesFailStartup proves that the name is checked against the strict S3 rules, and that a missing one is not
+// replaced by a default. The storage is unreachable here. A server that only asks the storage gets no answer and starts.
+func TestInvalidBucketNamesFailStartup(t *testing.T) {
+	t.Parallel()
+	server := harness.CalmLab(t).StartServer(nil)
+	settings := func(bucket string) harness.Launch {
+		return harness.Launch{Env: harness.Env{"BLOB_BUCKET": bucket, "BLOB_ENDPOINT": "storage:1"}}
+	}
+	server.Accepts(t, settings("nimbus-data"))
+	for title, bucket := range map[string]string{
+		"missing":          "",
+		"two characters":   "ab",
+		"64 characters":    strings.Repeat("a", 64),
+		"upper case":       "Nimbus-data",
+		"underscore":       "nimbus_data",
+		"IP address":       "192.168.1.1",
+		"two dots":         "nimbus..data",
+		"dot and hyphen":   "nimbus.-data",
+		"hyphen and dot":   "nimbus-.data",
+		"starts with dash": "-nimbus",
+		"ends with dash":   "nimbus-",
+		"starts with dot":  ".nimbus",
+		"ends with dot":    "nimbus.",
+		"slash":            "nimbus/data",
+		"traversal":        "../nimbus",
+		"space inside":     "nimbus data",
+		"Unicode":          "nimbüs",
+		"control":          "nimbus\x01data",
+		"storage internal": ".minio.sys",
+	} {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+			server.Refuses(t, settings(bucket))
 		})
 	}
 }

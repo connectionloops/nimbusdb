@@ -77,7 +77,10 @@ func TestTwoDatabases(t *testing.T) {
 func TestUnusableBucketEndsTheStart(t *testing.T) {
 	t.Parallel()
 	lab := harness.CalmLab(t)
-	server := lab.StartServer(nil)
+	// The configuration in the log has the bucket and the setting in it too. So a server that works, and logs only errors, is
+	// the measure: the error has to name them once more.
+	server := lab.StartServer(harness.Env{"LOG_LEVEL": "error"})
+	usual := linesWith(everythingPrinted(server), server.Connect().Bucket)
 	forbidden := lab.NewBucket()
 	lab.AddStorageUser("stranger", "stranger-secret", harness.ObjectPolicy("elsewhere", "s3:*"))
 	for title, settings := range map[string]harness.Env{
@@ -92,16 +95,22 @@ func TestUnusableBucketEndsTheStart(t *testing.T) {
 			if ended.Code != 1 {
 				t.Errorf("exit code %d, want 1", ended.Code)
 			}
-			explained := false
-			for line := range strings.Lines(ended.Stderr) {
-				setting := strings.Contains(line, "blob.bucket") || strings.Contains(line, "BLOB_BUCKET")
-				explained = explained || setting && strings.Contains(line, settings["BLOB_BUCKET"])
-			}
-			if !explained {
-				t.Errorf("no line of the log names both the bucket %s and the setting blob.bucket: %s", settings["BLOB_BUCKET"], ended.Stderr)
+			if linesWith(ended.Output(), settings["BLOB_BUCKET"]) <= usual {
+				t.Errorf("no error names the bucket %s and the setting blob.bucket: %s", settings["BLOB_BUCKET"], ended.Output())
 			}
 		})
 	}
+}
+
+// linesWith counts the lines of a log that name a bucket and the setting for it.
+func linesWith(output, bucket string) int {
+	count := 0
+	for line := range strings.Lines(output) {
+		if strings.Contains(line, bucket) && (strings.Contains(line, "blob.bucket") || strings.Contains(line, "BLOB_BUCKET")) {
+			count++
+		}
+	}
+	return count
 }
 
 // TestMissingObjectsThatLookForbidden lets the storage answer like AWS does when the key may not list the bucket: 403 for an
