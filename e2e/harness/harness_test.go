@@ -106,12 +106,12 @@ func TestLabServesNATSAndStorage(t *testing.T) {
 func TestShardOf(t *testing.T) {
 	for _, vector := range ShardVectors {
 		if vector.Hash%16 != uint64(vector.Mod16) || vector.Hash%10 != uint64(vector.Mod10) || vector.Hash%256 != uint64(vector.Mod256) {
-			t.Errorf("the vector of %q contradicts itself, it was copied wrongly", vector.File)
+			t.Errorf("the vector of %q contradicts itself, it was copied wrongly", vector.Key)
 		}
 		for shards, want := range map[int]int{16: vector.Mod16, 10: vector.Mod10, 256: vector.Mod256} {
-			for _, file := range []string{vector.File, "/" + vector.File} {
-				if got := ShardOf(file, shards); got != want {
-					t.Errorf("%q belongs to shard %d of %d, got %d", file, want, shards, got)
+			for _, key := range []string{vector.Key, "/" + vector.Key} {
+				if got := ShardOf(key, shards); got != want {
+					t.Errorf("%q belongs to shard %d of %d, got %d", key, want, shards, got)
 				}
 			}
 		}
@@ -138,10 +138,10 @@ func TestRequestsGoToTheirShard(t *testing.T) {
 		shard int
 	}{
 		"plain":           {nil, 5},
-		"another file":    {[]Option{With("fileName", "42")}, 1},
-		"first of two":    {[]Option{Repeated("fileName", "42", "a")}, 1},
-		"without a name":  {[]Option{Without("fileName")}, 5},
-		"misspelled name": {[]Option{Renamed("fileName", "filename")}, 5},
+		"another key":     {[]Option{With("partitionKey", "42")}, 1},
+		"first of two":    {[]Option{Repeated("partitionKey", "42", "a")}, 1},
+		"without a key":   {[]Option{Without("partitionKey")}, 5},
+		"misspelled name": {[]Option{Renamed("partitionKey", "partitionkey")}, 5},
 		"chosen shard":    {[]Option{OnShard(77)}, 77},
 		"wrong shard":     {[]Option{OnWrongShard()}, 6},
 	} {
@@ -149,8 +149,8 @@ func TestRequestsGoToTheirShard(t *testing.T) {
 			t.Errorf("%s: the request goes to %s, want shard %d", title, msg.Subject, test.shard)
 		}
 	}
-	if file := db.FileOn(3, "f"); ShardOf(file, db.Shards) != 3 {
-		t.Errorf("%s does not belong to shard 3", file)
+	if key := db.KeyOn(3, "f"); ShardOf(key, db.Shards) != 3 {
+		t.Errorf("%s does not belong to shard 3", key)
 	}
 }
 

@@ -150,7 +150,7 @@ func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 	}
 	// One of these other objects certainly has a worker of its own.
 	for i := range requests {
-		audit.MustSubmit(t, db.ReadRequest(bucket, db.FileOn(harness.ShardOf("one", db.Shards), fmt.Sprintf("other-%d", i))), nil)
+		audit.MustSubmit(t, db.ReadRequest(bucket, db.KeyOn(harness.ShardOf("one", db.Shards), fmt.Sprintf("other-%d", i))), nil)
 	}
 	harness.Eventually(t, 10*time.Second, "other objects of the shard are processed meanwhile", func() error {
 		if waiting := gate.Waiting(); waiting < 2 {

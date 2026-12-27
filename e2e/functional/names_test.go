@@ -7,7 +7,7 @@ import (
 	"nimbusdb-e2e/harness"
 )
 
-// longName returns a valid object name of exactly this many bytes, in path segments that every storage accepts.
+// longName returns a valid key of exactly this many bytes, in path segments that every storage accepts.
 func longName(size int) string {
 	return strings.Repeat("segment/", size/8+1)[:size-1] + "x"
 }
@@ -19,8 +19,8 @@ func longMultiByteName(size int) string {
 	return name + strings.Repeat("x", size-len(name))
 }
 
-// TestValidFileNames proves that unusual but valid names are stored under exactly that key.
-func TestValidFileNames(t *testing.T) {
+// TestValidKeys proves that unusual but valid keys are accepted and stored exactly as they are.
+func TestValidKeys(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
 	bucket := db.NewBucket()
@@ -121,8 +121,8 @@ func refusedOnEveryShard(db *harness.DB, bucket, file string, options ...harness
 	}
 }
 
-// TestInvalidFileNames proves that every forbidden name is refused for reads and writes.
-func TestInvalidFileNames(t *testing.T) {
+// TestInvalidKeys proves that every forbidden key is refused for reads and writes.
+func TestInvalidKeys(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
 	bucket := db.NewBucket()

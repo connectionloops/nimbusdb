@@ -17,8 +17,8 @@ import (
 const (
 	// SuccessCode means the request was carried out (200).
 	SuccessCode = 200
-	// ErrorCodeBadRequest means a header or name is missing or invalid, or the
-	// object store does not accept the name (400).
+	// ErrorCodeBadRequest means a header is missing or invalid, or the object
+	// store does not accept the key (400).
 	ErrorCodeBadRequest = 400
 	// ErrorCodeForbidden means the storage key may not use this bucket or object (403).
 	ErrorCodeForbidden = 403
@@ -39,9 +39,9 @@ const (
 	// It lets a client tell a failure from object data without looking at the body.
 	StatusHeader = "nimbusStatus"
 
-	// maxFileNameLength is the longest file name in bytes. S3 accepts paths of 1024
-	// bytes, and NimbusDb appends a segment of its own to the name, see layout.go.
-	maxFileNameLength = 1000
+	// maxKeyLength is the longest partition key in bytes. S3 accepts paths of 1024
+	// bytes, and NimbusDb appends a segment of its own to the key, see layout.go.
+	maxKeyLength = 1000
 
 	// unknownOperationType marks a request whose type header is missing or not known.
 	unknownOperationType = -1
@@ -55,17 +55,17 @@ var (
 	errInvalidType      = errors.New("invalid 'type' header: must be 0, 1, 2 or 3")
 	errMissingBucket    = errors.New("missing 'bucketName' header")
 	errInvalidBucket    = errors.New("invalid 'bucketName' header: not a valid S3 bucket name")
-	errMissingFile      = errors.New("missing 'fileName' header")
-	errFileBlank        = errors.New("invalid 'fileName' header: consists of white space only")
-	errFileTooLong      = errors.New("invalid 'fileName' header: longer than 1000 bytes")
-	errFileNotUTF8      = errors.New("invalid 'fileName' header: not valid UTF-8")
-	errFileCharacters   = errors.New("invalid 'fileName' header: contains a control character or a backslash")
-	errFileSegments     = errors.New("invalid 'fileName' header: contains an empty, '.' or '..' path segment")
-	errFileReserved     = errors.New("invalid 'fileName' header: 'manifest.json' and digits followed by '.bin' are reserved path segments")
+	errMissingKey       = errors.New("missing 'partitionKey' header")
+	errKeyBlank         = errors.New("invalid 'partitionKey' header: consists of white space only")
+	errKeyTooLong       = errors.New("invalid 'partitionKey' header: longer than 1000 bytes")
+	errKeyNotUTF8       = errors.New("invalid 'partitionKey' header: not valid UTF-8")
+	errKeyCharacters    = errors.New("invalid 'partitionKey' header: contains a control character or a backslash")
+	errKeySegments      = errors.New("invalid 'partitionKey' header: contains an empty, '.' or '..' path segment")
+	errKeyReserved      = errors.New("invalid 'partitionKey' header: 'manifest.json' and digits followed by '.bin' are reserved path segments")
 	errInvalidFrom      = errors.New("invalid 'from' header: must be a position from 1, in plain digits without sign or leading zero")
 	errInvalidLimit     = errors.New("invalid 'limit' header: must be a number from 1 to 1000, in plain digits without sign or leading zero")
 	errInvalidOverwrite = errors.New("invalid 'overwrite' header: must be true or false")
-	errWrongShard       = errors.New("wrong shard for this 'fileName' header: the shard id is XXH64 of the file name, " +
+	errWrongShard       = errors.New("wrong shard for this 'partitionKey' header: the shard id is XXH64 of the key, " +
 		"without its leading slash, modulo the shard count, calculated with unsigned numbers")
 )
 
@@ -117,7 +117,8 @@ func newStatusHeaders() map[int]nats.Header {
 }
 
 // ExtractShardOperationHeaders extracts and validates the headers of a shard operation request.
-// Names are validated here, once, and the returned names are the ones to use from then on.
+// Bucket name and key are validated here, once, and the returned values are the ones to use
+// from then on.
 // Header names are case-sensitive.
 //
 // params:
@@ -153,9 +154,9 @@ func ExtractShardOperationHeaders(msg *nats.Msg) (ShardOperationHeaders, error) 
 	}
 	headers.BucketName = bn
 
-	// --- fileName ---
+	// --- partitionKey ---
 	var err error
-	headers.FileName, err = normaliseFileName(h.Get("fileName"))
+	headers.PartitionKey, err = normaliseKey(h.Get("partitionKey"))
 	if err != nil {
 		return headers, err
 	}
@@ -208,51 +209,51 @@ func parsePosition(text string, missing int64) (int64, bool) {
 	return number, err == nil
 }
 
-// normaliseFileName validates an object name and returns the form used for storage.
+// normaliseKey validates a partition key and returns the form used for storage.
 // One leading slash is removed, because the object store treats "/a" and "a" as the
 // same object and NimbusDb must agree with it when it orders requests per object.
-// Names the object store would reject or silently change are refused here:
-// empty names, names of white space only, invalid UTF-8, more than 1000 bytes, control
+// Keys the object store would reject or silently change are refused here:
+// empty keys, keys of white space only, invalid UTF-8, more than 1000 bytes, control
 // characters, backslashes and empty, "." or ".." path segments (so also "a//b" and a
 // trailing slash). Segments that are names of NimbusDb's own files are refused as well.
 //
 // params:
-//   - name: The value of the fileName header
+//   - key: The value of the partitionKey header
 //
 // return:
-//   - string: The normalised name
-//   - error: The reason the name is not accepted
-func normaliseFileName(name string) (string, error) {
-	name = strings.TrimPrefix(name, "/")
-	if name == "" {
-		return "", errMissingFile
+//   - string: The normalised key
+//   - error: The reason the key is not accepted
+func normaliseKey(key string) (string, error) {
+	key = strings.TrimPrefix(key, "/")
+	if key == "" {
+		return "", errMissingKey
 	}
 	// The storage client takes a name of white space only for an empty one
-	if strings.TrimSpace(name) == "" {
-		return "", errFileBlank
+	if strings.TrimSpace(key) == "" {
+		return "", errKeyBlank
 	}
-	if len(name) > maxFileNameLength {
-		return "", errFileTooLong
+	if len(key) > maxKeyLength {
+		return "", errKeyTooLong
 	}
-	if !utf8.ValidString(name) {
-		return "", errFileNotUTF8
+	if !utf8.ValidString(key) {
+		return "", errKeyNotUTF8
 	}
-	for _, r := range name {
+	for _, r := range key {
 		if unicode.IsControl(r) || r == '\\' {
-			return "", errFileCharacters
+			return "", errKeyCharacters
 		}
 	}
-	for rest, more := name, true; more; {
+	for rest, more := key, true; more; {
 		var segment string
 		segment, rest, more = strings.Cut(rest, "/")
 		if segment == "" || segment == "." || segment == ".." {
-			return "", errFileSegments
+			return "", errKeySegments
 		}
 		if isReservedSegment(segment) {
-			return "", errFileReserved
+			return "", errKeyReserved
 		}
 	}
-	return name, nil
+	return key, nil
 }
 
 // isReservedSegment reports whether a path segment is the name of one of the files

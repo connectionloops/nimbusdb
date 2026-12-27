@@ -66,7 +66,7 @@ const (
 // params:
 //   - ctx: Carries the deadline of the request
 //   - bucketName: The bucket of the line
-//   - key: The normalised file name
+//   - key: The normalised partition key
 //
 // return:
 //   - lineState: last is the hint, 0 if there is none; manifest and etag say how to write the file
@@ -125,12 +125,12 @@ func hintOf(data []byte) int64 {
 //   - req: The line write that has just been answered
 //   - last: The position of the object it added
 func (s *Server) saveManifest(req request, last int64) {
-	bucketName, key := req.headers.BucketName, req.headers.FileName
+	bucketName, key := req.headers.BucketName, req.headers.PartitionKey
 	cacheKey := cache.Key{Bucket: bucketName, Name: key}
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			log.Error().Interface("panic", recovered).Bytes("stack", debug.Stack()).
-				Str("bucketName", bucketName).Str("fileName", key).Msg("Recovered from panic while writing a manifest")
+				Str("bucketName", bucketName).Str("partitionKey", key).Msg("Recovered from panic while writing a manifest")
 			s.metrics.ManifestWriteFailures.Inc()
 			s.lines.Delete(cacheKey)
 		}
@@ -149,7 +149,7 @@ func (s *Server) saveManifest(req request, last int64) {
 	if err != nil {
 		state.manifest, state.etag = manifestUnknown, ""
 		s.metrics.ManifestWriteFailures.Inc()
-		log.Warn().Err(err).Str("bucketName", bucketName).Str("fileName", key).Int64("last", last).
+		log.Warn().Err(err).Str("bucketName", bucketName).Str("partitionKey", key).Int64("last", last).
 			Msg("Failed to write the manifest of a line; it stays a little older")
 	}
 	s.lines.Set(cacheKey, state)

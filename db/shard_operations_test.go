@@ -45,9 +45,9 @@ func TestWriteThenRead_EmptyAndBinaryBodies(t *testing.T) {
 
 func TestEveryShardSubjectIsServed(t *testing.T) {
 	h := startHarness(t, func(cfg *configurations.Config) { cfg.ShardCount = 4 })
-	// One file name for each of the 4 shards
-	for shard, fileName := range []string{"tenant-8", "42", "3f2a9c1e-5b7d-4e8a-9c21-7d4e5f6a8b90", "a"} {
-		msg := writeRequest(fileName, "x")
+	// One key for each of the 4 shards
+	for shard, key := range []string{"tenant-8", "42", "3f2a9c1e-5b7d-4e8a-9c21-7d4e5f6a8b90", "a"} {
+		msg := writeRequest(key, "x")
 		msg.Subject = fmt.Sprintf("nimbus.shards.%d.op", shard)
 		assertReply(t, h.request(msg), SuccessCode, okBody)
 	}
@@ -75,9 +75,9 @@ func TestInvalidRequest_Gives400WithoutTouchingStorage(t *testing.T) {
 
 	requests := map[string]*nats.Msg{
 		"no headers":     shardRequest("data"),
-		"unknown type":   shardRequest("", "type", "9", "bucketName", "bucket", "fileName", "f"),
-		"bad bucket":     shardRequest("", "type", "0", "bucketName", "BAD", "fileName", "f"),
-		"bad file":       writeRequest("a/../b", "data"),
+		"unknown type":   shardRequest("", "type", "9", "bucketName", "bucket", "partitionKey", "f"),
+		"bad bucket":     shardRequest("", "type", "0", "bucketName", "BAD", "partitionKey", "f"),
+		"bad key":        writeRequest("a/../b", "data"),
 		"trailing slash": readRequest("a/"),
 		"bad overwrite":  writeRequest("f", "data", "overwrite", "perhaps"),
 	}
@@ -292,7 +292,7 @@ func TestSameObject_RequestsRunInArrivalOrder(t *testing.T) {
 	}
 }
 
-// differentWorkers returns two file names that are served by different workers.
+// differentWorkers returns two keys that are served by different workers.
 func differentWorkers(t *testing.T, workerCount int) (string, string) {
 	t.Helper()
 	for i := 1; i < 100; i++ {
@@ -341,7 +341,7 @@ func TestWorkerIndex(t *testing.T) {
 	if workerIndex("bucket", "any", 1) != 0 {
 		t.Error("with one worker the index must be 0")
 	}
-	// The same file name in another bucket is another object.
+	// The same key in another bucket is another object.
 	different := 0
 	for i := 0; i < 100; i++ {
 		name := fmt.Sprintf("file-%d", i)

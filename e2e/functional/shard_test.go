@@ -10,12 +10,12 @@ import (
 	"nimbusdb-e2e/harness"
 )
 
-// TestShardVectors sends every documented file name to every shard. Only the documented one may accept it. The shards
+// TestShardVectors sends every documented key to every shard. Only the documented one may accept it. The shards
 // come from the documentation, so nothing is calculated here.
 func TestShardVectors(t *testing.T) {
 	t.Parallel()
-	// The leading slash is not part of the name. With it, the shards would be 15, 3 and 111.
-	vectors := append([]harness.ShardVector{{File: "/visits/42", Mod16: 1, Mod10: 5, Mod256: 97}}, harness.ShardVectors...)
+	// The leading slash is not part of the key. With it, the shards would be 15, 3 and 111.
+	vectors := append([]harness.ShardVector{{Key: "/visits/42", Mod16: 1, Mod10: 5, Mod256: 97}}, harness.ShardVectors...)
 	server := harness.CalmLab(t).StartServer(nil)
 	for shards, documented := range map[int]func(harness.ShardVector) int{
 		16:  func(vector harness.ShardVector) int { return vector.Mod16 },
@@ -25,28 +25,28 @@ func TestShardVectors(t *testing.T) {
 		t.Run(fmt.Sprintf("%d shards", shards), func(t *testing.T) {
 			t.Parallel()
 			db := server.Accepts(t, harness.Launch{Env: harness.Env{"SHARD_COUNT": fmt.Sprint(shards)}})
-			// The bucket is not part of the calculation, so the same name has the same shard in both.
+			// The bucket is not part of the calculation, so the same key has the same shard in both.
 			bucket, other := db.NewBucket(), db.NewBucket()
-			// How many objects each line has. One of the names occurs with and without its slash.
+			// How many objects each line has. One of the keys occurs with and without its slash.
 			written := map[string]int{}
 			for _, vector := range vectors {
-				content, right := []byte(vector.File), documented(vector)
-				db.Write(bucket, vector.File, content, harness.OnShard(right)).IsAcknowledged()
-				db.Write(other, vector.File, []byte("other"), harness.OnShard(right)).IsAcknowledged()
+				content, right := []byte(vector.Key), documented(vector)
+				db.Write(bucket, vector.Key, content, harness.OnShard(right)).IsAcknowledged()
+				db.Write(other, vector.Key, []byte("other"), harness.OnShard(right)).IsAcknowledged()
 				for shard := range shards {
 					if shard != right {
-						db.Read(bucket, vector.File, harness.OnShard(shard)).FailsWith(harness.BadRequest)
-						db.LineRead(bucket, vector.File, harness.OnShard(shard)).FailsWith(harness.BadRequest, 0)
+						db.Read(bucket, vector.Key, harness.OnShard(shard)).FailsWith(harness.BadRequest)
+						db.LineRead(bucket, vector.Key, harness.OnShard(shard)).FailsWith(harness.BadRequest, 0)
 					}
 				}
-				db.Write(bucket, vector.File, []byte("wrong"), harness.OnShard((right+1)%shards)).FailsWith(harness.BadRequest)
-				db.LineWrite(bucket, vector.File, []byte("wrong"), harness.OnShard((right+1)%shards)).FailsWith(harness.BadRequest)
-				line := strings.TrimPrefix(vector.File, "/")
+				db.Write(bucket, vector.Key, []byte("wrong"), harness.OnShard((right+1)%shards)).FailsWith(harness.BadRequest)
+				db.LineWrite(bucket, vector.Key, []byte("wrong"), harness.OnShard((right+1)%shards)).FailsWith(harness.BadRequest)
+				line := strings.TrimPrefix(vector.Key, "/")
 				written[line]++
-				db.LineWrite(bucket, vector.File, []byte("line"), harness.OnShard(right)).IsStoredAt(written[line])
-				db.LineRead(bucket, vector.File, harness.OnShard(right)).EndsWith(written[line]+1, true)
-				db.Read(bucket, vector.File, harness.OnShard(right)).Returns(content)
-				db.Read(other, vector.File, harness.OnShard(right)).Returns([]byte("other"))
+				db.LineWrite(bucket, vector.Key, []byte("line"), harness.OnShard(right)).IsStoredAt(written[line])
+				db.LineRead(bucket, vector.Key, harness.OnShard(right)).EndsWith(written[line]+1, true)
+				db.Read(bucket, vector.Key, harness.OnShard(right)).Returns(content)
+				db.Read(other, vector.Key, harness.OnShard(right)).Returns([]byte("other"))
 			}
 		})
 	}
@@ -59,7 +59,7 @@ func TestNamesAreHashedAsTheyAre(t *testing.T) {
 	db := harness.OpenShared(t)
 	bucket := db.NewBucket()
 	for title, test := range map[string]struct {
-		// sent is the file name, and changed what a server must not turn it into.
+		// sent is the key, and changed what a server must not turn it into.
 		sent, changed string
 	}{
 		"lower case":           {"Tenant-7", "tenant-7"},
@@ -97,13 +97,13 @@ func TestRequestsOnTheWrongShardNeverReachTheStorage(t *testing.T) {
 
 	var text []byte
 	for shard := range db.Shards {
-		file := db.FileOn(shard, "refused")
+		key := db.KeyOn(shard, "refused")
 		for _, reply := range []*harness.Reply{
-			db.Read(bucket, file, harness.OnWrongShard()),
-			db.Write(bucket, file, []byte("x"), harness.OnWrongShard()),
-			db.Write(bucket, file, []byte("x"), harness.OnWrongShard(), harness.CreateOnly()),
-			db.LineWrite(bucket, file, []byte("x"), harness.OnWrongShard()),
-			db.Read(bucket, file, harness.OnWrongShard(), harness.With("type", harness.TypeLineRead)),
+			db.Read(bucket, key, harness.OnWrongShard()),
+			db.Write(bucket, key, []byte("x"), harness.OnWrongShard()),
+			db.Write(bucket, key, []byte("x"), harness.OnWrongShard(), harness.CreateOnly()),
+			db.LineWrite(bucket, key, []byte("x"), harness.OnWrongShard()),
+			db.Read(bucket, key, harness.OnWrongShard(), harness.With("type", harness.TypeLineRead)),
 		} {
 			reply.FailsWith(harness.BadRequest)
 			if text == nil {
@@ -116,23 +116,23 @@ func TestRequestsOnTheWrongShardNeverReachTheStorage(t *testing.T) {
 	}
 	// These take the same way as anything that a refused request left behind, and come after it.
 	for shard := range db.Shards {
-		file := db.FileOn(shard, "accepted")
-		db.Write(bucket, file, []byte("x")).IsAcknowledged()
-		db.Read(bucket, file).Returns([]byte("x"))
-		db.LineWrite(bucket, file, []byte("x")).IsStoredAt(1)
-		db.LineRead(bucket, file).Holds([]byte("x"))
-		if len(gate.Requests(bucket, harness.Point(file))) != 2 {
-			t.Errorf("the gate did not see the write and the read of %s, the test proves nothing", file)
+		key := db.KeyOn(shard, "accepted")
+		db.Write(bucket, key, []byte("x")).IsAcknowledged()
+		db.Read(bucket, key).Returns([]byte("x"))
+		db.LineWrite(bucket, key, []byte("x")).IsStoredAt(1)
+		db.LineRead(bucket, key).Holds([]byte("x"))
+		if len(gate.Requests(bucket, harness.Point(key))) != 2 {
+			t.Errorf("the gate did not see the write and the read of %s, the test proves nothing", key)
 		}
 	}
 	for shard := range db.Shards {
-		file := db.FileOn(shard, "refused")
+		key := db.KeyOn(shard, "refused")
 		// Anything that starts with the name counts, also what does not follow the layout.
-		if requests := gate.Requests(bucket, file+"*"); len(requests) != 0 {
-			t.Errorf("%s: the refused requests led to %v at the storage", file, requests)
+		if requests := gate.Requests(bucket, key+"*"); len(requests) != 0 {
+			t.Errorf("%s: the refused requests led to %v at the storage", key, requests)
 		}
-		db.Storage.IsMissing(bucket, harness.Point(file))
-		db.Storage.HoldsLine(bucket, file)
+		db.Storage.IsMissing(bucket, harness.Point(key))
+		db.Storage.HoldsLine(bucket, key)
 	}
 }
 
@@ -148,7 +148,7 @@ func TestAnotherShardCountAfterARestart(t *testing.T) {
 	db := before.Connect()
 	bucket := db.NewBucket()
 	for _, vector := range harness.ShardVectors {
-		db.Write(bucket, vector.File, []byte("x"), harness.OnShard(vector.Mod16)).IsAcknowledged()
+		db.Write(bucket, vector.Key, []byte("x"), harness.OnShard(vector.Mod16)).IsAcknowledged()
 	}
 	before.Terminate()
 	if code := before.ExitCode(30 * time.Second); code != 0 {
@@ -160,7 +160,7 @@ func TestAnotherShardCountAfterARestart(t *testing.T) {
 		t.Fatalf("the server reports %d shards, want 10", db.Shards)
 	}
 	for _, vector := range harness.ShardVectors {
-		old := db.Read(bucket, vector.File, harness.OnShard(vector.Mod16))
+		old := db.Read(bucket, vector.Key, harness.OnShard(vector.Mod16))
 		switch {
 		case vector.Mod16 >= 10:
 			old.HasNoResponder()
@@ -169,6 +169,6 @@ func TestAnotherShardCountAfterARestart(t *testing.T) {
 		default:
 			old.FailsWith(harness.BadRequest)
 		}
-		db.Read(bucket, vector.File, harness.OnShard(vector.Mod10)).Returns([]byte("x"))
+		db.Read(bucket, vector.Key, harness.OnShard(vector.Mod10)).Returns([]byte("x"))
 	}
 }

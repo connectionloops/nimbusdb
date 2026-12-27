@@ -141,25 +141,25 @@ func stopAtEnd(t *testing.T, app *App) {
 }
 
 // shardRequest builds a request for shard 0 of bucket "bucket".
-func shardRequest(operationType, fileName, body string) *nats.Msg {
+func shardRequest(operationType, key, body string) *nats.Msg {
 	msg := nats.NewMsg("nimbus.shards.0.op")
 	msg.Header.Set("type", operationType)
 	msg.Header.Set("bucketName", "bucket")
-	msg.Header.Set("fileName", fileName)
+	msg.Header.Set("partitionKey", key)
 	msg.Data = []byte(body)
 	return msg
 }
 
 // write sends a point write and returns status header and body of the reply.
-func (env *environment) write(fileName, body string) (string, string) {
+func (env *environment) write(key, body string) (string, string) {
 	env.t.Helper()
-	return env.request(shardRequest("0", fileName, body))
+	return env.request(shardRequest("0", key, body))
 }
 
 // read sends a point read and returns status header and body of the reply.
-func (env *environment) read(fileName string) (string, string) {
+func (env *environment) read(key string) (string, string) {
 	env.t.Helper()
-	return env.request(shardRequest("1", fileName, ""))
+	return env.request(shardRequest("1", key, ""))
 }
 
 // request sends a message and returns status header and body of the reply.

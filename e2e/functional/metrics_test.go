@@ -364,7 +364,7 @@ func TestHostileHeadersStayOutOfMetrics(t *testing.T) {
 	for i := range 50 {
 		junk := fmt.Sprintf("junk-%d\"\\{}", i)
 		db.Send(&nats.Msg{Subject: db.ShardSubject(0), Header: nats.Header{
-			"type": {junk}, "bucketName": {junk}, "fileName": {junk}, "overwrite": {junk},
+			"type": {junk}, "bucketName": {junk}, "partitionKey": {junk}, "overwrite": {junk},
 		}}).FailsWith(harness.BadRequest)
 	}
 	db.HTTP.WaitForMetrics("all requests are counted as unknown", func(metrics harness.Metrics) error {

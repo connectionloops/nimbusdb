@@ -168,8 +168,8 @@ podman run --rm --network nimbusdb_default -v /tmp/e2e:/e2e -w /e2e \
   repeats a request, or lets it arrive long after the server gave up. To try a setting that only has
   to be accepted or refused, use `Server.Accepts` and `Server.Refuses`, which start a second process in a running
   container.
-- A request goes to the shard of its file name, so different names spread over all shards by themselves. `FileOn` finds a
-  name for a certain shard. `OnShard` and `OnWrongShard` send a request elsewhere. A name that must be refused is sent to
+- A request goes to the shard of its key, so different keys spread over all shards by themselves. `KeyOn` finds a key for a
+  certain shard. `OnShard` and `OnWrongShard` send a request elsewhere. A key that must be refused is sent to
   every shard, because on a single one the shard alone could be the reason for the 400.
 - Labs wait for NATS and storage from outside, over their own protocols. The storage image has no shell or tools, so
   nothing may be run inside it.

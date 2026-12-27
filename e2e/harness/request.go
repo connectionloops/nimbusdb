@@ -90,38 +90,38 @@ func (db *DB) ShardSubject(shard int) string {
 //
 // params:
 //   - bucket: The bucketName header.
-//   - file: The fileName header.
+//   - key: The partitionKey header.
 //   - body: The bytes to store.
 //   - options: Changes to the plain request.
 //
 // return:
 //   - *nats.Msg: The request message.
-func (db *DB) WriteRequest(bucket, file string, body []byte, options ...Option) *nats.Msg {
-	return db.request(TypeWrite, bucket, file, body, options)
+func (db *DB) WriteRequest(bucket, key string, body []byte, options ...Option) *nats.Msg {
+	return db.request(TypeWrite, bucket, key, body, options)
 }
 
 // ReadRequest builds a read without sending it.
 //
 // params:
 //   - bucket: The bucketName header.
-//   - file: The fileName header.
+//   - key: The partitionKey header.
 //   - options: Changes to the plain request.
 //
 // return:
 //   - *nats.Msg: The request message.
-func (db *DB) ReadRequest(bucket, file string, options ...Option) *nats.Msg {
-	return db.request(TypeRead, bucket, file, nil, options)
+func (db *DB) ReadRequest(bucket, key string, options ...Option) *nats.Msg {
+	return db.request(TypeRead, bucket, key, nil, options)
 }
 
-// request builds one operation. Without an option that says otherwise it goes to the shard of its file. Header names are
+// request builds one operation. Without an option that says otherwise it goes to the shard of its key. Header names are
 // set directly because nats.Header is case-sensitive and so is the contract.
-func (db *DB) request(kind, bucket, file string, body []byte, options []Option) *nats.Msg {
-	msg := &nats.Msg{Header: nats.Header{"type": {kind}, "bucketName": {bucket}, "fileName": {file}}, Data: body}
+func (db *DB) request(kind, bucket, key string, body []byte, options []Option) *nats.Msg {
+	msg := &nats.Msg{Header: nats.Header{"type": {kind}, "bucketName": {bucket}, "partitionKey": {key}}, Data: body}
 	for _, option := range options {
 		option(db, msg)
 	}
 	if msg.Subject == "" {
-		msg.Subject = db.ShardSubject(db.fileShard(msg, file))
+		msg.Subject = db.ShardSubject(db.keyShard(msg, key))
 	}
 	return msg
 }
@@ -141,10 +141,10 @@ func headerSize(header nats.Header) int {
 //
 // params:
 //   - bucket: The bucket of the write.
-//   - file: The object of the write.
+//   - key: The key of the write.
 //
 // return:
 //   - int: The maximum body size in bytes.
-func (db *DB) LargestWrite(bucket, file string) int {
-	return int(db.Conn.MaxPayload()) - headerSize(db.WriteRequest(bucket, file, nil).Header)
+func (db *DB) LargestWrite(bucket, key string) int {
+	return int(db.Conn.MaxPayload()) - headerSize(db.WriteRequest(bucket, key, nil).Header)
 }

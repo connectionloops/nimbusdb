@@ -45,9 +45,9 @@ type ShardOperationHeaders struct {
 	// LineWrite or LineRead. It is unknownOperationType when the header
 	// is missing or not one of these.
 	OperationType int
-	// FileName is the normalised object name: the "fileName" header without its
+	// PartitionKey is the normalised key: the "partitionKey" header without its
 	// one optional leading slash.
-	FileName string
+	PartitionKey string
 	// BucketName is the validated "bucketName" header.
 	BucketName string
 	// Overwrite is the "overwrite" header. False turns a write into a create-only write.

@@ -112,27 +112,27 @@ func (db *DB) For(t testing.TB) *DB {
 //
 // params:
 //   - bucket: The bucket name.
-//   - file: The object name.
+//   - key: The key of the object.
 //   - body: The bytes to store.
 //   - options: Changes to the plain request.
 //
 // return:
 //   - *Reply: The answer.
-func (db *DB) Write(bucket, file string, body []byte, options ...Option) *Reply {
-	return db.Send(db.WriteRequest(bucket, file, body, options...))
+func (db *DB) Write(bucket, key string, body []byte, options ...Option) *Reply {
+	return db.Send(db.WriteRequest(bucket, key, body, options...))
 }
 
 // Read fetches an object through NimbusDb.
 //
 // params:
 //   - bucket: The bucket name.
-//   - file: The object name.
+//   - key: The key of the object.
 //   - options: Changes to the plain request.
 //
 // return:
 //   - *Reply: The answer.
-func (db *DB) Read(bucket, file string, options ...Option) *Reply {
-	return db.Send(db.ReadRequest(bucket, file, options...))
+func (db *DB) Read(bucket, key string, options ...Option) *Reply {
+	return db.Send(db.ReadRequest(bucket, key, options...))
 }
 
 // Send sends any request, waits for its reply and checks the rules that hold for every reply.
@@ -202,8 +202,8 @@ func (db *DB) NewBucket() string {
 
 // describe names a request in failure messages.
 func describe(msg *nats.Msg) string {
-	return fmt.Sprintf("%s type=%q bucket=%.80q file=%.80q overwrite=%q (%d bytes)", msg.Subject,
-		msg.Header["type"], msg.Header["bucketName"], msg.Header["fileName"], msg.Header["overwrite"], len(msg.Data))
+	return fmt.Sprintf("%s type=%q bucket=%.80q key=%.80q overwrite=%q (%d bytes)", msg.Subject,
+		msg.Header["type"], msg.Header["bucketName"], msg.Header["partitionKey"], msg.Header["overwrite"], len(msg.Data))
 }
 
 // RandomBytes returns bytes that no encoding, trimming or parsing survives unnoticed.

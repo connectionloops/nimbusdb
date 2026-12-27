@@ -29,13 +29,13 @@ accept 503 or start a server with more readers. The same goes for requests for o
 
 | Rule | Test |
 | --- | --- |
-| The shard is the XXH64 (seed 0, unsigned) of the file name modulo shardCount: the documented vectors with 10, 16 and 256 shards | `TestShardVectors`, by the numbers of the documentation. `TestShardOf` in `harness` checks the client of the tests |
-| One leading slash is not part of the name, so both names of an object have the same shard | `TestShardVectors` |
-| The name is hashed as it is: no normalisation, decoding or case folding | `TestNamesAreHashedAsTheyAre` |
-| The bucket is not part of the calculation | `TestShardVectors`: each name in two buckets |
-| A request on the wrong shard is 400, for all four operations | `TestShardVectors`: every name on every shard |
+| The shard is the XXH64 (seed 0, unsigned) of the key modulo shardCount: the documented vectors with 10, 16 and 256 shards | `TestShardVectors`, by the numbers of the documentation. `TestShardOf` in `harness` checks the client of the tests |
+| One leading slash is not part of the key, so both spellings of a key have the same shard | `TestShardVectors` |
+| The key is hashed as it is: no normalisation, decoding or case folding | `TestNamesAreHashedAsTheyAre` |
+| The bucket is not part of the calculation | `TestShardVectors`: each key in two buckets |
+| A request on the wrong shard is 400, for all four operations | `TestShardVectors`: every key on every shard |
 | Such a request touches neither the storage nor a worker | `TestRequestsOnTheWrongShardNeverReachTheStorage`, `TestBusyServerAnswersAtOnce` |
-| Only the file name decides, no other header | `TestUnneededPartsAreIgnored` |
+| Only the key decides, no other header | `TestUnneededPartsAreIgnored` |
 | After a change of shardCount, old shard ids give 400 or "no responders" | `TestAnotherShardCountAfterARestart` |
 
 ### Request headers
@@ -43,14 +43,15 @@ accept 503 or start a server with more readers. The same goes for requests for o
 | Rule | Test |
 | --- | --- |
 | `type` is exactly `0`, `1`, `2` or `3`; any other spelling is 400 | `TestRequiredHeaders` |
-| `type`, `bucketName` and `fileName` are required; empty counts as missing | `TestRequiredHeaders` |
+| `type`, `bucketName` and `partitionKey` are required; empty counts as missing | `TestRequiredHeaders` |
+| The old header `fileName` is unknown: alone it is 400, next to `partitionKey` it is ignored | `TestRequiredHeaders`, `TestUnneededPartsAreIgnored` |
 | Header names are case-sensitive | `TestRequiredHeaders` |
 | The first value of a repeated header counts | `TestFirstOfRepeatedHeadersCounts` |
 | Unknown headers are ignored | `TestUnneededPartsAreIgnored` |
 | `overwrite` is exactly `true` or `false`; missing or empty means `true`; any other spelling is 400 | `TestOverwrite` |
 | A read does not look at `overwrite` | `TestOverwrite` |
 | Line writes ignore `overwrite`; only line reads look at `from` and `limit` | `TestUnneededPartsAreIgnored` |
-| Spaces around a header value, also at the ends of a file name | not tested: NATS libraries trim them on both sides, each in its own way |
+| Spaces around a header value, also at the ends of a key | not tested: NATS libraries trim them on both sides, each in its own way |
 
 ### Names
 
@@ -58,15 +59,15 @@ accept 503 or start a server with more readers. The same goes for requests for o
 | --- | --- |
 | Bucket names follow the strict S3 rules: what is forbidden | `TestInvalidBucketNames` |
 | Bucket names: everything that is allowed works, such as 3 or 63 characters, a digit first, dots, hyphens | `TestValidBucketNames` |
-| One leading slash is removed, for every operation and in the storage | `TestOneLeadingSlashIsIgnored`, `TestValidFileNames` |
-| File names: at most 1000 bytes, and it is bytes that count | `TestInvalidFileNames`, `TestValidFileNames`, `TestEveryRequestIsCounted` (the storage is not even asked) |
-| File names: valid UTF-8, no backslash, no empty, `.` or `..` segment | `TestInvalidFileNames` |
-| File names: no control character, not only white space, by the complete Unicode properties | `TestEveryControlCharacterAndWhiteSpaceIsRefused` (CR and LF cannot travel in a header) |
-| Everything else is allowed and stored under exactly that key | `TestValidFileNames` |
-| No normalisation, decoding or case folding | `TestUnicodeFormsStayDistinct`, `TestValidFileNames`, `TestMissingThings` |
-| No segment may be `manifest.json` or `<digits>.bin`; anything that only looks alike is allowed | `TestInvalidFileNames`, `TestValidFileNames` |
-| Names inside names do not disturb each other, and a listing of the bucket shows every file | `TestKeysInsideKeys` |
-| A name that only the storage refuses is 400 | `TestNamesTheStorageRejects` |
+| One leading slash is removed, for every operation and in the storage | `TestOneLeadingSlashIsIgnored`, `TestValidKeys` |
+| Keys: at most 1000 bytes, and it is bytes that count | `TestInvalidKeys`, `TestValidKeys`, `TestEveryRequestIsCounted` (the storage is not even asked) |
+| Keys: valid UTF-8, no backslash, no empty, `.` or `..` segment | `TestInvalidKeys` |
+| Keys: no control character, not only white space, by the complete Unicode properties | `TestEveryControlCharacterAndWhiteSpaceIsRefused` (CR and LF cannot travel in a header) |
+| Everything else is allowed and stored under exactly this key | `TestValidKeys` |
+| No normalisation, decoding or case folding | `TestUnicodeFormsStayDistinct`, `TestValidKeys`, `TestMissingThings` |
+| No segment may be `manifest.json` or `<digits>.bin`; anything that only looks alike is allowed | `TestInvalidKeys`, `TestValidKeys` |
+| Keys inside keys do not disturb each other, and a listing of the bucket shows every file | `TestKeysInsideKeys` |
+| A key that only the storage refuses is 400 | `TestNamesTheStorageRejects` |
 
 ### Sizes
 
@@ -98,7 +99,7 @@ accept 503 or start a server with more readers. The same goes for requests for o
 | Rule | Test |
 | --- | --- |
 | 200 | `TestWriteThenRead` |
-| 400 for a missing or invalid header, or the wrong shard | `TestRequiredHeaders`, `TestShardVectors`, `TestOverwrite`, `TestInvalidFileNames`, `TestInvalidBucketNames` |
+| 400 for a missing or invalid header, or the wrong shard | `TestRequiredHeaders`, `TestShardVectors`, `TestOverwrite`, `TestInvalidKeys`, `TestInvalidBucketNames` |
 | 403 when the storage key may not do this, for reads, writes and create-only writes | `TestLeastStoragePermissions`, `TestStorageErrors` |
 | 404 for a missing object, and for a missing bucket also on writes | `TestMissingThings` |
 | 500 for a line that is damaged or has a manifest of another format | `TestDamagedLine`, `TestManifestOfAnotherFormat` |
@@ -233,7 +234,7 @@ accept 503 or start a server with more readers. The same goes for requests for o
 | --- | --- |
 | Classic Prometheus text, not OpenMetrics | `TestMetricsAreClassicPrometheusText` |
 | Names, types, labels, label values and buckets | `checkFamilies` in `TestEveryRequestIsCounted` and `TestHostileHeadersStayOutOfMetrics` |
-| Bucket names, file names and error texts are never labels | `TestHostileHeadersStayOutOfMetrics` |
+| Bucket names, keys and error texts are never labels | `TestHostileHeadersStayOutOfMetrics` |
 | The common series exist from the start at zero, also those of the histograms | `TestMetricsBeforeTheFirstRequest` |
 | Each request is counted once, with its operation and status, whether answered, refused or expired | `TestEveryRequestIsCounted`, `TestBusyServerAnswersAtOnce`, `TestExpiredRequestsAreNeverExecuted`, `TestStorageErrors` |
 | The request duration is in seconds and includes the wait in the queue | `TestDurationsAreSeconds`, `TestRequestDurationIncludesTheQueue` |

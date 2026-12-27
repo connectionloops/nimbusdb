@@ -72,7 +72,7 @@ func (s *Server) lineRead(ctx context.Context, req request) response {
 	if req.msg.Reply == "" {
 		return failure(ErrorCodeBadRequest, "a line read needs a reply subject")
 	}
-	state, err := s.lineEnd(ctx, req.headers.BucketName, req.headers.FileName)
+	state, err := s.lineEnd(ctx, req.headers.BucketName, req.headers.PartitionKey)
 	if err != nil {
 		return s.lineFailure(req, err, "Failed to find the end of the line")
 	}
@@ -177,7 +177,7 @@ func (s *Server) startOfPage(ctx context.Context, job lineReadJob) (last int64, 
 	if from <= job.last+1 {
 		return job.last, false, nil
 	}
-	last, err = s.searchEnd(ctx, job.req.headers.BucketName, job.req.headers.FileName, job.last)
+	last, err = s.searchEnd(ctx, job.req.headers.BucketName, job.req.headers.PartitionKey, job.last)
 	return last, from > last+1, err
 }
 
@@ -201,7 +201,7 @@ func (s *Server) startOfPage(ctx context.Context, job lineReadJob) (last int64, 
 // return:
 //   - response: The final message
 func (s *Server) sendObjects(ctx context.Context, p *page, last int64, stopAt time.Time) response {
-	bucketName, key := p.req.headers.BucketName, p.req.headers.FileName
+	bucketName, key := p.req.headers.BucketName, p.req.headers.PartitionKey
 	maxSize := s.maxLineObjectSize()
 	round := make([]fetched, s.cfg.Db.MaxConcurrentReads)
 
@@ -222,7 +222,7 @@ func (s *Server) sendObjects(ctx context.Context, p *page, last int64, stopAt ti
 				p.end = true
 				return p.done()
 			case errors.Is(object.err, blob.ErrNotFound):
-				log.Error().Str("bucketName", bucketName).Str("fileName", key).Int64("position", p.next).Int64("last", last).
+				log.Error().Str("bucketName", bucketName).Str("partitionKey", key).Int64("position", p.next).Int64("last", last).
 					Msg("A line is damaged: an object before its end does not exist")
 				return p.failed(ErrorCodeInternalServerError, "the line is damaged: an object before its end does not exist")
 			case object.err != nil:
@@ -251,7 +251,7 @@ func (s *Server) sendObjects(ctx context.Context, p *page, last int64, stopAt ti
 // params:
 //   - ctx: Carries the deadline of the request
 //   - bucketName: The bucket of the line
-//   - key: The normalised file name
+//   - key: The normalised partition key
 //   - first: The position of the first object
 //   - maxSize: The largest object that fits into a reply
 //   - into: Receives the results; its length is the number of objects to get
@@ -273,7 +273,7 @@ func (s *Server) fetchObject(ctx context.Context, bucketName, key string, positi
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			log.Error().Interface("panic", recovered).Bytes("stack", debug.Stack()).
-				Str("bucketName", bucketName).Str("fileName", key).Int64("position", position).
+				Str("bucketName", bucketName).Str("partitionKey", key).Int64("position", position).
 				Msg("Recovered from panic while fetching a line object")
 			result = fetched{err: errFetchPanic}
 		}

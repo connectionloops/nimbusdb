@@ -306,8 +306,8 @@ func TestLineWrite_StorageAnswers(t *testing.T) {
 			if strings.Contains(string(reply.Data), "storage.internal") {
 				t.Errorf("body = %q, it must not contain the storage error", reply.Data)
 			}
-			if !strings.Contains(logged.String(), `"fileName":"k"`) {
-				t.Errorf("log = %s, want the failure with the file name", logged.String())
+			if !strings.Contains(logged.String(), `"partitionKey":"k"`) {
+				t.Errorf("log = %s, want the failure with the key", logged.String())
 			}
 			// Nothing of the failure stays behind
 			h.store.setHook(nil)

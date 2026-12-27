@@ -152,7 +152,7 @@ func TestPointCache_FailuresAreNotCached(t *testing.T) {
 	h.assertRead("k", "now there", 3)
 }
 
-// The same file name in two buckets is two objects.
+// The same key in two buckets is two objects.
 func TestPointCache_KeepsBucketsApart(t *testing.T) {
 	h := startHarness(t, nil)
 	inOther := func(msg *nats.Msg) *nats.Msg { msg.Header.Set("bucketName", "other"); return msg }

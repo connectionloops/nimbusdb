@@ -34,7 +34,7 @@ func newUncacheableKeys() *uncacheableKeys {
 //
 // params:
 //   - bucketName: The bucket of the key
-//   - key: The normalised file name
+//   - key: The normalised partition key
 //
 // return:
 //   - bool: True if the bit of the key was not set before

@@ -52,7 +52,7 @@ import (
 // return:
 //   - response: Success, or the failure reported by storage
 func (s *Server) pointWrite(ctx context.Context, req request) response {
-	bucketName, key, data := req.headers.BucketName, req.headers.FileName, req.msg.Data
+	bucketName, key, data := req.headers.BucketName, req.headers.PartitionKey, req.msg.Data
 
 	// Rule 2: the entry goes before the write is sent
 	s.points.Delete(cache.Key{Bucket: bucketName, Name: key})
@@ -114,7 +114,7 @@ func isDefinite(err error) bool {
 //   - response: The object, or 413 if it no longer fits into a reply
 //   - bool: False if the object is not cached; the response is then empty
 func (s *Server) cachedPoint(req request) (response, bool) {
-	data, cached := s.points.Get(cache.Key{Bucket: req.headers.BucketName, Name: req.headers.FileName})
+	data, cached := s.points.Get(cache.Key{Bucket: req.headers.BucketName, Name: req.headers.PartitionKey})
 	if !cached {
 		return response{}, false
 	}
@@ -145,7 +145,7 @@ func (s *Server) maxPointSize() int64 {
 // return:
 //   - response: The object data, or the failure reported by storage
 func (s *Server) pointRead(ctx context.Context, req request) response {
-	bucketName, key := req.headers.BucketName, req.headers.FileName
+	bucketName, key := req.headers.BucketName, req.headers.PartitionKey
 
 	started := s.now()
 	data, err := s.store.Read(ctx, bucketName, pointObject(key), s.maxPointSize())

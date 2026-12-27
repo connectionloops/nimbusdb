@@ -73,7 +73,7 @@ func (s *Server) handleShardOperation(shardID uint64, msg *nats.Msg) {
 	// Requests for one object are only ordered when they all arrive on the same shard.
 	// A client that calculates the shard differently would break that order unnoticed,
 	// so its request is refused.
-	if ShardOf(headers.FileName, s.shardCount) != shardID {
+	if ShardOf(headers.PartitionKey, s.shardCount) != shardID {
 		s.reply(req, failure(ErrorCodeBadRequest, errWrongShard.Error()))
 		return
 	}
@@ -81,7 +81,7 @@ func (s *Server) handleShardOperation(shardID uint64, msg *nats.Msg) {
 	// The same object always goes to the same worker. That is what keeps two requests
 	// for one object from overlapping and keeps them in arrival order. The worker is not
 	// the shard: it also depends on the bucket, and its hash is internal to this server.
-	queue := s.queues[workerIndex(headers.BucketName, headers.FileName, len(s.queues))]
+	queue := s.queues[workerIndex(headers.BucketName, headers.PartitionKey, len(s.queues))]
 	// Counted before the send, because the worker may take the request at once.
 	s.metrics.Queued.Inc()
 	select {
@@ -92,18 +92,18 @@ func (s *Server) handleShardOperation(shardID uint64, msg *nats.Msg) {
 	}
 }
 
-// workerIndex picks the worker for an object with the FNV-1a hash of bucket and file name.
+// workerIndex picks the worker for an object with the FNV-1a hash of bucket and key.
 // The zero byte between the two keeps ("ab","c") and ("a","bc") apart; it cannot occur in
-// either name.
+// either of them.
 //
 // params:
 //   - bucketName: The validated bucket name
-//   - fileName: The normalised file name
+//   - key: The normalised partition key
 //   - workerCount: The number of workers, at least 1
 //
 // return:
 //   - int: An index in [0, workerCount)
-func workerIndex(bucketName, fileName string, workerCount int) int {
+func workerIndex(bucketName, key string, workerCount int) int {
 	const (
 		offset = 2166136261
 		prime  = 16777619
@@ -113,8 +113,8 @@ func workerIndex(bucketName, fileName string, workerCount int) int {
 		hash = (hash ^ uint32(bucketName[i])) * prime
 	}
 	hash *= prime // the zero separator: x ^ 0 == x
-	for i := 0; i < len(fileName); i++ {
-		hash = (hash ^ uint32(fileName[i])) * prime
+	for i := 0; i < len(key); i++ {
+		hash = (hash ^ uint32(key[i])) * prime
 	}
 	return int(int64(hash) % int64(workerCount))
 }
@@ -167,7 +167,7 @@ func classifyStorageError(err error) (result string, status int, description str
 	case errors.Is(err, blob.ErrAccessDenied):
 		return metrics.ResultAccessDenied, ErrorCodeForbidden, "access to this bucket or object is denied"
 	case errors.Is(err, blob.ErrInvalidName):
-		return metrics.ResultInvalidName, ErrorCodeBadRequest, "invalid 'fileName' header: the object store does not accept this name"
+		return metrics.ResultInvalidName, ErrorCodeBadRequest, "invalid 'partitionKey' header: the object store does not accept this key"
 	case errors.Is(err, blob.ErrUnavailable):
 		return metrics.ResultUnavailable, ErrorCodeUnavailable, "storage is unavailable or timed out, retry later"
 	default:
@@ -191,7 +191,7 @@ func logStorageFailure(req request, status int, err error, message string) {
 	log.WithLevel(level).Err(err).
 		Str("subject", req.msg.Subject).
 		Str("bucketName", req.headers.BucketName).
-		Str("fileName", req.headers.FileName).
+		Str("partitionKey", req.headers.PartitionKey).
 		Int("status", status).
 		Msg(message)
 }

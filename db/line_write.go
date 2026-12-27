@@ -42,7 +42,7 @@ func (s *Server) maxLineObjectSize() int64 {
 // return:
 //   - response: Success with the position, or the failure
 func (s *Server) lineWrite(ctx context.Context, req request) response {
-	bucketName, key, data := req.headers.BucketName, req.headers.FileName, req.msg.Data
+	bucketName, key, data := req.headers.BucketName, req.headers.PartitionKey, req.msg.Data
 	if int64(len(data)) > s.maxLineObjectSize() {
 		return failure(ErrorCodeTooLarge, "object is too large for a line: it could not be sent back in one reply")
 	}
@@ -117,7 +117,7 @@ func (s *Server) createLineObject(ctx context.Context, bucketName, key string, p
 }
 
 // lineWriteFailure builds the response for a line write whose file was not created
-// for sure. A missing bucket, a denied access and a name the object store refuses are
+// for sure. A missing bucket, a denied access and a key the object store refuses are
 // definite answers: nothing was written. After everything else the object may or may
 // not be in the line, now or later, and the client is told so.
 func (s *Server) lineWriteFailure(req request, err error) response {
