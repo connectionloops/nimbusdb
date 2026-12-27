@@ -154,6 +154,30 @@ func TestRequestsGoToTheirShard(t *testing.T) {
 	}
 }
 
+// TestKeysOfARange covers the prefix of a client: it is in every request, behind the one slash that may come first, and the
+// shard is that of the complete key. Options still send exactly what they say.
+func TestKeysOfARange(t *testing.T) {
+	db := &DB{Endpoints: Endpoints{SubjectPrefix: "p"}, Shards: 10, prefix: "range/"}
+	for title, test := range map[string]struct {
+		// msg is the request, and want the key in it.
+		msg  *nats.Msg
+		want string
+	}{
+		"write":        {db.WriteRequest("a", nil), "range/a"},
+		"read":         {db.ReadRequest("/a"), "/range/a"},
+		"line write":   {db.LineWriteRequest("a/b", nil), "range/a/b"},
+		"line read":    {db.LineReadRequest(db.KeyOn(3, "f")), db.Key(db.KeyOn(3, "f"))},
+		"by an option": {db.ReadRequest("a", With("partitionKey", "b")), "b"},
+	} {
+		if got := test.msg.Header["partitionKey"][0]; got != test.want || test.msg.Subject != db.ShardSubject(ShardOf(test.want, db.Shards)) {
+			t.Errorf("%s: the key %q goes to %s, want %q on its own shard", title, got, test.msg.Subject, test.want)
+		}
+	}
+	if shard := ShardOf(db.Key(db.KeyOn(3, "f")), db.Shards); shard != 3 {
+		t.Errorf("a key for shard 3 belongs to shard %d", shard)
+	}
+}
+
 // object is a message with an object of a line.
 func object(position, body string) *nats.Msg {
 	return &nats.Msg{Header: nats.Header{StatusHeader: {"200"}, PositionHeader: {position}}, Data: []byte(body)}
