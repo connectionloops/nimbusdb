@@ -2,13 +2,13 @@ package db
 
 import (
 	"NimbusDb/blob"
-	"NimbusDb/cache"
 	"NimbusDb/metrics"
 	"context"
 	"encoding/json"
 	"errors"
 	"runtime/debug"
 
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
 
@@ -65,15 +65,14 @@ const (
 //
 // params:
 //   - ctx: Carries the deadline of the request
-//   - bucketName: The bucket of the line
 //   - key: The normalised partition key
 //
 // return:
 //   - lineState: last is the hint, 0 if there is none; manifest and etag say how to write the file
 //   - error: errForeignManifest, or a typed error of package blob
-func (s *Server) readManifest(ctx context.Context, bucketName, key string) (lineState, error) {
+func (s *Server) readManifest(ctx context.Context, key string) (lineState, error) {
 	started := s.now()
-	data, etag, err := s.store.ReadWithETag(ctx, bucketName, manifestObject(key), maxManifestSize)
+	data, etag, err := s.store.ReadWithETag(ctx, manifestObject(key), maxManifestSize)
 	s.observeStorage(metrics.StorageRead, started, err)
 	switch {
 	case errors.Is(err, blob.ErrNotFound):
@@ -125,14 +124,13 @@ func hintOf(data []byte) int64 {
 //   - req: The line write that has just been answered
 //   - last: The position of the object it added
 func (s *Server) saveManifest(req request, last int64) {
-	bucketName, key := req.headers.BucketName, req.headers.PartitionKey
-	cacheKey := cache.Key{Bucket: bucketName, Name: key}
+	key := req.headers.PartitionKey
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			log.Error().Interface("panic", recovered).Bytes("stack", debug.Stack()).
-				Str("bucketName", bucketName).Str("partitionKey", key).Msg("Recovered from panic while writing a manifest")
+				Str("partitionKey", key).Msg("Recovered from panic while writing a manifest")
 			s.metrics.ManifestWriteFailures.Inc()
-			s.lines.Delete(cacheKey)
+			s.lines.Delete(key)
 		}
 	}()
 	// The time of the request still limits the work, so that a storage that does not
@@ -141,18 +139,22 @@ func (s *Server) saveManifest(req request, last int64) {
 	defer cancel()
 
 	// The state can be gone from memory when the cache is full or switched off
-	state, known := s.lines.Get(cacheKey)
+	state, known := s.lines.Get(key)
 	if !known {
 		state = lineState{last: last}
 	}
-	err := s.writeManifest(ctx, bucketName, key, last, &state)
+	err := s.writeManifest(ctx, key, last, &state)
 	if err != nil {
 		state.manifest, state.etag = manifestUnknown, ""
 		s.metrics.ManifestWriteFailures.Inc()
-		log.Warn().Err(err).Str("bucketName", bucketName).Str("partitionKey", key).Int64("last", last).
+		level := zerolog.WarnLevel
+		if isStoreProblem(err) {
+			level = zerolog.ErrorLevel
+		}
+		log.WithLevel(level).Err(err).Str("partitionKey", key).Int64("last", last).
 			Msg("Failed to write the manifest of a line; it stays a little older")
 	}
-	s.lines.Set(cacheKey, state)
+	s.lines.Set(key, state)
 }
 
 // manifestIsAhead reports whether the manifest in the object store is at least as
@@ -171,31 +173,31 @@ func (s *Server) saveManifest(req request, last int64) {
 // return:
 //   - bool: True if the manifest must be left as it is
 //   - error: Why the file the manifest names could not be looked for
-func (s *Server) manifestIsAhead(ctx context.Context, bucketName, key string, hint, last int64) (bool, error) {
+func (s *Server) manifestIsAhead(ctx context.Context, key string, hint, last int64) (bool, error) {
 	if hint <= last {
 		return hint == last, nil
 	}
-	return s.lineObjectExists(ctx, bucketName, key, hint)
+	return s.lineObjectExists(ctx, key, hint)
 }
 
 // writeManifest stores a manifest that names last, and updates what state says about the file.
 //
 // return:
 //   - error: Why the manifest was not written, nil if it was written or did not need to be
-func (s *Server) writeManifest(ctx context.Context, bucketName, key string, last int64, state *lineState) error {
+func (s *Server) writeManifest(ctx context.Context, key string, last int64, state *lineState) error {
 	if state.manifest == manifestUnknown {
-		current, err := s.readManifest(ctx, bucketName, key)
+		current, err := s.readManifest(ctx, key)
 		if err != nil {
 			return err
 		}
 		state.manifest, state.etag = current.manifest, current.etag
-		if ahead, err := s.manifestIsAhead(ctx, bucketName, key, current.last, last); ahead || err != nil {
+		if ahead, err := s.manifestIsAhead(ctx, key, current.last, last); ahead || err != nil {
 			return err
 		}
 	}
 
 	started := s.now()
-	etag, err := s.store.Replace(ctx, bucketName, manifestObject(key), jsonBody(manifest{Format: manifestFormat, Last: last}), state.etag)
+	etag, err := s.store.Replace(ctx, manifestObject(key), jsonBody(manifest{Format: manifestFormat, Last: last}), state.etag)
 	s.observeStorage(metrics.StorageReplace, started, err)
 	if err != nil {
 		return err

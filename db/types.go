@@ -48,8 +48,6 @@ type ShardOperationHeaders struct {
 	// PartitionKey is the normalised key: the "partitionKey" header without its
 	// one optional leading slash.
 	PartitionKey string
-	// BucketName is the validated "bucketName" header.
-	BucketName string
 	// Overwrite is the "overwrite" header. False turns a write into a create-only write.
 	Overwrite bool
 	// From is the "from" header of a line read: the position of the first object of

@@ -59,6 +59,10 @@ type BlobConfig struct {
 	// SecretAccessKey is the secret key. Required, never logged. Env: BLOB_SECRET_ACCESS_KEY.
 	SecretAccessKey string `yaml:"secretAccessKey"`
 
+	// Bucket is the name of the bucket that holds all data of this deployment. It must
+	// exist. Required. Env: BLOB_BUCKET.
+	Bucket string `yaml:"bucket"`
+
 	// UseSSL selects https for the object store connection. Env: BLOB_USE_SSL.
 	UseSSL bool `yaml:"useSSL"`
 }

@@ -23,22 +23,22 @@ func TestPointWrite_IsSentOnce(t *testing.T) {
 	}{
 		{"no answer", "write", nil, blob.ErrUnavailable, ErrorCodeUnavailable},
 		{"unexpected answer", "write", nil, errors.New("unexpected"), ErrorCodeInternalServerError},
-		{"no bucket", "write", nil, blob.ErrNotFound, ErrorCodeNotFound},
-		{"denied", "write", nil, blob.ErrAccessDenied, ErrorCodeForbidden},
+		{"no bucket", "write", nil, blob.ErrBucketNotFound, ErrorCodeInternalServerError},
+		{"denied", "write", nil, blob.ErrAccessDenied, ErrorCodeInternalServerError},
 		{"name refused", "write", nil, blob.ErrInvalidName, ErrorCodeBadRequest},
 		{"create-only without an answer", "write_if_absent", []string{"overwrite", "false"}, blob.ErrUnavailable, ErrorCodeUnavailable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := startHarness(t, nil)
-			h.store.setHook(func(_ context.Context, operation, _, _ string) error {
+			h.store.setHook(func(_ context.Context, operation, _ string) error {
 				if operation == tt.operation {
 					return tt.outcome
 				}
 				return nil
 			})
 			assertReply(t, h.request(writeRequest("k", "value", tt.headers...)), tt.wantStatus, "")
-			if got := h.store.count(tt.operation + " bucket/k/0.bin"); got != 1 {
+			if got := h.store.count(tt.operation + " k/0.bin"); got != 1 {
 				t.Errorf("the write was sent %d times, want once", got)
 			}
 		})

@@ -52,19 +52,19 @@ const (
 const (
 	// ResultOK labels a storage call that succeeded.
 	ResultOK = "ok"
-	// ResultNotFound labels a missing object or bucket.
+	// ResultNotFound labels a missing object.
 	ResultNotFound = "not_found"
 	// ResultAlreadyExists labels a create-only write that lost to an existing object.
 	ResultAlreadyExists = "already_exists"
 	// ResultTooLarge labels an object that is too large to return.
 	ResultTooLarge = "too_large"
-	// ResultAccessDenied labels a bucket or object the storage key may not use.
+	// ResultAccessDenied labels a call that the policy of the storage key does not allow.
 	ResultAccessDenied = "access_denied"
 	// ResultInvalidName labels an object name that storage does not accept.
 	ResultInvalidName = "invalid_name"
 	// ResultUnavailable labels storage that was unreachable, too busy or timed out.
 	ResultUnavailable = "unavailable"
-	// ResultError labels every other storage failure.
+	// ResultError labels every other storage failure, also a missing bucket and refused credentials.
 	ResultError = "error"
 )
 
@@ -286,7 +286,7 @@ func (m *Metrics) createCommonSeries() {
 	}
 	for _, operation := range []string{OperationWrite, OperationRead, OperationLineWrite, OperationLineRead} {
 		m.payloadBytes.WithLabelValues(operation)
-		for _, status := range []int{200, 400, 403, 404, 409, 413, 500, 503} {
+		for _, status := range []int{200, 400, 404, 409, 413, 500, 503} {
 			m.requests.WithLabelValues(operation, statusLabel(status))
 		}
 	}
@@ -378,8 +378,6 @@ func statusLabel(status int) string {
 		return "200"
 	case 400:
 		return "400"
-	case 403:
-		return "403"
 	case 404:
 		return "404"
 	case 409:

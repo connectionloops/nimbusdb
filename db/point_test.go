@@ -2,18 +2,15 @@ package db
 
 import (
 	"NimbusDb/blob"
-	"NimbusDb/cache"
 	"NimbusDb/configurations"
 	"context"
 	"fmt"
 	"testing"
-
-	"github.com/nats-io/nats.go"
 )
 
-// readsFromStorage returns how often the point object of a key in "bucket" was read from the store.
+// readsFromStorage returns how often the point object of a key was read from the store.
 func (h *harness) readsFromStorage(key string) int {
-	return h.store.count("read bucket/" + key + "/0.bin")
+	return h.store.count("read " + key + "/0.bin")
 }
 
 // assertRead reads a point object and checks its content and how often the store was asked so far.
@@ -38,8 +35,8 @@ func TestPointCache_SecondReadNeedsNoStorage(t *testing.T) {
 	}
 	assertMetric(t, h.metrics, `nimbusdb_cache_hits_total{cache="point"} 2`)
 	assertMetric(t, h.metrics, `nimbusdb_cache_misses_total{cache="point"} 1`)
-	// The value, the bucket "bucket", the key "k" and 150 bytes for the entry
-	assertMetric(t, h.metrics, `nimbusdb_cache_bytes{cache="point"} 162`)
+	// The value, the key "k" and 150 bytes for the entry
+	assertMetric(t, h.metrics, `nimbusdb_cache_bytes{cache="point"} 156`)
 	assertMetric(t, h.metrics, `nimbusdb_cache_evictions_total{cache="point"} 0`)
 	assertMetric(t, h.metrics, `nimbusdb_uncacheable_keys_total 0`)
 }
@@ -57,11 +54,11 @@ func TestPointCache_WriteRemovesTheEntry(t *testing.T) {
 // A create-only write removes the entry as well, also when it is refused.
 func TestPointCache_CreateOnlyWriteRemovesTheEntry(t *testing.T) {
 	h := startHarness(t, nil)
-	h.store.put("bucket/k/0.bin", "old")
+	h.store.put("k/0.bin", "old")
 	h.assertRead("k", "old", 1)
 
 	// Somebody replaces the object directly in the bucket. Nothing notices that.
-	h.store.put("bucket/k/0.bin", "replaced")
+	h.store.put("k/0.bin", "replaced")
 	h.assertRead("k", "old", 1)
 
 	assertReply(t, h.request(writeRequest("k", "new", "overwrite", "false")), ErrorCodeConflict, "")
@@ -104,7 +101,8 @@ func TestPointCache_WhichOutcomesAreDefinite(t *testing.T) {
 		cacheable bool
 	}{
 		{"denied", blob.ErrAccessDenied, true},
-		{"no bucket", blob.ErrNotFound, true},
+		{"no bucket", blob.ErrBucketNotFound, true},
+		{"credentials refused", blob.ErrCredentialsRefused, false},
 		{"exists", blob.ErrAlreadyExists, true},
 		{"too large", blob.ErrTooLarge, true},
 		{"unavailable", blob.ErrUnavailable, false},
@@ -115,8 +113,8 @@ func TestPointCache_WhichOutcomesAreDefinite(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := startHarness(t, nil)
-			h.store.put("bucket/k/0.bin", "value")
-			h.store.setHook(func(_ context.Context, operation, _, _ string) error {
+			h.store.put("k/0.bin", "value")
+			h.store.setHook(func(_ context.Context, operation, _ string) error {
 				if operation != "write" {
 					return nil
 				}
@@ -148,24 +146,8 @@ func TestPointCache_FailuresAreNotCached(t *testing.T) {
 		t.Errorf("the store was read %d times, want 2", got)
 	}
 
-	h.store.put("bucket/k/0.bin", "now there")
+	h.store.put("k/0.bin", "now there")
 	h.assertRead("k", "now there", 3)
-}
-
-// The same key in two buckets is two objects.
-func TestPointCache_KeepsBucketsApart(t *testing.T) {
-	h := startHarness(t, nil)
-	inOther := func(msg *nats.Msg) *nats.Msg { msg.Header.Set("bucketName", "other"); return msg }
-	assertReply(t, h.request(writeRequest("k", "in bucket")), SuccessCode, okBody)
-	assertReply(t, h.request(inOther(writeRequest("k", "in other"))), SuccessCode, okBody)
-
-	for range 2 {
-		assertReply(t, h.request(readRequest("k")), SuccessCode, "in bucket")
-		assertReply(t, h.request(inOther(readRequest("k"))), SuccessCode, "in other")
-	}
-	// A write in one bucket does not remove the entry of the other
-	assertReply(t, h.request(inOther(writeRequest("k", "changed"))), SuccessCode, okBody)
-	h.assertRead("k", "in bucket", 1)
 }
 
 // The limit of a reply can be lower than when the object was cached, because the
@@ -173,8 +155,8 @@ func TestPointCache_KeepsBucketsApart(t *testing.T) {
 func TestPointCache_HitChecksTheSizeAgain(t *testing.T) {
 	h := startHarness(t, func(cfg *configurations.Config) { cfg.Db.PointCacheMb = 64 })
 	limit := int(h.server.nc.MaxPayload()) - replyHeaderSize
-	h.server.points.Set(cache.Key{Bucket: "bucket", Name: "fits"}, make([]byte, limit))
-	h.server.points.Set(cache.Key{Bucket: "bucket", Name: "too-large"}, make([]byte, limit+1))
+	h.server.points.Set("fits", make([]byte, limit))
+	h.server.points.Set("too-large", make([]byte, limit+1))
 
 	if reply := h.request(readRequest("fits")); len(reply.Data) != limit {
 		t.Errorf("read of the largest object returned %d bytes with status %s", len(reply.Data), reply.Header.Get(StatusHeader))
@@ -187,29 +169,28 @@ func TestPointCache_HitChecksTheSizeAgain(t *testing.T) {
 
 func TestPointCache_SizeZeroSwitchesItOff(t *testing.T) {
 	h := startHarness(t, func(cfg *configurations.Config) { cfg.Db.PointCacheMb = 0 })
-	h.store.put("bucket/k/0.bin", "value")
+	h.store.put("k/0.bin", "value")
 	h.assertRead("k", "value", 1)
 	h.assertRead("k", "value", 2)
 }
 
 func TestUncacheableKeys(t *testing.T) {
 	keys := newUncacheableKeys()
-	if keys.has("bucket", "k") {
+	if keys.has("k") {
 		t.Fatal("an empty set has a key")
 	}
-	if !keys.mark("bucket", "k") {
+	if !keys.mark("k") {
 		t.Error("the first mark did not report a new bit")
 	}
-	if keys.mark("bucket", "k") {
+	if keys.mark("k") {
 		t.Error("the second mark reported a new bit")
 	}
-	if !keys.has("bucket", "k") {
+	if !keys.has("k") {
 		t.Error("a marked key is not in the set")
 	}
-	// Other keys, the same name in another bucket, and the same characters split differently
-	for _, other := range [][2]string{{"bucket", "j"}, {"other", "k"}, {"bucke", "tk"}, {"bucketk", ""}} {
-		if keys.has(other[0], other[1]) {
-			t.Errorf("(%q, %q) is in the set, only (bucket, k) was marked", other[0], other[1])
+	for _, other := range []string{"j", "kk", "K", "k/k"} {
+		if keys.has(other) {
+			t.Errorf("%q is in the set, only k was marked", other)
 		}
 	}
 	if len(keys.words)*8 != 1<<20 {

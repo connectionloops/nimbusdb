@@ -2,7 +2,6 @@ package db
 
 import (
 	"NimbusDb/blob"
-	"NimbusDb/cache"
 	"NimbusDb/metrics"
 	"context"
 	"errors"
@@ -52,15 +51,15 @@ import (
 // return:
 //   - response: Success, or the failure reported by storage
 func (s *Server) pointWrite(ctx context.Context, req request) response {
-	bucketName, key, data := req.headers.BucketName, req.headers.PartitionKey, req.msg.Data
+	key, data := req.headers.PartitionKey, req.msg.Data
 
 	// Rule 2: the entry goes before the write is sent
-	s.points.Delete(cache.Key{Bucket: bucketName, Name: key})
+	s.points.Delete(key)
 	// Rule 3. This is a deferred call so that a panic counts as "no definite answer" too.
 	definite := false
 	defer func() {
 		if !definite {
-			s.neverCacheAgain(bucketName, key)
+			s.neverCacheAgain(key)
 		}
 	}()
 
@@ -68,10 +67,10 @@ func (s *Server) pointWrite(ctx context.Context, req request) response {
 	operation := metrics.StorageWrite
 	started := s.now()
 	if req.headers.Overwrite {
-		err = s.store.Write(ctx, bucketName, pointObject(key), data)
+		err = s.store.Write(ctx, pointObject(key), data)
 	} else {
 		operation = metrics.StorageWriteIfAbsent
-		err = s.store.WriteIfAbsent(ctx, bucketName, pointObject(key), data)
+		err = s.store.WriteIfAbsent(ctx, pointObject(key), data)
 	}
 	s.observeStorage(operation, started, err)
 	definite = isDefinite(err)
@@ -88,8 +87,8 @@ func (s *Server) pointWrite(ctx context.Context, req request) response {
 
 // neverCacheAgain marks a key whose content in the object store can change at any
 // time without this server noticing. The mark is never taken back.
-func (s *Server) neverCacheAgain(bucketName, key string) {
-	if s.uncacheable.mark(bucketName, key) {
+func (s *Server) neverCacheAgain(key string) {
+	if s.uncacheable.mark(key) {
 		s.metrics.UncacheableKeys.Inc()
 	}
 }
@@ -100,7 +99,7 @@ func (s *Server) neverCacheAgain(bucketName, key string) {
 // open whether the write was carried out or still will be.
 func isDefinite(err error) bool {
 	return err == nil ||
-		errors.Is(err, blob.ErrAccessDenied) || errors.Is(err, blob.ErrNotFound) ||
+		errors.Is(err, blob.ErrAccessDenied) || errors.Is(err, blob.ErrBucketNotFound) ||
 		errors.Is(err, blob.ErrAlreadyExists) || errors.Is(err, blob.ErrTooLarge)
 }
 
@@ -114,7 +113,7 @@ func isDefinite(err error) bool {
 //   - response: The object, or 413 if it no longer fits into a reply
 //   - bool: False if the object is not cached; the response is then empty
 func (s *Server) cachedPoint(req request) (response, bool) {
-	data, cached := s.points.Get(cache.Key{Bucket: req.headers.BucketName, Name: req.headers.PartitionKey})
+	data, cached := s.points.Get(req.headers.PartitionKey)
 	if !cached {
 		return response{}, false
 	}
@@ -145,10 +144,10 @@ func (s *Server) maxPointSize() int64 {
 // return:
 //   - response: The object data, or the failure reported by storage
 func (s *Server) pointRead(ctx context.Context, req request) response {
-	bucketName, key := req.headers.BucketName, req.headers.PartitionKey
+	key := req.headers.PartitionKey
 
 	started := s.now()
-	data, err := s.store.Read(ctx, bucketName, pointObject(key), s.maxPointSize())
+	data, err := s.store.Read(ctx, pointObject(key), s.maxPointSize())
 
 	result, status, description := classifyStorageError(err)
 	s.metrics.ObserveStorage(metrics.StorageRead, result, s.now().Sub(started))
@@ -160,8 +159,8 @@ func (s *Server) pointRead(ctx context.Context, req request) response {
 
 	// The cache and the reply share these bytes. Nobody changes them: the store made
 	// them for this call, and NATS only copies them to the connection.
-	if !s.uncacheable.has(bucketName, key) && !s.now().Before(s.fillPointsFrom) {
-		s.points.Set(cache.Key{Bucket: bucketName, Name: key}, data)
+	if !s.uncacheable.has(key) && !s.now().Before(s.fillPointsFrom) {
+		s.points.Set(key, data)
 	}
 	s.metrics.ObservePayload(metrics.OperationRead, len(data))
 	return response{status: SuccessCode, body: data}

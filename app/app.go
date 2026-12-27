@@ -47,12 +47,12 @@ type App struct {
 	closed chan struct{}
 }
 
-// New starts a NimbusDb instance: it connects to NATS and to the object store, starts
+// New starts a NimbusDb instance: it connects to NATS, checks the bucket, starts
 // answering requests and then starts the HTTP server. When New fails, everything it
 // had started is stopped again.
 //
 // params:
-//   - ctx: Limits the connection check against the object store
+//   - ctx: Ends the check of the bucket early
 //   - cfg: A validated configuration
 //   - opts: Adjustments for tests; use Options{} otherwise
 //
@@ -124,11 +124,14 @@ func (a *App) connectNATS(extra []nats.Option) error {
 	return nil
 }
 
-// startServer connects to the object store and starts answering requests.
+// startServer checks the bucket and starts answering requests.
 func (a *App) startServer(ctx context.Context) error {
-	blobClient, err := blob.NewClient(ctx, a.cfg)
+	blobClient, err := blob.NewClient(a.cfg)
 	if err != nil {
 		return fmt.Errorf("failed to create blob client: %w", err)
+	}
+	if err := a.checkBucket(ctx, blobClient); err != nil {
+		return err
 	}
 
 	// In single mode this node serves every shard.
@@ -142,6 +145,41 @@ func (a *App) startServer(ctx context.Context) error {
 		err = a.server.Start()
 	}
 	return err
+}
+
+// checkBucket makes sure before the first request that the bucket can be used.
+// A definite no fails the start: it is a mistake in the configuration or in the object
+// store, and nothing but an operator will change it. Without a clear answer the server
+// starts all the same. The object store can be back at any time, and until then
+// requests are answered with 503, as in every later outage.
+//
+// params:
+//   - ctx: Ends the check early
+//   - client: The storage client
+//
+// return:
+//   - error: An error that names the bucket and the setting if the object store said no
+func (a *App) checkBucket(ctx context.Context, client *blob.Client) error {
+	ctx, cancel := context.WithTimeout(ctx, a.cfg.Db.RequestTimeout)
+	defer cancel()
+	err := client.CheckBucket(ctx)
+	switch {
+	case err == nil:
+		log.Info().Str("bucket", a.cfg.Blob.Bucket).Msg("The object store serves the bucket")
+	case errors.Is(err, blob.ErrUnavailable):
+		log.Warn().Err(err).Str("bucket", a.cfg.Blob.Bucket).
+			Msg("The object store gave no clear answer about the bucket; starting anyway, requests get 503 until it does")
+	default:
+		hint := ""
+		if errors.Is(err, blob.ErrAccessDenied) {
+			// AWS S3 answers like this for the missing object of the check when the key may
+			// read but not list. Such a key is refused on purpose: with it no missing object
+			// could be told from a forbidden one.
+			hint = " (the storage key lacks s3:GetObject on the objects of the bucket, or s3:ListBucket on the bucket)"
+		}
+		return fmt.Errorf("cannot use the bucket %q of the setting blob.bucket (BLOB_BUCKET)%s: %w", a.cfg.Blob.Bucket, hint, err)
+	}
+	return nil
 }
 
 // onDisconnect is called by nats.go when the connection ends: when it is lost, in which

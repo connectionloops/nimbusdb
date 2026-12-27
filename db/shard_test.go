@@ -47,9 +47,9 @@ func TestShardOf_MatchesTheReferenceVectors(t *testing.T) {
 	}
 }
 
-// onShard builds a point request for a key in bucket "bucket", sent to the given shard.
+// onShard builds a point request for a key, sent to the given shard.
 func onShard(operationType string, shard int, key string) *nats.Msg {
-	msg := shardRequest("data", "type", operationType, "bucketName", "bucket", "partitionKey", key)
+	msg := shardRequest("data", "type", operationType, "partitionKey", key)
 	msg.Subject = fmt.Sprintf("nimbus.shards.%d.op", shard)
 	return msg
 }
@@ -136,26 +136,5 @@ func TestShard_WrongShardTouchesNeitherQueueNorStorage(t *testing.T) {
 	}
 	if calls := h.store.callList(); len(calls) != 0 {
 		t.Errorf("storage was called without a worker: %v", calls)
-	}
-}
-
-// The bucket is not part of the hash: a key is on the same shard in every bucket.
-func TestShard_SameKeyInTwoBucketsIsOnTheSameShard(t *testing.T) {
-	h := startHarness(t, func(cfg *configurations.Config) { cfg.ShardCount = 16 })
-
-	for _, vector := range shardVectors {
-		for _, bucket := range []string{"bucket", "another-bucket", "zzz"} {
-			for shard := range 16 {
-				want := "400"
-				if uint64(shard) == vector.mod16 {
-					want = "200"
-				}
-				msg := onShard("0", shard, vector.key)
-				msg.Header.Set("bucketName", bucket)
-				if got := h.request(msg).Header.Get(StatusHeader); got != want {
-					t.Errorf("write of %q in bucket %q on shard %d = %s, want %s", vector.key, bucket, shard, got, want)
-				}
-			}
-		}
 	}
 }

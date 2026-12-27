@@ -22,7 +22,7 @@ func TestMapError(t *testing.T) {
 		want error // nil means: returned unchanged, matching none of the typed errors
 	}{
 		{"missing object", s3Error("NoSuchKey", http.StatusNotFound), ErrNotFound},
-		{"missing bucket", s3Error("NoSuchBucket", http.StatusNotFound), ErrNotFound},
+		{"missing bucket", s3Error("NoSuchBucket", http.StatusNotFound), ErrBucketNotFound},
 		{"failed precondition", s3Error("PreconditionFailed", http.StatusPreconditionFailed), ErrAlreadyExists},
 		{"server error", s3Error("InternalError", http.StatusInternalServerError), ErrUnavailable},
 		{"slow down", s3Error("SlowDown", http.StatusServiceUnavailable), ErrUnavailable},
@@ -58,11 +58,12 @@ func TestMapError(t *testing.T) {
 		{"expired token", s3Error("ExpiredToken", http.StatusBadRequest), ErrUnavailable},
 		{"expired token exception", s3Error("ExpiredTokenException", http.StatusBadRequest), ErrUnavailable},
 		{"status 498 is not 499", s3Error("", 498), nil},
-		{"wrong signature", s3Error("SignatureDoesNotMatch", http.StatusForbidden), nil},
+		{"wrong signature", s3Error("SignatureDoesNotMatch", http.StatusForbidden), ErrCredentialsRefused},
+		{"unknown access key", s3Error("InvalidAccessKeyId", http.StatusForbidden), ErrCredentialsRefused},
 		{"other bad request", s3Error("InvalidArgument", http.StatusBadRequest), nil},
 		{"something else", errors.New("something else"), nil},
 	}
-	typed := []error{ErrNotFound, ErrAlreadyExists, ErrTooLarge, ErrAccessDenied, ErrInvalidName, ErrUnavailable}
+	typed := []error{ErrNotFound, ErrBucketNotFound, ErrAlreadyExists, ErrTooLarge, ErrAccessDenied, ErrCredentialsRefused, ErrInvalidName, ErrUnavailable}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

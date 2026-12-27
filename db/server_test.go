@@ -465,7 +465,7 @@ func TestShutdown_DuringNATSOutageDoesNotWaitForTheServer(t *testing.T) {
 	if elapsed := time.Since(started); elapsed > 5*time.Second {
 		t.Errorf("Shutdown took %v during a NATS outage", elapsed)
 	}
-	if _, stored := h.store.object("bucket/f/0.bin"); !stored {
+	if _, stored := h.store.object("f/0.bin"); !stored {
 		t.Error("the request that was in flight was not finished")
 	}
 }

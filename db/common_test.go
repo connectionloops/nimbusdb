@@ -14,34 +14,36 @@ func TestExtractShardOperationHeaders_Valid(t *testing.T) {
 		headers []string
 		want    ShardOperationHeaders
 	}{
-		{"write", []string{"type", "0", "bucketName", "my-bucket", "partitionKey", "dir/file"},
-			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true, 0, 0}},
-		{"write with leading slash", []string{"type", "0", "bucketName", "my-bucket", "partitionKey", "/dir/file"},
-			ShardOperationHeaders{PointWrite, "dir/file", "my-bucket", true, 0, 0}},
-		{"write overwrite true", []string{"type", "0", "bucketName", "my-bucket", "partitionKey", "f", "overwrite", "true"},
-			ShardOperationHeaders{PointWrite, "f", "my-bucket", true, 0, 0}},
-		{"write overwrite false", []string{"type", "0", "bucketName", "my-bucket", "partitionKey", "f", "overwrite", "false"},
-			ShardOperationHeaders{PointWrite, "f", "my-bucket", false, 0, 0}},
-		{"read", []string{"type", "1", "bucketName", "my-bucket", "partitionKey", "f"},
-			ShardOperationHeaders{PointRead, "f", "my-bucket", true, 0, 0}},
-		{"read ignores overwrite", []string{"type", "1", "bucketName", "my-bucket", "partitionKey", "f", "overwrite", "nonsense"},
-			ShardOperationHeaders{PointRead, "f", "my-bucket", true, 0, 0}},
-		{"line write", []string{"type", "2", "bucketName", "my-bucket", "partitionKey", "/visits/42"},
-			ShardOperationHeaders{LineWrite, "visits/42", "my-bucket", true, 0, 0}},
-		{"line write ignores overwrite", []string{"type", "2", "bucketName", "my-bucket", "partitionKey", "f", "overwrite", "maybe"},
-			ShardOperationHeaders{LineWrite, "f", "my-bucket", true, 0, 0}},
-		{"line read", []string{"type", "3", "bucketName", "my-bucket", "partitionKey", "f"},
-			ShardOperationHeaders{LineRead, "f", "my-bucket", true, 1, 1000}},
-		{"unknown header is ignored", []string{"type", "1", "bucketName", "my-bucket", "partitionKey", "f", "fileName", "other"},
-			ShardOperationHeaders{PointRead, "f", "my-bucket", true, 0, 0}},
-		{"unicode key", []string{"type", "1", "bucketName", "my-bucket", "partitionKey", "dir/日本語 file.txt"},
-			ShardOperationHeaders{PointRead, "dir/日本語 file.txt", "my-bucket", true, 0, 0}},
-		{"dots inside segments", []string{"type", "1", "bucketName", "my.bucket", "partitionKey", "a.b/..c/d../.e"},
-			ShardOperationHeaders{PointRead, "a.b/..c/d../.e", "my.bucket", true, 0, 0}},
-		{"white space around a key", []string{"type", "1", "bucketName", "my-bucket", "partitionKey", " a "},
-			ShardOperationHeaders{PointRead, " a ", "my-bucket", true, 0, 0}},
-		{"longest key", []string{"type", "1", "bucketName", "my-bucket", "partitionKey", "/" + strings.Repeat("a", 1000)},
-			ShardOperationHeaders{PointRead, strings.Repeat("a", 1000), "my-bucket", true, 0, 0}},
+		{"write", []string{"type", "0", "partitionKey", "dir/file"},
+			ShardOperationHeaders{PointWrite, "dir/file", true, 0, 0}},
+		{"write with leading slash", []string{"type", "0", "partitionKey", "/dir/file"},
+			ShardOperationHeaders{PointWrite, "dir/file", true, 0, 0}},
+		{"write overwrite true", []string{"type", "0", "partitionKey", "f", "overwrite", "true"},
+			ShardOperationHeaders{PointWrite, "f", true, 0, 0}},
+		{"write overwrite false", []string{"type", "0", "partitionKey", "f", "overwrite", "false"},
+			ShardOperationHeaders{PointWrite, "f", false, 0, 0}},
+		{"read", []string{"type", "1", "partitionKey", "f"},
+			ShardOperationHeaders{PointRead, "f", true, 0, 0}},
+		{"read ignores overwrite", []string{"type", "1", "partitionKey", "f", "overwrite", "nonsense"},
+			ShardOperationHeaders{PointRead, "f", true, 0, 0}},
+		{"line write", []string{"type", "2", "partitionKey", "/visits/42"},
+			ShardOperationHeaders{LineWrite, "visits/42", true, 0, 0}},
+		{"line write ignores overwrite", []string{"type", "2", "partitionKey", "f", "overwrite", "maybe"},
+			ShardOperationHeaders{LineWrite, "f", true, 0, 0}},
+		{"line read", []string{"type", "3", "partitionKey", "f"},
+			ShardOperationHeaders{LineRead, "f", true, 1, 1000}},
+		{"unknown header is ignored", []string{"type", "1", "partitionKey", "f", "fileName", "other"},
+			ShardOperationHeaders{PointRead, "f", true, 0, 0}},
+		{"a bucket is an unknown header too", []string{"type", "1", "partitionKey", "f", "bucketName", "NOT/a bucket"},
+			ShardOperationHeaders{PointRead, "f", true, 0, 0}},
+		{"unicode key", []string{"type", "1", "partitionKey", "dir/日本語 file.txt"},
+			ShardOperationHeaders{PointRead, "dir/日本語 file.txt", true, 0, 0}},
+		{"dots inside segments", []string{"type", "1", "partitionKey", "a.b/..c/d../.e"},
+			ShardOperationHeaders{PointRead, "a.b/..c/d../.e", true, 0, 0}},
+		{"white space around a key", []string{"type", "1", "partitionKey", " a "},
+			ShardOperationHeaders{PointRead, " a ", true, 0, 0}},
+		{"longest key", []string{"type", "1", "partitionKey", "/" + strings.Repeat("a", 1000)},
+			ShardOperationHeaders{PointRead, strings.Repeat("a", 1000), true, 0, 0}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -58,7 +60,7 @@ func TestExtractShardOperationHeaders_Valid(t *testing.T) {
 
 func TestExtractShardOperationHeaders_Invalid(t *testing.T) {
 	valid := func(name, value string) []string {
-		headers := map[string]string{"type": "0", "bucketName": "my-bucket", "partitionKey": "file"}
+		headers := map[string]string{"type": "0", "partitionKey": "file"}
 		headers[name] = value
 		var list []string
 		for key, value := range headers {
@@ -84,15 +86,9 @@ func TestExtractShardOperationHeaders_Invalid(t *testing.T) {
 		{"type with a space", valid("type", "1 "), errInvalidType, unknownOperationType},
 		{"type with a fraction", valid("type", "1.0"), errInvalidType, unknownOperationType},
 		{"type as another digit character", valid("type", "\u0661"), errInvalidType, unknownOperationType},
-		{"type header in other case", []string{"Type", "0", "bucketName", "my-bucket", "partitionKey", "file"}, errMissingType, unknownOperationType},
-		{"no bucket", valid("bucketName", ""), errMissingBucket, PointWrite},
-		{"bucket too short", valid("bucketName", "ab"), errInvalidBucket, PointWrite},
-		{"bucket upper case", valid("bucketName", "My-Bucket"), errInvalidBucket, PointWrite},
-		{"bucket with slash", valid("bucketName", "bucket/other"), errInvalidBucket, PointWrite},
-		{"bucket with underscore", valid("bucketName", "my_bucket"), errInvalidBucket, PointWrite},
-		{"bucket like an IP address", valid("bucketName", "192.168.1.1"), errInvalidBucket, PointWrite},
+		{"type header in other case", []string{"Type", "0", "partitionKey", "file"}, errMissingType, unknownOperationType},
 		{"no key", valid("partitionKey", ""), errMissingKey, PointWrite},
-		{"key in a header with another name", []string{"type", "0", "bucketName", "my-bucket", "fileName", "file"}, errMissingKey, PointWrite},
+		{"key in a header with another name", []string{"type", "0", "fileName", "file"}, errMissingKey, PointWrite},
 		{"key is only a slash", valid("partitionKey", "/"), errMissingKey, PointWrite},
 		{"key is a space", valid("partitionKey", " "), errKeyBlank, PointWrite},
 		{"key is a slash and a space", valid("partitionKey", "/ "), errKeyBlank, PointWrite},
@@ -170,13 +166,13 @@ func TestReservedSegments(t *testing.T) {
 	}
 	for _, operationType := range []string{"0", "1", "2", "3"} {
 		for _, key := range reserved {
-			msg := shardRequest("", "type", operationType, "bucketName", "my-bucket", "partitionKey", key)
+			msg := shardRequest("", "type", operationType, "partitionKey", key)
 			if _, err := ExtractShardOperationHeaders(msg); !errors.Is(err, errKeyReserved) {
 				t.Errorf("type %s, key %q: error = %v, want %v", operationType, key, err, errKeyReserved)
 			}
 		}
 		for _, key := range allowed {
-			msg := shardRequest("", "type", operationType, "bucketName", "my-bucket", "partitionKey", key)
+			msg := shardRequest("", "type", operationType, "partitionKey", key)
 			if _, err := ExtractShardOperationHeaders(msg); err != nil {
 				t.Errorf("type %s, key %q: error = %v, want none", operationType, key, err)
 			}
@@ -201,7 +197,7 @@ func TestFailure(t *testing.T) {
 func TestNewStatusHeaders_CoversEveryStatus(t *testing.T) {
 	headers := newStatusHeaders()
 	for status, want := range map[int]string{
-		SuccessCode: "200", ErrorCodeBadRequest: "400", ErrorCodeForbidden: "403", ErrorCodeNotFound: "404", ErrorCodeConflict: "409",
+		SuccessCode: "200", ErrorCodeBadRequest: "400", ErrorCodeNotFound: "404", ErrorCodeConflict: "409",
 		ErrorCodeTooLarge: "413", ErrorCodeInternalServerError: "500", ErrorCodeUnavailable: "503",
 	} {
 		if got := headers[status].Get(StatusHeader); got != want {

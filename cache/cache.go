@@ -17,15 +17,6 @@ const entryOverhead = 150
 // values cannot push everything else out.
 const largestShare = 8
 
-// Key names a cached value: the bucket and the normalised partition key. The bucket
-// is part of it because the same partition key in two buckets is two different objects.
-type Key struct {
-	// Bucket is the name of the bucket.
-	Bucket string
-	// Name is the normalised partition key.
-	Name string
-}
-
 // Stats are the counters of a Cache since it was created, and its current size.
 type Stats struct {
 	// Hits counts the calls of Get that found a value.
@@ -42,7 +33,7 @@ type Stats struct {
 
 // entry is one cached value and its place in the eviction order.
 type entry[V any] struct {
-	key   Key
+	key   string
 	value V
 	// cost is what the entry counts towards the budget.
 	cost int64
@@ -71,7 +62,7 @@ type Cache[V any] struct {
 	// mu guards the fields below.
 	mu sync.Mutex
 	// entries finds an entry by its key.
-	entries map[Key]*entry[V]
+	entries map[string]*entry[V]
 	// newest and oldest are the ends of the list of entries.
 	newest, oldest *entry[V]
 	// hand is the entry the next eviction looks at first, nil for "start at the oldest".
@@ -90,7 +81,7 @@ type Cache[V any] struct {
 // return:
 //   - *Cache[V]: The empty cache
 func New[V any](budget int64, sizeOf func(V) int) *Cache[V] {
-	return &Cache[V]{budget: budget, largest: budget / largestShare, sizeOf: sizeOf, entries: make(map[Key]*entry[V])}
+	return &Cache[V]{budget: budget, largest: budget / largestShare, sizeOf: sizeOf, entries: make(map[string]*entry[V])}
 }
 
 // Get returns the value of a key.
@@ -101,7 +92,7 @@ func New[V any](budget int64, sizeOf func(V) int) *Cache[V] {
 // return:
 //   - V: The value, or the zero value if there is none
 //   - bool: Whether there is a value
-func (c *Cache[V]) Get(key Key) (V, bool) {
+func (c *Cache[V]) Get(key string) (V, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -126,8 +117,8 @@ func (c *Cache[V]) Get(key Key) (V, bool) {
 //
 // return:
 //   - bool: Whether the value was stored
-func (c *Cache[V]) Set(key Key, value V) bool {
-	cost := int64(len(key.Bucket)) + int64(len(key.Name)) + int64(c.sizeOf(value)) + entryOverhead
+func (c *Cache[V]) Set(key string, value V) bool {
+	cost := int64(len(key)) + int64(c.sizeOf(value)) + entryOverhead
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -150,7 +141,7 @@ func (c *Cache[V]) Set(key Key, value V) bool {
 //
 // params:
 //   - key: The key
-func (c *Cache[V]) Delete(key Key) {
+func (c *Cache[V]) Delete(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.remove(c.entries[key])

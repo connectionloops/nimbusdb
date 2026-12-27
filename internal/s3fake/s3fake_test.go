@@ -48,11 +48,13 @@ func TestBuckets(t *testing.T) {
 	expect(t, fake, 200, "", http.MethodPut, "/made/", "")
 	expect(t, fake, 200, "", http.MethodHead, "/made/", "")
 	expect(t, fake, 200, "LocationConstraint", http.MethodGet, "/made/?location=", "")
-	expect(t, fake, 200, "<Bucket><Name>made</Name></Bucket>", http.MethodGet, "/", "")
 
 	if _, exists := fake.Bucket("made"); !exists {
 		t.Error("the bucket that was made does not exist")
 	}
+
+	fake.DeleteBucket("made")
+	expect(t, fake, 404, "NoSuchBucket", http.MethodGet, "/made/key", "")
 }
 
 func TestObjects(t *testing.T) {

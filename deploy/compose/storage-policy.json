@@ -5,7 +5,7 @@
       "Sid": "ReadAndWriteObjects",
       "Effect": "Allow",
       "Action": ["s3:GetObject", "s3:PutObject"],
-      "Resource": ["arn:aws:s3:::nimbus-*/*"]
+      "Resource": ["arn:aws:s3:::nimbus-data/*"]
     }
   ]
 }

@@ -27,7 +27,7 @@ type nopStore struct {
 }
 
 // Read returns the data for every point object and for the line objects up to lineLength.
-func (s nopStore) Read(_ context.Context, _, fileName string, _ int64) ([]byte, error) {
+func (s nopStore) Read(_ context.Context, fileName string, _ int64) ([]byte, error) {
 	if !strings.HasSuffix(fileName, pointFile) {
 		position, _ := strconv.Atoi(fileName[len(fileName)-len("0000000001.bin") : len(fileName)-len(".bin")])
 		if position > s.lineLength {
@@ -39,16 +39,16 @@ func (s nopStore) Read(_ context.Context, _, fileName string, _ int64) ([]byte, 
 	}
 	return s.data, nil
 }
-func (nopStore) Write(context.Context, string, string, []byte) error          { return nil }
-func (nopStore) WriteIfAbsent(context.Context, string, string, []byte) error  { return nil }
-func (nopStore) Create(context.Context, string, string, []byte, string) error { return nil }
-func (nopStore) Head(context.Context, string, string) (string, error) {
+func (nopStore) Write(context.Context, string, []byte) error          { return nil }
+func (nopStore) WriteIfAbsent(context.Context, string, []byte) error  { return nil }
+func (nopStore) Create(context.Context, string, []byte, string) error { return nil }
+func (nopStore) Head(context.Context, string) (string, error) {
 	return "", blob.ErrNotFound
 }
-func (s nopStore) ReadWithETag(context.Context, string, string, int64) ([]byte, string, error) {
+func (s nopStore) ReadWithETag(context.Context, string, int64) ([]byte, string, error) {
 	return nil, "", blob.ErrNotFound
 }
-func (nopStore) Replace(context.Context, string, string, []byte, string) (string, error) {
+func (nopStore) Replace(context.Context, string, []byte, string) (string, error) {
 	return "", nil
 }
 
@@ -85,7 +85,7 @@ func BenchmarkDispatch(b *testing.B) {
 	server := benchmarkServer(b)
 	msg := benchmarkWrite()
 	headers, _ := ExtractShardOperationHeaders(msg)
-	queue := server.queues[workerIndex(headers.BucketName, headers.PartitionKey, len(server.queues))]
+	queue := server.queues[workerIndex(headers.PartitionKey, len(server.queues))]
 	b.ReportAllocs()
 	for b.Loop() {
 		server.handleShardOperation(0, msg)

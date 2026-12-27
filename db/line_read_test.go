@@ -121,7 +121,7 @@ func TestLineRead_InvalidFromAndLimit(t *testing.T) {
 	}
 	assertReply(t, h.request(lineReadRequest("k", "limit", "1001")), ErrorCodeBadRequest, "")
 	h.assertPage("1,2,3 | 200 next=4 end=true", "k", "limit", "1000")
-	if calls := h.store.count("read bucket/k/manifest.json"); calls != 1 {
+	if calls := h.store.count("read k/manifest.json"); calls != 1 {
 		t.Errorf("the store was asked %d times for the manifest, want once: invalid requests must not reach it", calls)
 	}
 }
@@ -152,7 +152,7 @@ func TestExtractShardOperationHeaders_FromAndLimit(t *testing.T) {
 		}
 	}
 	for _, operationType := range []string{"0", "1", "2"} {
-		msg := shardRequest("", "type", operationType, "bucketName", "bucket", "partitionKey", "k", "from", "abc", "limit", "0")
+		msg := shardRequest("", "type", operationType, "partitionKey", "k", "from", "abc", "limit", "0")
 		headers, err := ExtractShardOperationHeaders(msg)
 		if err != nil || headers.From != 0 || headers.Limit != 0 {
 			t.Errorf("type %s: from = %d, limit = %d, error = %v, want from and limit ignored", operationType, headers.From, headers.Limit, err)
@@ -237,7 +237,9 @@ func TestLineRead_StorageFailures(t *testing.T) {
 		want int
 	}{
 		{blob.ErrUnavailable, ErrorCodeUnavailable},
-		{blob.ErrAccessDenied, ErrorCodeForbidden},
+		{blob.ErrBucketNotFound, ErrorCodeInternalServerError},
+		{blob.ErrAccessDenied, ErrorCodeInternalServerError},
+		{blob.ErrCredentialsRefused, ErrorCodeInternalServerError},
 		{blob.ErrTooLarge, ErrorCodeTooLarge},
 		{errors.New("unexpected http://storage.internal:9000"), ErrorCodeInternalServerError},
 	}
@@ -246,7 +248,7 @@ func TestLineRead_StorageFailures(t *testing.T) {
 			h := startHarness(t, nil)
 			h.fill("k", 1, 10)
 			h.assertPage("1 | 200 next=2 end=false", "k", "limit", "1")
-			h.store.setHook(func(_ context.Context, operation, _, fileName string) error {
+			h.store.setHook(func(_ context.Context, operation, fileName string) error {
 				if operation == "read" && fileName == lineObject("k", 7) {
 					return tt.err
 				}
@@ -276,7 +278,7 @@ func TestLineRead_FailuresBeforeTheFirstObject(t *testing.T) {
 	h.store.put(manifestPath("foreign"), `{"format":2}`)
 	h.assertPage(" | 500 plain", "foreign")
 
-	h.store.setHook(func(_ context.Context, operation, _, _ string) error {
+	h.store.setHook(func(_ context.Context, operation, _ string) error {
 		if operation == "head" {
 			return blob.ErrUnavailable
 		}
@@ -287,13 +289,47 @@ func TestLineRead_FailuresBeforeTheFirstObject(t *testing.T) {
 	h.assertPage("1,2,3,4,5 | 200 next=6 end=true", "k")
 
 	// Now the worker knows the end, and the reader searches behind it for a far page
-	h.store.setHook(func(_ context.Context, operation, _, _ string) error {
+	h.store.setHook(func(_ context.Context, operation, _ string) error {
 		if operation == "head" {
 			return blob.ErrAccessDenied
 		}
 		return nil
 	})
-	h.assertPage(" | 403 plain", "k", "from", "9")
+	h.assertPage(" | 500 plain", "k", "from", "9")
+}
+
+// Some object stores answer a HEAD in a missing bucket like one for a missing file.
+// The search for the end believes that. What it finds must not go to a client as "the
+// line ends before that position" without a read, whose answer is never ambiguous.
+func TestLineRead_BehindTheEndIsConfirmedWithARead(t *testing.T) {
+	h := startHarness(t, nil)
+	h.fill("k", 1, 5)
+	h.assertPage("1,2,3,4,5 | 200 next=6 end=true", "k")
+	h.store.clearCalls()
+	h.assertPage(" | 200 next=6 end=true", "k", "from", "9")
+	h.assertLineCalls("k", "head 6, read 6")
+
+	tests := []struct {
+		err  error
+		want string
+	}{
+		{blob.ErrBucketNotFound, " | 500 plain"},
+		{blob.ErrUnavailable, " | 503 plain"},
+		{blob.ErrTooLarge, " | 200 next=6 end=true"}, // added a moment ago, after the search
+		{nil, " | 200 next=6 end=true"},
+	}
+	for _, tt := range tests {
+		h.store.setHook(func(_ context.Context, operation, fileName string) error {
+			if operation == "read" && fileName == lineObject("k", 6) {
+				if tt.err == nil {
+					h.store.put(fileName, "a moment ago")
+				}
+				return tt.err
+			}
+			return nil
+		})
+		h.assertPage(tt.want, "k", "from", "9")
+	}
 }
 
 // A page ends once its objects add up to 8 MiB, with the object that gets it there.
@@ -332,7 +368,7 @@ func TestLineRead_PageEndsBeforeTheDeadline(t *testing.T) {
 	h.assertPage("1 | 200 next=2 end=false", "k", "limit", "1")
 
 	var once atomic.Bool
-	h.store.setHook(func(_ context.Context, operation, _, _ string) error {
+	h.store.setHook(func(_ context.Context, operation, _ string) error {
 		if operation == "read" && once.CompareAndSwap(false, true) {
 			clock.advance(30 * time.Second)
 		}
@@ -467,7 +503,7 @@ func TestLineRead_PanicInAFetchGivesAFinal500(t *testing.T) {
 	h := startHarness(t, nil)
 	h.fill("k", 1, 8)
 	h.assertPage("1 | 200 next=2 end=false", "k", "limit", "1")
-	h.store.setHook(func(_ context.Context, operation, _, fileName string) error {
+	h.store.setHook(func(_ context.Context, operation, fileName string) error {
 		if operation == "read" && fileName == lineObject("k", 3) {
 			panic("secret panic text")
 		}
@@ -542,7 +578,7 @@ func TestLineRead_FailedPublishEndsThePage(t *testing.T) {
 	h := startHarness(t, nil)
 	h.fill("k", 1, 3)
 	h.assertPage("1 | 200 next=2 end=false", "k", "limit", "1")
-	h.store.setHook(func(_ context.Context, operation, _, _ string) error {
+	h.store.setHook(func(_ context.Context, operation, _ string) error {
 		if operation == "read" {
 			h.server.nc.Close()
 		}
