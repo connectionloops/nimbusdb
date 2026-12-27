@@ -45,7 +45,8 @@ bucket.** Its name is a [setting of the server](config.md#buckets), so requests 
 ### Object
 
 An object is a piece of data that you save and read as a whole, for example one document. It can also be an array: that is
-still one object. NimbusDb stores its bytes and never looks inside.
+still one object. NimbusDb stores its bytes and never looks inside. The clients agree on how an object becomes bytes: they
+write it as [MessagePack](#object-encoding).
 
 **An object is always one whole file** in the bucket, and the file holds exactly the bytes of the object. NimbusDb creates,
 replaces or reads whole files. It never changes a part of a file, and it never adds anything to a file.
@@ -172,6 +173,9 @@ nimbus() {
 
 The CLI is fine for trying things, but not for exact bytes: it treats the body as a Go template, prints an empty reply as
 `nil body` and adds line breaks to the output.
+
+The examples save plain text, so that you can read it. That works because NimbusDb takes any bytes. Real clients write
+[MessagePack](#object-encoding) instead, and refuse to read such a text.
 
 The CLI also prints a time in front of some lines, and lines about sending and receiving. The replies below leave that out.
 
@@ -361,11 +365,12 @@ There are no client libraries yet. With a NATS library and an xxHash library, th
 
 1. **Connect to NATS** with a user that may send requests. See [Permissions](config.md#nats-permissions).
 2. **Ask for the [shard count](#get-shard-count)** and keep it.
-3. For each request, **[calculate the shard](#how-to-calculate-the-shard)** from the key.
-4. **Send the request** to `{prefix}.shards.{shardId}.op` with the [headers](#headers). Wait longer for the reply than the
+3. **Encode each object** before you write it, and decode it after you have read it. See [Object encoding](#object-encoding).
+4. For each request, **[calculate the shard](#how-to-calculate-the-shard)** from the key.
+5. **Send the request** to `{prefix}.shards.{shardId}.op` with the [headers](#headers). Wait longer for the reply than the
    server may take, which is 10 seconds by default. See [Status codes](#status-codes).
-5. **Look at the header `nimbusStatus`** of the reply, and only then at the body.
-6. **Retry only what the table of [status codes](#status-codes) allows**, with pauses. After a 500, a 503 or without a reply, a
+6. **Look at the header `nimbusStatus`** of the reply, and only then at the body.
+7. **Retry only what the table of [status codes](#status-codes) allows**, with pauses. After a 500, a 503 or without a reply, a
    write [may have happened or not](#unknown-outcome-of-a-write).
 
 If the order of two requests for one key matters, wait for the first reply before you send the second. See
@@ -595,17 +600,18 @@ bucket directly, or after `max_payload` was lowered.
 Saves the object of a point. Only one object ever lives in a point, and no metadata is involved. The object can still be an
 array. It just means that it is a single file on the object store.
 
-- The body is the data, typically the MsgPack value of the object. The server stores the bytes and never parses them.
-  An empty body is valid and creates an empty object.
+- The body is the object, [encoded by the client](#object-encoding). The server stores the bytes and never parses them.
+  An empty body is valid for the server and creates an empty file.
 - By default an existing object is replaced. With `overwrite: false` the write only succeeds if there is no object.
 
 #### 1. Point read
 
-Returns the object of a point as the last write left it. The request body is ignored.
+Returns the object of a point as the last write left it, byte for byte. The client [decodes](#object-encoding) it. The request body is ignored.
 
 #### 2. Line write
 
-Saves the body as the next object of a line. As in a point write, the server never parses it, and an empty body is valid.
+Saves the body as the next object of a line. As in a point write, the client [encodes](#object-encoding) it, the server never
+parses it, and an empty body is valid.
 
 - The first object of a line gets position 1, and each new one the next number. There are never gaps. The reply contains the
   position. Writing the first object is what creates a line.
@@ -619,7 +625,7 @@ Sends a part of a line, called a **page**: the objects from position `from` on, 
 ignored. All replies go to the reply subject of the request:
 
 1. One message for each object. It has the headers `nimbusStatus: 200` and `nimbusPosition`, the position in decimal digits. The
-   body is exactly the stored bytes.
+   body is exactly the stored bytes, for the client to [decode](#object-encoding).
 2. Then always exactly one **final message**, the only one without `nimbusPosition`. If all went well, it has status 200 and the
    body `{"error":"","status":200,"next":4,"end":true}`:
    - `end` is `true` if the page reached the end of the line. It is never `true` if there are more objects whose writes were
@@ -655,6 +661,59 @@ Special cases:
 
 The reader has to check that the positions have no gap, because NATS can lose messages: a client that receives more slowly than
 the server sends is cut off by NATS. How to go on is described in [Reading a line](#reading-a-line).
+
+### Object encoding
+
+**What the server does: nothing.** It stores and returns the bytes of an object unchanged, and does not check how they are encoded.
+A second server implementation must not check it either.
+
+**What clients must do:** encode every object as [MessagePack](https://github.com/msgpack/msgpack/blob/master/spec.md) before they
+write it, and decode it after they have read it. MessagePack is like JSON, but binary and smaller. With these rules a client in one
+language can read what a client in another one has written:
+
+1. **One object is exactly one MessagePack value,** with nothing before or after it. An empty body is not a value.
+2. **Structures are maps with the field names as string keys,** never arrays, and never integer keys. All clients must use the same
+   names, also in upper and lower case.
+3. **Fields can be added later.** So a reader ignores fields it does not know, and takes a missing field for not set. A field can also be
+   there with the value `nil`, which means the same.
+4. **Times** use the timestamp extension of MessagePack (type -1), which is always UTC. A number of milliseconds is not a time.
+5. **Decimal numbers,** such as amounts of money, are strings: `"19.90"`. Never use floating point for them.
+6. **64-bit integers,** such as Snowflake ids, are integers, not strings and not floating point.
+7. **Binary data,** such as a PDF or an image, is the type `bin`, not a string with base64.
+8. **No extensions of a single library.** In MessagePack for C# that rules out the LZ4 mode and the typeless mode. Typeless puts .NET
+   type names into the data, and is also a security risk when others have written it.
+9. **The first byte `0xc1` is reserved.** MessagePack never uses it, so a later format, for example for compressed objects, can begin
+   with it. A client that finds it, or anything else that breaks rule 1, must report an error and not guess.
+
+Not every library does this by itself. Checked by writing in each language and reading in the others:
+
+| | C#: `MessagePack` 4.1.2 and 2.5.302 | TypeScript: `@msgpack/msgpack` 3.1.3 | Go: `vmihailenco/msgpack` 5.4.1 |
+| --- | --- | --- | --- |
+| String keys | `[Key("visitId")]`. Also `keyAsPropertyName: true`, but then the C# names are the keys. **Not `[Key(0)]`:** it writes an array. | plain objects | tags such as `msgpack:"visitId"` |
+| Optional fields | must be nullable, or `nil` is an error | - | - |
+| Times | `DateTime` with `Kind` UTC. Not `Unspecified`, which is taken for UTC without a conversion, and not `DateTimeOffset`, which becomes an array. | `Date`, which keeps milliseconds only | `time.Time` |
+| Decimals | `decimal` becomes a string | use a string | use a string: a decimal type can become an extension |
+| 64-bit integers | `long` | `useBigInt64: true` for `encode` and `decode`, and always pass a `BigInt`. See below. | `int64` |
+| Data after the value | is ignored. Set `RejectTrailingData = true` (version 4), or compare the number of bytes read with the length (version 2). | is an error | is ignored by `Unmarshal`. Use a `Decoder`: after `Decode`, `PeekCode` must return `io.EOF`. |
+
+**64-bit integers in JavaScript:**
+
+- Without `useBigInt64`, `decode` loses digits above 2^53: 1234567890123456789 becomes 1234567890123456800.
+- With it, `encode` writes a `number` that does not fit into 32 bits as floating point, and C# and Go refuse to read that into an
+  integer. So pass a `BigInt`.
+- `decode` still returns a `number` if another client has written a small value in a short form. So convert the field: `BigInt(value)`.
+
+The library `msgpackr` (2.1.6) needs `useRecords: false`, or it writes an extension that the others cannot read, and
+`int64AsType: "bigint"` for reading. It does not report a body of the single byte `0xc1` as an error, so check for that yourself.
+
+**The price:** you cannot read an object by eye any more, neither in the MinIO console nor with the `nats` CLI. To look at one, download
+its file and decode it, for example with [Bun](https://bun.sh), which fetches the library by itself:
+
+```bash
+bun -e 'import { decode } from "@msgpack/msgpack"; console.log(decode(await Bun.stdin.bytes(), { useBigInt64: true }))' < 0.bin
+```
+
+The [size limits](#sizes) count the encoded bytes.
 
 ### Files in the bucket
 
