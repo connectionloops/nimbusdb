@@ -26,23 +26,21 @@ This is the whole message that saves the result of the visit:
 ```
 Subject   nimbus.shards.1.op          the address: shard 1, calculated from the key
 Headers   type: 0                     what to do: point write
-          bucketName: nimbus-data     where: the bucket ...
-          partitionKey: visits/42     ... and the key in it
+          partitionKey: visits/42     where: the key
 Body      some-data                   the object itself
 ```
 
 ### Bucket
 
-A bucket is a named container for objects, the closest thing to a database. The same key in another bucket is another key.
-Every request names its bucket, so one NimbusDb can serve many.
+A bucket is a named container for objects in the object store, the closest thing to a database. **One NimbusDb serves exactly one
+bucket.** Its name is a [setting of the server](config.md#buckets), so requests do not name it.
 
-- **Who creates it?** You do, in the object store, before the first write. NimbusDb has no request for that. See
-  [Buckets](config.md#buckets). The [local stack](local_setup.md#first-run) comes with the bucket `nimbus-data`.
-- **One or several?** Start with one. Different kinds of objects can share it, because their keys tell them apart.
-  Use another bucket for data that the object store should treat differently, for example with its own access policy.
+- **Who creates it?** Whoever runs NimbusDb, before the first start. There is no request for that. The
+  [local stack](local_setup.md#first-run) comes with the bucket `nimbus-data`.
+- **One or several?** Start with one. Different kinds of objects can share it, because their keys tell them apart. If you need
+  several databases, run one NimbusDb for each, with its own subject prefix. A client chooses the database by the prefix.
 - **Where the comparison stops:** a bucket has no tables, no schema, no queries and no transactions. It also does not keep
-  clients apart: whoever may send requests can name every bucket that NimbusDb itself can reach. See the
-  [trust model](config.md#trust-model).
+  clients apart: whoever may send requests can reach every object in it. See the [trust model](config.md#trust-model).
 
 ### Object
 
@@ -140,7 +138,7 @@ to the subject of that shard. See [How to calculate the shard](#how-to-calculate
   [worker](README.md#why-workers), which handles one request at a time. A shard cannot be split. Different keys spread over
   the shards by themselves.
 - **How many do I need?** 16 is fine to start, and you can change it later. See [Choosing the shard count](config.md#choosing-the-shard-count).
-- **Where the comparison stops:** a partition holds data, a shard does not. All shards lead to the same buckets.
+- **Where the comparison stops:** a partition holds data, a shard does not. All shards lead to the same bucket.
 
 ### NATS: subject, reply and queue group
 
@@ -195,7 +193,7 @@ With 16 shards the keys `visits/42` and `visits/43` belong to shard 1, and `audi
 **Save an object (point write):**
 
 ```bash
-nimbus nimbus.shards.1.op -H type:0 -H bucketName:nimbus-data -H partitionKey:visits/42 "some-data"
+nimbus nimbus.shards.1.op -H type:0 -H partitionKey:visits/42 "some-data"
 ```
 
 ```
@@ -207,7 +205,7 @@ nimbusStatus: 200
 **Save it again, but only if it does not exist yet:**
 
 ```bash
-nimbus nimbus.shards.1.op -H type:0 -H bucketName:nimbus-data -H partitionKey:visits/42 \
+nimbus nimbus.shards.1.op -H type:0 -H partitionKey:visits/42 \
   -H overwrite:false "other-data"
 ```
 
@@ -220,7 +218,7 @@ nimbusStatus: 409
 **Read it (point read):**
 
 ```bash
-nimbus nimbus.shards.1.op -H type:1 -H bucketName:nimbus-data -H partitionKey:visits/42 ""
+nimbus nimbus.shards.1.op -H type:1 -H partitionKey:visits/42 ""
 ```
 
 ```
@@ -232,19 +230,19 @@ some-data
 **Read an object that does not exist:**
 
 ```bash
-nimbus nimbus.shards.1.op -H type:1 -H bucketName:nimbus-data -H partitionKey:visits/43 ""
+nimbus nimbus.shards.1.op -H type:1 -H partitionKey:visits/43 ""
 ```
 
 ```
 nimbusStatus: 404
 
-{"error":"object or bucket does not exist","status":404}
+{"error":"object does not exist","status":404}
 ```
 
 **Send a request to the wrong shard,** here 3 instead of 1:
 
 ```bash
-nimbus nimbus.shards.3.op -H type:1 -H bucketName:nimbus-data -H partitionKey:visits/42 ""
+nimbus nimbus.shards.3.op -H type:1 -H partitionKey:visits/42 ""
 ```
 
 ```
@@ -256,7 +254,7 @@ nimbusStatus: 400
 **Save objects to a line (line write):**
 
 ```bash
-nimbus nimbus.shards.14.op -H type:2 -H bucketName:nimbus-data -H partitionKey:audits/users/7 "logged in"
+nimbus nimbus.shards.14.op -H type:2 -H partitionKey:audits/users/7 "logged in"
 ```
 
 ```
@@ -268,7 +266,7 @@ nimbusStatus: 200
 The reply says where the object is in the line. Two more:
 
 ```bash
-nimbus nimbus.shards.14.op -H type:2 -H bucketName:nimbus-data -H partitionKey:audits/users/7 "opened visit 42"
+nimbus nimbus.shards.14.op -H type:2 -H partitionKey:audits/users/7 "opened visit 42"
 ```
 
 ```
@@ -278,7 +276,7 @@ nimbusStatus: 200
 ```
 
 ```bash
-nimbus nimbus.shards.14.op -H type:2 -H bucketName:nimbus-data -H partitionKey:audits/users/7 "logged out"
+nimbus nimbus.shards.14.op -H type:2 -H partitionKey:audits/users/7 "logged out"
 ```
 
 ```
@@ -291,7 +289,7 @@ nimbusStatus: 200
 CLI takes all of them, and stops when no more arrive. The order of the headers can differ:
 
 ```bash
-nimbus nimbus.shards.14.op -H type:3 -H bucketName:nimbus-data -H partitionKey:audits/users/7 --replies=1001 ""
+nimbus nimbus.shards.14.op -H type:3 -H partitionKey:audits/users/7 --replies=1001 ""
 ```
 
 ```
@@ -318,7 +316,7 @@ nimbusStatus: 200
 **Read the line in pages,** here of two objects:
 
 ```bash
-nimbus nimbus.shards.14.op -H type:3 -H bucketName:nimbus-data -H partitionKey:audits/users/7 \
+nimbus nimbus.shards.14.op -H type:3 -H partitionKey:audits/users/7 \
   -H limit:2 --replies=1001 ""
 ```
 
@@ -341,7 +339,7 @@ nimbusStatus: 200
 `end` is `false`, so there is more. The next page starts at `next`:
 
 ```bash
-nimbus nimbus.shards.14.op -H type:3 -H bucketName:nimbus-data -H partitionKey:audits/users/7 \
+nimbus nimbus.shards.14.op -H type:3 -H partitionKey:audits/users/7 \
   -H from:3 -H limit:2 --replies=1001 ""
 ```
 
@@ -435,7 +433,7 @@ shardId = XXH64(key without its one leading slash, seed 0) mod shardCount
 ```
 
 - XXH64 is the 64-bit variant of [xxHash](https://xxhash.com). Use a library; there is one for every common language.
-- The input is the UTF-8 bytes of the [key](#keys), the seed is 0. The bucket name is not part of it.
+- The input is the UTF-8 bytes of the [key](#keys), the seed is 0.
 - **Remove one leading slash before you hash.** `/visits/42` and `visits/42` are the same key, so they are on the same shard.
   With the slash you get another number.
 - Nothing else is changed: no Unicode normalisation, no trimming and no case folding. `Visits/42` and `visits/42` are different
@@ -534,7 +532,6 @@ Header names are case-sensitive. If a header occurs more than once, the first va
 | Header | Required | Value |
 | --- | --- | --- |
 | `type` | yes | exactly `0`, `1`, `2` or `3` |
-| `bucketName` | yes | see [Bucket names](#bucket-names) |
 | `partitionKey` | yes | the [key](#keys). It must belong to the [shard](#shards) of the subject. |
 | `overwrite` | no, only used by point writes | exactly `true` (default) or `false` |
 | `from` | no, only used by line reads | the first position to read, 1 or more, by default `1` |
@@ -546,17 +543,6 @@ digits only, without a sign and without a leading zero. Every implementation of 
 
 An operation does not look at headers it does not use, whatever their value is: only a point write looks at `overwrite`, and
 only a line read looks at `from` and `limit`.
-
-#### Bucket names
-
-The strict S3 rules:
-
-- 3 to 63 characters: lowercase letters, digits, dots and hyphens
-- starts and ends with a letter or digit
-- no `..`, `.-` or `-.`
-- not an IP address
-
-The bucket must exist. NimbusDb has no request to create one.
 
 #### Keys
 
@@ -656,7 +642,7 @@ Special cases:
 
 - **`from` is behind the end of the line:** only the final message, with status 200, `end` is `true`, and `next` is the last
   position of the line plus 1. For a line with 5 objects, `from: 100` gives `next` 6.
-- **The read fails before the first object,** for example with 404 because there is no line under the key, or no such bucket: a
+- **The read fails before the first object,** for example with 404 because there is no line under the key: a
   single message like every other failure, `{"error":"<text>","status":<code>}`.
 - **The read fails after at least one object:** the final message has the status of the failure and the body
   `{"error":"<text>","status":<code>,"next":n,"end":false}`. `next` is the first position that was not sent. Everything before
@@ -733,11 +719,10 @@ subject, and the client gets nothing. NATS client libraries use such an inbox by
 | --- | --- | --- |
 | 200 | Done | - |
 | 400 | A header is missing or invalid, the key does not belong to the shard the request was sent to, or the object store does not accept the key (for example a path segment of more than 255 bytes on MinIO) | No, fix the request. After a change of the shard count see [above](#when-the-shard-count-changes). |
-| 403 | The storage key of the server may not use this bucket or object | No |
-| 404 | The object, the line or the bucket does not exist (for writes: the bucket) | No |
+| 404 | The object or the line does not exist. Only reads get this. | No |
 | 409 | `overwrite` is `false` and the object exists | No, but see [below](#409-on-a-create-only-write) |
 | 413 | The object is too large, see [Sizes](#sizes) | No |
-| 500 | Unexpected failure, or a damaged line | At most a few times. For writes see [below](#unknown-outcome-of-a-write). |
+| 500 | Unexpected failure, a damaged line, or the object store does not let the server use its bucket: it is missing, or the access is denied. The operator finds the cause in the log of the server. | At most a few times. For writes see [below](#unknown-outcome-of-a-write). |
 | 503 | The server is busy, the request took too long, or the object store is unreachable or too busy itself | Yes, with growing, [random pauses](#pause-after-a-503). For writes see [below](#unknown-outcome-of-a-write). |
 
 Two outcomes come from NATS and have no `nimbusStatus`:

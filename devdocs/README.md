@@ -12,8 +12,8 @@ API, such as bucket, key, point, line and shard.
 
 ## Overview
 
-NimbusDb is a process between NATS and an S3 compatible object store. It keeps nothing on disk: every acknowledged write is in
-the object store. In memory it has two caches, which it can lose at any time.
+NimbusDb is a process between NATS and one bucket of an S3 compatible object store. It keeps nothing on disk: every acknowledged
+write is in the bucket. In memory it has two caches, which it can lose at any time.
 
 Inside an instance, three kinds of code work on a request:
 
@@ -39,7 +39,7 @@ operations and line writes, and the line reader answers line reads.
 2. The callback calculates the shard of the key, the same way the client did
    ([XXH64 mod shardCount](api.md#how-to-calculate-the-shard), in `db/shard.go`). A request that arrived on another
    shard is answered with 400.
-3. The callback picks a worker by hashing the bucket and the key (FNV-1a), and puts the request into the queue of that
+3. The callback picks a worker by hashing the key (FNV-1a), and puts the request into the queue of that
    worker without ever waiting. This hash is internal and has nothing to do with the shard.
 4. The worker takes requests from its queue one at a time. The deadline is the time of receipt plus `db.requestTimeout`. A
    request that is already late is answered with 503 without touching the object store.
@@ -91,6 +91,9 @@ does.
 
 ### Object store access
 
+- A missing bucket, a denied access and refused credentials are problems of the server, not of the client: the client gets a 500, and
+  the log has the cause. A missing bucket is never reported as a missing object. The answer to a HEAD cannot always tell the two
+  apart. So before a line read says that a page is behind the end of its line, it asks once more with a GET.
 - A point read is one GET. The size is known before the content, so an object that is too large is refused without downloading
   it.
 - A point write is one PUT, never a multipart upload. A create-only write is a PUT with `If-None-Match: *`, which the object
@@ -172,10 +175,10 @@ A restart forgets these keys, but a write sent before the restart may still arri
 point cache for the first minute after its start ([`db.pointCacheDelay`](config.md#caches)). All point reads go to the object store
 until then, so expect a hit rate of zero at first.
 
-Unknown is every outcome except a clear answer of the object store: stored, or refused with 403, 404, 409 or 413. A request that never
-reached the object store, for example because the queue was full, changes nothing.
+Unknown is every outcome except a clear answer of the object store: stored, already there, too large, access denied or no such
+bucket. A request that never reached the object store, for example because the queue was full, changes nothing.
 
-NimbusDb remembers these keys in a bitmap of 1 MiB, by a hash of bucket and key. It cannot overflow. Two keys can share a bit, and
+NimbusDb remembers these keys in a bitmap of 1 MiB, by a hash of the key. It cannot overflow. Two keys can share a bit, and
 then the second one is not cached either, which costs time but is never wrong. `nimbusdb_uncacheable_keys_total` counts how often it
 happens.
 
@@ -183,15 +186,19 @@ All this needs a single instance: see [One instance](config.md#one-instance).
 
 ## Startup
 
-In this order, and each failure ends the process with exit code 1:
+In this order, and each failure ends the process with exit code 1, with one exception in step 3:
 
 1. Read arguments and [configuration](config.md).
 2. Connect to NATS.
-3. Check that the object store answers and accepts the key (at most 10 s).
+3. Check the bucket: NimbusDb asks it once for an object that does not exist, and waits at most `db.requestTimeout`.
+   - The object store says no, because the bucket is missing, the access is denied or the credentials are wrong: that is a failure. The
+     log names the bucket and the setting.
+   - There is no clear answer, because the object store is unreachable, too slow or has a problem of its own: NimbusDb logs a warning
+     and **starts all the same**. Requests get a 503 until the object store is back, as in any later outage.
 4. Start the workers and subscribe. NimbusDb waits for the NATS server to confirm, so a denied subscription is a failure.
 5. Start the HTTP server.
 
-NimbusDb does not wait for NATS or the object store to appear. Whatever runs it has to restart it.
+NimbusDb does not wait for NATS to appear. Whatever runs it has to restart it.
 
 ## Shutdown
 
@@ -293,7 +300,7 @@ What is missing: the metadata cluster, the assignment, and subscribing and unsub
 - **No compaction.** A line with many small objects stays many small files, and reading it needs one request per file.
 - **A line write can be stored twice** if the client repeats it after a 503. NimbusDb does not recognise the repetition.
 - **Nothing can be deleted, listed or searched.** There are no requests for that.
-- **No way to create buckets.** See [Buckets](config.md#buckets).
+- **One bucket for each NimbusDb,** and no way to create it. See [Buckets](config.md#buckets).
 - **Object size.** An object must fit into one NATS message. See [Sizes](api.md#sizes).
 - **No access control of its own.** See the [trust model](config.md#trust-model).
 - **Tested with MinIO only.** Another S3 compatible store must support `If-None-Match: *` on PUT.

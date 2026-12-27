@@ -7,12 +7,12 @@ shard and subject are explained in the [concepts](api.md#concepts) of the API.
 
 Most settings have a default. To start, NimbusDb needs to know:
 
-- **Where the object store is, and a key for it:** `blob.endpoint`, `blob.accessKeyID` and `blob.secretAccessKey`. These have no
-  default. The key needs [permissions](#minio-permissions) for your buckets.
+- **Where the object store is, a key for it, and the bucket:** `blob.endpoint`, `blob.accessKeyID`, `blob.secretAccessKey` and
+  `blob.bucket`. These have no default. The key needs [permissions](#minio-permissions) for the bucket.
 - **Where NATS is, and how to log in:** `nats.url`, and `nats.creds` if your NATS server uses creds files.
 - **Whether the object store uses HTTPS:** set `blob.useSSL: true` if it does. The default is plain HTTP.
 
-You also have to [create the buckets](#buckets).
+You also have to [create the bucket](#buckets).
 
 ## Sources
 
@@ -42,7 +42,7 @@ Settings are read once. Changing one needs a restart.
 
 ## Settings
 
-All instances that serve the same subject prefix must use the same `shardCount` and should use the same object store.
+All instances that serve the same subject prefix must use the same `shardCount`, the same object store and the same bucket.
 
 ### General
 
@@ -74,6 +74,7 @@ You can change the shard count later:
 | `blob.endpoint` | `BLOB_ENDPOINT` | - | required | `host` or `host:port`, without scheme or path |
 | `blob.accessKeyID` | `BLOB_ACCESS_KEY_ID` | - | required | Access key |
 | `blob.secretAccessKey` | `BLOB_SECRET_ACCESS_KEY` | - | required | Secret key |
+| `blob.bucket` | `BLOB_BUCKET` | - | required, [a valid name](#buckets) | The bucket with all data of this NimbusDb. It must exist. |
 | `blob.useSSL` | `BLOB_USE_SSL` | `false` | boolean | Use HTTPS. While it is `false`, a warning is logged at startup. |
 
 ### NATS
@@ -117,7 +118,7 @@ A *worker* carries out one storage operation at a time, and has a queue for the 
 - For the time of **`db.pointCacheDelay`** after a start, every point read goes to the object store. A write from before the restart
   may still arrive in this time, and the cache would [not notice it](README.md#when-a-point-is-not-cached).
 - The **manifest cache** keeps the number of the last file for each line, so that a line write is a single request to the object
-  store. An entry needs about 200 bytes plus the length of bucket and key: the default is enough for about 200,000 lines with
+  store. An entry needs about 200 bytes plus the length of the key: the default is enough for about 200,000 lines with
   keys of 100 bytes. Without an entry NimbusDb has to look for the [end of the line](README.md#the-end-of-a-line) first.
 - To choose a size, look at the share of hits in the [metrics](metrics.md#useful-queries). If it is low and there are
   many evictions, more memory helps. If there are no evictions, the cache is large enough.
@@ -209,9 +210,9 @@ NimbusDb never logs `blob.accessKeyID`, `blob.secretAccessKey` or `nats.creds`. 
 
 ## One instance
 
-**Run exactly one instance for a subject prefix,** until the [distributed mode](README.md#planned-shard-ownership) exists. The
-point cache only knows the writes that go through its own instance. With a second one, or when something else writes to the
-bucket, it returns old objects.
+**Run exactly one instance for a subject prefix and its bucket,** until the [distributed mode](README.md#planned-shard-ownership)
+exists. The point cache only knows the writes that go through its own instance. With a second one, or when something else writes to
+the bucket, it returns old objects.
 
 - Replace the instance on an update, do not overlap: stop the old one, then start the new one. In Kubernetes that is
   `replicas: 1` with `strategy: { type: Recreate }`. The default, `RollingUpdate`, runs two for a moment.
@@ -225,14 +226,11 @@ NimbusDb does not check this.
 ### Trust model
 
 NimbusDb does not know who sends a request and has no permissions of its own. **Whoever may publish to the shard subjects
-can read and overwrite every object in every bucket that the MinIO key of NimbusDb can reach.** Access is controlled in
-two places only:
+can read and overwrite everything in its bucket.** Only the NATS permissions decide who that is.
 
-- NATS permissions decide who can send requests.
-- The policy of the MinIO key decides which buckets those requests can reach.
-
-If two groups of clients must not see each other's data, give each its own NimbusDb with its own subject prefix, its own NATS
-permissions and its own MinIO key.
+A request cannot reach another bucket. If two groups of clients must not see each other's data, give each its own NimbusDb with its
+own bucket, its own subject prefix, its own NATS permissions and its own MinIO key. The policy of the key should allow that
+one bucket only, so that a wrong `blob.bucket` cannot open the data of another NimbusDb.
 
 [`deploy/compose/`](../deploy/compose) contains working examples of everything below: `nats.conf` and `storage-policy.json`.
 
@@ -260,28 +258,47 @@ permissions and its own MinIO key.
 
 | Action | On | Why |
 | --- | --- | --- |
-| `s3:GetObject` | objects | Reads, and finding the end of a line |
-| `s3:PutObject` | objects | Writes |
+| `s3:GetObject` | the objects of the bucket | Reads, and finding the end of a line |
+| `s3:PutObject` | the objects of the bucket | Writes |
+| `s3:ListBucket` | the bucket itself | Without it an object store may answer "access denied" instead of "not found" for a missing object |
 
-That is all MinIO needs, and all `storage-policy.json` grants: with these two actions on `arn:aws:s3:::nimbus-*/*` MinIO
-answers "not found" for a missing object and for a missing `nimbus-*` bucket, and "access denied" (403) for every other
-bucket. Checked with the MinIO release in `compose.yaml`.
+For the bucket `my-bucket` the policy is:
 
-AWS S3 needs one more: `s3:ListBucket` on the buckets. Without it S3 answers "access denied" instead of "not found"
-for a missing object. A read then gets a 403 instead of a 404, and line operations cannot work, because NimbusDb finds the end
-of a line by asking for a file that does not exist.
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": ["arn:aws:s3:::my-bucket/*"] },
+    { "Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": ["arn:aws:s3:::my-bucket"] }
+  ]
+}
+```
 
-Not needed: `s3:GetBucketLocation` (the MinIO library asks for the region once per bucket and assumes `us-east-1` when that
-is refused), deleting, listing all buckets, creating buckets, admin rights. At startup NimbusDb tries to list the buckets
-to check the connection and the key, but a plain "access denied" counts as success.
+**AWS S3 needs `s3:ListBucket`.** Without it, a missing object looks like a forbidden one: point reads could not answer 404, and line
+operations could not find the end of a line, because they ask for a file that does not exist. So NimbusDb does not start with such a
+key. MinIO answers "not found" without this permission. That is why the `storage-policy.json` of the local stack can leave it out.
+Checked with the MinIO release in `compose.yaml`.
 
-Restrict the resources to the buckets of this instance, for example `arn:aws:s3:::nimbus-*`.
+Not needed: `s3:GetBucketLocation` (the MinIO library asks for the region of the bucket and assumes `us-east-1` when that
+is refused), deleting, listing all buckets, creating buckets, admin rights.
 
 ### Buckets
 
-Create [buckets](api.md#bucket) yourself, before the first write. NimbusDb cannot do it.
+One NimbusDb serves one [bucket](api.md#bucket), the one in `blob.bucket`. Create it yourself before the first start. NimbusDb
+cannot do it. [`storage-setup.sh`](../deploy/compose/storage-setup.sh) shows how to create a bucket and the restricted key with `mc`.
+
+**Names** follow the strict S3 rules. A name that breaks them is refused at startup:
+
+- 3 to 63 characters: lowercase letters, digits, dots and hyphens
+- starts and ends with a letter or digit
+- no `..`, `.-` or `-.`
+- not an IP address
+
+**Several databases** are several NimbusDb deployments, each with its own bucket and its own `nats.subjectPrefix`. They can share the NATS
+server and the object store. Two deployments must never share a bucket: see [One instance](#one-instance).
+
+**NimbusDb checks the bucket [at startup](README.md#startup).** If the bucket is missing, or the access is denied, NimbusDb does not
+start. The check only reads. A key that may not write is noticed at the first write, which is then answered with 500.
 
 **Leave object versioning off.** NimbusDb does not need it, see [Why no versioning](README.md#why-no-versioning). With versioning the
 old content of overwritten points stays in the bucket until something deletes it.
-
-[`storage-setup.sh`](../deploy/compose/storage-setup.sh) shows how to create a bucket and the restricted key with `mc`.

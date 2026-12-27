@@ -63,7 +63,7 @@ The answer `Ready` means that NimbusDb takes requests. Now save and read your fi
 ## API
 
 See [API Doc](devdocs/api.md). It starts with the [concepts](devdocs/api.md#concepts): what a bucket, a key, a point, a
-line and a shard are, and why a request needs them.
+line and a shard are, and what a request needs.
 
 ## Operation
 

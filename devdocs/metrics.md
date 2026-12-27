@@ -68,12 +68,13 @@ that must work for every implementation on them. Of the process metrics, every i
   - `create`: writes the next file of a line
   - `head`: asks whether a file of a line exists
   - `replace`: writes a manifest
-- `result` of storage calls: `ok`, `not_found`, `already_exists`, `too_large`, `access_denied` (the storage key may not
-  use the bucket or object), `invalid_name` (the object store does not accept the name), `unavailable` (unreachable,
-  timed out, too busy, shutting down or a server error) or `error` (everything else). For lines, `not_found` is normal: it is how
+- `result` of storage calls: `ok`, `not_found`, `already_exists`, `too_large`, `access_denied` (the policy of the
+  storage key does not allow the call), `invalid_name` (the object store does not accept the name), `unavailable` (unreachable,
+  timed out, too busy, shutting down or a server error) or `error` (everything else, also a missing
+  bucket and refused credentials). For lines, `not_found` is normal: it is how
   NimbusDb sees where a line ends.
 
-Bucket names, keys, clients and error texts are never labels. Clients could create any number of series with them.
+Keys, clients and error texts are never labels. Clients could create any number of series with them.
 
 The common series exist from the start with the value 0, so `rate()` and alerts work before the first request:
 
@@ -153,7 +154,7 @@ The thresholds are starting points. Adjust them to your traffic.
 | NATS disconnected | `nimbusdb_nats_connected == 0` | 1m | The instance gets no requests |
 | Unstable NATS connection | `increase(nimbusdb_nats_reconnects_total[15m]) > 3` | - | Network or NATS trouble |
 | Object store unavailable | `sum(rate(nimbusdb_storage_operation_duration_seconds_count{result="unavailable"}[5m])) > 0` | 5m | Reads and writes fail with 503. `/ready` does not show this. |
-| Object store refuses requests | `sum(rate(nimbusdb_storage_operation_duration_seconds_count{result=~"access_denied\|error"}[5m])) > 0` | 5m | `access_denied`: the policy of the MinIO key, or clients asking for buckets they should not. `error`: the log has the details. |
+| Object store refuses requests | `sum(rate(nimbusdb_storage_operation_duration_seconds_count{result=~"access_denied\|error"}[5m])) > 0` | 5m | Requests fail with 500. `access_denied`: the [policy](config.md#minio-permissions) of the MinIO key. `error`: for example a missing bucket. The log has the details. |
 | Too many failures | the failure share above `> 0.01` | 5m | Clients see errors |
 | Overload | `sum(nimbusdb_queued_requests) > 100` | 5m | The object store is too slow for the load, or there are too few workers |
 | Dropped messages | `increase(nimbusdb_dropped_messages_total[5m]) > 0` | - | Clients wait for replies that never come |
