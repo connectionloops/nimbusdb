@@ -365,7 +365,8 @@ func TestShutdownEndsAPage(t *testing.T) {
 	t.Parallel()
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
-	settings := harness.Env{"DB_LINE_READERS": "1", "DB_MAX_CONCURRENT_READS": "2", "DB_REQUEST_TIMEOUT": "5m", "SHUTDOWN_TIMEOUT": "20s", "NATS_SUBJECT_PREFIX": "page-shutdown"}
+	settings := harness.Env{"DB_LINE_READERS": "1", "DB_MAX_CONCURRENT_READS": "2", "DB_REQUEST_TIMEOUT": "5m", "SHUTDOWN_TIMEOUT": "20s",
+		"NATS_SUBJECT_PREFIX": "page-shutdown", "BLOB_BUCKET": lab.NewBucket()}
 	server := lab.StartServer(settings)
 	db := server.Connect()
 	line := harness.NumberedObjects(1, 600)

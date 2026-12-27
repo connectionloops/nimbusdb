@@ -228,8 +228,9 @@ accept 503 or start a server with more readers. The same goes for requests for o
 | A reply subject outside the inboxes gets nothing; the server says so in a metric and goes on | `TestReplySubjectOutsideTheInboxes` |
 | With the recommended permissions one inbox is good for any number of requests | `TestOneInboxForManyRequests` |
 | A denied subscription fails the start | `TestLeastNATSPermissions` |
-| `s3:GetObject` and `s3:PutObject` are enough, no right to list is needed | `TestLeastStoragePermissions`, and the key of the shared stack |
-| Without `s3:ListBucket` AWS answers 403 for a missing object | not testable here: MinIO answers 404 |
+| `s3:GetObject` and `s3:PutObject` are enough for MinIO, no right to list is needed | `TestLeastStoragePermissions`, and the key of the shared stack |
+| Without `s3:ListBucket` AWS answers 403 for a missing object, and the server does not start | `TestMissingObjectsThatLookForbidden`, by a proxy that answers like AWS |
+| A key that may not write is noticed at the first write, which is 500 | `TestReadOnlyKey` |
 
 ## [Metrics](../devdocs/metrics.md)
 

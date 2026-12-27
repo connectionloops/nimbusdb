@@ -104,6 +104,37 @@ func TestUnusableBucketEndsTheStart(t *testing.T) {
 	}
 }
 
+// TestMissingObjectsThatLookForbidden lets the storage answer like AWS does when the key may not list the bucket: 403 for an
+// object that does not exist. Such a server could never answer 404 nor find the end of a line, so it must not start.
+func TestMissingObjectsThatLookForbidden(t *testing.T) {
+	t.Parallel()
+	lab := harness.CalmLab(t)
+	gate := lab.GateStorage()
+	server := lab.StartServer(nil)
+	gate.Treat("GET", "*", harness.Always, harness.Answer(http.StatusForbidden, "AccessDenied"))
+	server.Refuses(t, harness.Launch{})
+}
+
+// TestReadOnlyKey starts a server with a key that may not write. The check at the start only reads, so this shows at the first
+// write.
+func TestReadOnlyKey(t *testing.T) {
+	t.Parallel()
+	lab := harness.CalmLab(t)
+	bucket := lab.NewBucket()
+	lab.AddStorageUser("reader", "reader-secret", harness.ObjectPolicy(bucket, "s3:GetObject"))
+	db := lab.StartServer(harness.Env{
+		"BLOB_BUCKET": bucket, "BLOB_ACCESS_KEY_ID": "reader", "BLOB_SECRET_ACCESS_KEY": "reader-secret",
+	}).Connect()
+	db.Storage.Put(harness.Point("f"), []byte("point"))
+	db.Storage.PutLine("f", 1, []byte("line"))
+	db.Read("f").Returns([]byte("point"))
+	db.LineRead("f").Holds([]byte("line")).EndsWith(2, true)
+	db.Write("f", []byte("x")).FailsWith(harness.InternalError)
+	db.LineWrite("f", []byte("x")).FailsWith(harness.InternalError)
+	db.Storage.Holds(harness.Point("f"), []byte("point"))
+	db.Storage.HoldsLine("f", []byte("line"))
+}
+
 // TestUnclearAnswerDoesNotStopTheStart lets the storage answer the first question with trouble. That says nothing about the
 // bucket, so the server starts. Its requests get 503 until the storage is well again.
 func TestUnclearAnswerDoesNotStopTheStart(t *testing.T) {
