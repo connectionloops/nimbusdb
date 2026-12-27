@@ -3,6 +3,7 @@ package harness
 import (
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,11 +26,14 @@ type DB struct {
 	// Shards is the shard count the server reported.
 	Shards int
 
+	// prefix starts every key that the client sends, see NewRange. It is empty for the only user of a bucket.
+	prefix string
 	// t is the test that owns the client.
 	t testing.TB
 }
 
-// OpenShared connects to the stack that is already running.
+// OpenShared connects to the stack that is already running. All tests use its one bucket at the same time, so the client
+// has a range of keys of its own, see NewRange.
 //
 // params:
 //   - t: The running test. The connection closes when it ends.
@@ -38,7 +42,7 @@ type DB struct {
 //   - *DB: A client that is ready to use.
 func OpenShared(t testing.TB) *DB {
 	t.Helper()
-	return Connect(t, SharedStack())
+	return Connect(t, SharedStack()).NewRange()
 }
 
 // Connect connects to a NimbusDb and asks it for its shard count.
@@ -111,28 +115,26 @@ func (db *DB) For(t testing.TB) *DB {
 // Write stores an object through NimbusDb.
 //
 // params:
-//   - bucket: The bucket name.
 //   - key: The key of the object.
 //   - body: The bytes to store.
 //   - options: Changes to the plain request.
 //
 // return:
 //   - *Reply: The answer.
-func (db *DB) Write(bucket, key string, body []byte, options ...Option) *Reply {
-	return db.Send(db.WriteRequest(bucket, key, body, options...))
+func (db *DB) Write(key string, body []byte, options ...Option) *Reply {
+	return db.Send(db.WriteRequest(key, body, options...))
 }
 
 // Read fetches an object through NimbusDb.
 //
 // params:
-//   - bucket: The bucket name.
 //   - key: The key of the object.
 //   - options: Changes to the plain request.
 //
 // return:
 //   - *Reply: The answer.
-func (db *DB) Read(bucket, key string, options ...Option) *Reply {
-	return db.Send(db.ReadRequest(bucket, key, options...))
+func (db *DB) Read(key string, options ...Option) *Reply {
+	return db.Send(db.ReadRequest(key, options...))
 }
 
 // Send sends any request, waits for its reply and checks the rules that hold for every reply.
@@ -191,19 +193,39 @@ func (db *DB) ShardCount() int {
 	return count
 }
 
-// NewBucket creates an empty bucket that disappears when the test ends.
+// NewRange returns a client with a range of keys that nobody else uses. A prefix does that: the methods of the client and of
+// its Storage put it in front of every key, so a test need not know about it. The options of a request don't. Whatever
+// they set is sent as it is. The objects disappear when the test ends.
 //
 // return:
-//   - string: The unique name of the bucket.
-func (db *DB) NewBucket() string {
+//   - *DB: The new client. It shares the connections.
+func (db *DB) NewRange() *DB {
 	db.t.Helper()
-	return db.Storage.NewBucket()
+	ranged := db.For(db.t)
+	ranged.prefix = fmt.Sprintf("%08x/", rand.Uint32())
+	ranged.Storage.prefix = ranged.prefix
+	db.t.Cleanup(ranged.Storage.removeRange)
+	return ranged
+}
+
+// Key returns the partition key that is sent for a key of the test. Only tests that set the header themselves need it.
+//
+// params:
+//   - key: The key as the test knows it. One leading slash stays in front.
+//
+// return:
+//   - string: The key with the prefix of the client.
+func (db *DB) Key(key string) string {
+	if rest, slash := strings.CutPrefix(key, "/"); slash {
+		return "/" + db.prefix + rest
+	}
+	return db.prefix + key
 }
 
 // describe names a request in failure messages.
 func describe(msg *nats.Msg) string {
-	return fmt.Sprintf("%s type=%q bucket=%.80q key=%.80q overwrite=%q (%d bytes)", msg.Subject,
-		msg.Header["type"], msg.Header["bucketName"], msg.Header["partitionKey"], msg.Header["overwrite"], len(msg.Data))
+	return fmt.Sprintf("%s type=%q key=%.80q overwrite=%q (%d bytes)", msg.Subject,
+		msg.Header["type"], msg.Header["partitionKey"], msg.Header["overwrite"], len(msg.Data))
 }
 
 // RandomBytes returns bytes that no encoding, trimming or parsing survives unnoticed.

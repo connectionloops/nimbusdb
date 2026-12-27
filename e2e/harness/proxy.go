@@ -72,8 +72,8 @@ func (l *Lab) ProxyStorage(intercept Intercept) {
 type StorageRequest struct {
 	// Method is GET, HEAD or PUT.
 	Method string
-	// Path is /{bucket}/{key}.
-	Path string
+	// Key is the key in the bucket, empty for a question about the bucket itself.
+	Key string
 	// IfNoneMatch and IfMatch are the conditions of a write, or empty.
 	IfNoneMatch, IfMatch string
 }
@@ -89,7 +89,7 @@ type Gate struct {
 	waiting int
 	// arrived lists the requests that came to the gate, in order.
 	arrived []StorageRequest
-	// passed counts the requests that went on to the storage, by method and path.
+	// passed counts the requests that went on to the storage, by method and key.
 	passed map[string]int
 	// treatments are the special cases, the oldest first.
 	treatments []*treatment
@@ -97,8 +97,8 @@ type Gate struct {
 
 // treatment handles some requests instead of the storage.
 type treatment struct {
-	// method and path select the requests. A path that ends with * selects all that start like it.
-	method, path string
+	// method and key select the requests. A key that ends with * selects all that start like it.
+	method, key string
 	// left is how many more requests it takes, or negative when there is no limit.
 	left int
 	// handle answers the request.
@@ -107,8 +107,8 @@ type treatment struct {
 
 // matches reports whether the treatment is for this request.
 func (t *treatment) matches(request StorageRequest) bool {
-	start, open := strings.CutSuffix(t.path, "*")
-	return t.left != 0 && t.method == request.Method && (request.Path == t.path || open && strings.HasPrefix(request.Path, start))
+	start, open := strings.CutSuffix(t.key, "*")
+	return t.left != 0 && t.method == request.Method && (request.Key == t.key || open && strings.HasPrefix(request.Key, start))
 }
 
 // GateStorage puts an open gate in front of the storage, for servers that start afterwards. Other tests that use the
@@ -132,8 +132,9 @@ func (g *Gate) intercept(answer http.ResponseWriter, request *http.Request, forw
 		return
 	}
 	request.Body = io.NopCloser(bytes.NewReader(body))
+	_, key, _ := strings.Cut(strings.TrimPrefix(request.URL.Path, "/"), "/")
 	handle, pass := g.pass(request.Context(), StorageRequest{
-		Method: request.Method, Path: request.URL.Path,
+		Method: request.Method, Key: key,
 		IfNoneMatch: request.Header.Get("If-None-Match"), IfMatch: request.Header.Get("If-Match"),
 	})
 	switch {
@@ -171,7 +172,7 @@ func (g *Gate) pass(ctx context.Context, request StorageRequest) (Intercept, boo
 			return special.handle, true
 		}
 	}
-	g.passed[request.Method+" "+request.Path]++
+	g.passed[request.Method+" "+request.Key]++
 	return nil, true
 }
 
@@ -180,14 +181,13 @@ func (g *Gate) pass(ctx context.Context, request StorageRequest) (Intercept, boo
 //
 // params:
 //   - method: GET, HEAD or PUT.
-//   - bucket: The bucket.
 //   - key: The key in the bucket, see Point, LineFile and Manifest.
 //
 // return:
 //   - int: The number of requests.
-func (g *Gate) Arrived(method, bucket, key string) int {
+func (g *Gate) Arrived(method, key string) int {
 	count := 0
-	for _, request := range g.Requests(bucket, key) {
+	for _, request := range g.Requests(key) {
 		if request.Method == method {
 			count++
 		}
@@ -198,18 +198,17 @@ func (g *Gate) Arrived(method, bucket, key string) int {
 // Requests lists the requests that have come to the gate, in order.
 //
 // params:
-//   - bucket: The bucket.
 //   - key: The key in the bucket. When it ends with *, all keys that start like it.
 //
 // return:
 //   - []StorageRequest: The requests.
-func (g *Gate) Requests(bucket, key string) []StorageRequest {
+func (g *Gate) Requests(key string) []StorageRequest {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	path, open := strings.CutSuffix("/"+bucket+"/"+key, "*")
+	start, open := strings.CutSuffix(key, "*")
 	var found []StorageRequest
 	for _, request := range g.arrived {
-		if request.Path == path || open && strings.HasPrefix(request.Path, path) {
+		if request.Key == start || open && strings.HasPrefix(request.Key, start) {
 			found = append(found, request)
 		}
 	}
@@ -227,15 +226,14 @@ func (g *Gate) Forget() {
 //
 // params:
 //   - method: GET, HEAD or PUT.
-//   - bucket: The bucket.
 //   - key: The key in the bucket.
 //
 // return:
 //   - int: The number of requests.
-func (g *Gate) Passed(method, bucket, key string) int {
+func (g *Gate) Passed(method, key string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.passed[method+" /"+bucket+"/"+key]
+	return g.passed[method+" "+key]
 }
 
 // Always is the number of requests for a treatment that never ends.
@@ -246,14 +244,13 @@ const Always = -1
 //
 // params:
 //   - method: GET, HEAD or PUT.
-//   - bucket: The bucket.
 //   - key: The key in the bucket. When it ends with *, all keys that start like it.
 //   - times: How many requests it handles, or Always.
 //   - handle: Handles each request, for example LoseAnswer.
-func (g *Gate) Treat(method, bucket, key string, times int, handle Intercept) {
+func (g *Gate) Treat(method, key string, times int, handle Intercept) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.treatments = append(g.treatments, &treatment{method: method, path: "/" + bucket + "/" + key, left: times, handle: handle})
+	g.treatments = append(g.treatments, &treatment{method: method, key: key, left: times, handle: handle})
 }
 
 // Cure removes all treatments.
@@ -380,13 +377,12 @@ type LateRequest struct {
 //
 // params:
 //   - method: GET, HEAD or PUT.
-//   - bucket: The bucket.
 //   - key: The key in the bucket.
 //
 // return:
 //   - *LateRequest: The request, once it has come.
-func (g *Gate) Postpone(method, bucket, key string) *LateRequest {
-	return g.catch(method, bucket, key, func(_ http.ResponseWriter, request *http.Request) { <-request.Context().Done() })
+func (g *Gate) Postpone(method, key string) *LateRequest {
+	return g.catch(method, key, func(_ http.ResponseWriter, request *http.Request) { <-request.Context().Done() })
 }
 
 // Detour catches the next request for a key and breaks its connection at once. The request is still on its way, and a server
@@ -395,19 +391,18 @@ func (g *Gate) Postpone(method, bucket, key string) *LateRequest {
 // params:
 //   - t: The running test.
 //   - method: GET, HEAD or PUT.
-//   - bucket: The bucket.
 //   - key: The key in the bucket.
 //
 // return:
 //   - *LateRequest: The request, once it has come.
-func (g *Gate) Detour(t testing.TB, method, bucket, key string) *LateRequest {
-	return g.catch(method, bucket, key, func(answer http.ResponseWriter, _ *http.Request) { DropConnection(t, answer) })
+func (g *Gate) Detour(t testing.TB, method, key string) *LateRequest {
+	return g.catch(method, key, func(answer http.ResponseWriter, _ *http.Request) { DropConnection(t, answer) })
 }
 
 // catch keeps the next request for a key and lets a function deal with the server that waits for the answer.
-func (g *Gate) catch(method, bucket, key string, respond func(http.ResponseWriter, *http.Request)) *LateRequest {
+func (g *Gate) catch(method, key string, respond func(http.ResponseWriter, *http.Request)) *LateRequest {
 	late := &LateRequest{caught: make(chan struct{})}
-	g.Treat(method, bucket, key, 1, func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
+	g.Treat(method, key, 1, func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
 		body, _ := io.ReadAll(request.Body)
 		late.land = func() int {
 			again := request.Clone(context.Background())

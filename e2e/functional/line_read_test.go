@@ -13,10 +13,9 @@ import (
 func TestLineReadPages(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
-	bucket := db.NewBucket()
 	line := harness.NumberedObjects(1, 10)
 	for i, body := range line {
-		db.LineWrite(bucket, "line", body).IsStoredAt(i + 1)
+		db.LineWrite("line", body).IsStoredAt(i + 1)
 	}
 
 	for title, test := range map[string]struct {
@@ -47,7 +46,7 @@ func TestLineReadPages(t *testing.T) {
 		"more files than readers": {[]harness.Option{harness.From(2), harness.Limit(8)}, 2, 9, 10, false},
 	} {
 		t.Run(title, func(t *testing.T) {
-			page := db.For(t).LineRead(bucket, "line", test.options...).EndsWith(test.next, test.end)
+			page := db.For(t).LineRead("line", test.options...).EndsWith(test.next, test.end)
 			if test.last < test.first {
 				page.Holds()
 				return
@@ -57,13 +56,13 @@ func TestLineReadPages(t *testing.T) {
 	}
 	t.Run("limit is exactly the rest", func(t *testing.T) {
 		// Whether the server looks for an eleventh object is its own business. Then it may say either.
-		page := db.For(t).LineRead(bucket, "line", harness.Limit(10)).Holds(line...)
+		page := db.For(t).LineRead("line", harness.Limit(10)).Holds(line...)
 		page.EndsWith(11, page.End)
 	})
 	t.Run("page by page", func(t *testing.T) {
 		db := db.For(t)
 		for _, limit := range []int{1, 3, 5, 10} {
-			if got := db.ReadLine(bucket, "line", harness.Limit(limit)); len(got) != len(line) {
+			if got := db.ReadLine("line", harness.Limit(limit)); len(got) != len(line) {
 				t.Errorf("pages of %d objects gave %d objects, want %d", limit, len(got), len(line))
 			}
 		}
@@ -74,19 +73,18 @@ func TestLineReadPages(t *testing.T) {
 func TestInvalidPages(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
-	bucket := db.NewBucket()
-	db.LineWrite(bucket, "line", []byte("x")).IsStoredAt(1)
+	db.LineWrite("line", []byte("x")).IsStoredAt(1)
 	invalid := []string{"0", "-1", "+1", "01", "001", "1.0", "1e0", "0x1", "1_0", "1,0", "one", "null", "١", "1a", "-0", "1 0"}
 	for header, more := range map[string][]string{"from": nil, "limit": {"1001", "4294967297", "18446744073709551617"}} {
 		for _, value := range append(more, invalid...) {
 			t.Run(header+"="+value, func(t *testing.T) {
-				db.For(t).LineRead(bucket, "line", harness.With(header, value)).Holds().FailsWith(harness.BadRequest, 0)
+				db.For(t).LineRead("line", harness.With(header, value)).Holds().FailsWith(harness.BadRequest, 0)
 			})
 		}
 	}
 	for _, name := range []string{"From", "LIMIT"} {
 		t.Run("header names are case-sensitive: "+name, func(t *testing.T) {
-			db.For(t).LineRead(bucket, "line", harness.With(name, "0")).Holds([]byte("x")).EndsWith(2, true)
+			db.For(t).LineRead("line", harness.With(name, "0")).Holds([]byte("x")).EndsWith(2, true)
 		})
 	}
 }
@@ -95,12 +93,11 @@ func TestInvalidPages(t *testing.T) {
 func TestLongestPage(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
-	bucket := db.NewBucket()
 	line := harness.NumberedObjects(1, harness.MaxPageObjects+3)
-	db.Storage.PutLine(bucket, "line", 1, line...)
-	db.LineRead(bucket, "line").Holds(line[:1000]...).EndsWith(1001, false)
-	db.LineRead(bucket, "line", harness.Limit(1000), harness.From(3)).Holds(line[2:1002]...).EndsWith(1003, false)
-	db.LineRead(bucket, "line", harness.From(1001)).Holds(line[1000:]...).EndsWith(1004, true)
+	db.Storage.PutLine("line", 1, line...)
+	db.LineRead("line").Holds(line[:1000]...).EndsWith(1001, false)
+	db.LineRead("line", harness.Limit(1000), harness.From(3)).Holds(line[2:1002]...).EndsWith(1003, false)
+	db.LineRead("line", harness.From(1001)).Holds(line[1000:]...).EndsWith(1004, true)
 }
 
 // TestPagesEndByTheirSize reads objects that are so large that 8 MiB are reached first. The object that reaches this size
@@ -108,15 +105,14 @@ func TestLongestPage(t *testing.T) {
 func TestPagesEndByTheirSize(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
-	bucket := db.NewBucket()
 	size := db.LargestLineWrite()
 	line := make([][]byte, 20)
 	for i := range line {
 		line[i] = harness.RandomBytes(size)
-		db.LineWrite(bucket, "large", line[i]).IsStoredAt(i + 1)
+		db.LineWrite("large", line[i]).IsStoredAt(i + 1)
 	}
 	for from := 1; from <= len(line); {
-		page := db.LineRead(bucket, "large", harness.From(from))
+		page := db.LineRead("large", harness.From(from))
 		got := len(page.Objects)
 		if got == 0 {
 			t.Fatalf("no object from position %d on: %s", from, page.Outcome())
@@ -138,25 +134,24 @@ func TestPagesEndByTheirSize(t *testing.T) {
 func TestObjectsOfEverySize(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
-	bucket := db.NewBucket()
 	line := [][]byte{
 		{}, []byte("x"), {}, {}, []byte(`{"error":"","status":200,"next":1,"end":true}`), []byte(`{"error":"no","status":404}`),
 		[]byte("\x00"), []byte("\r\n"), harness.RandomBytes(4096), harness.RandomBytes(db.LargestLineWrite()), {},
 	}
 	for i, body := range line {
-		db.LineWrite(bucket, "line", body).IsStoredAt(i + 1)
+		db.LineWrite("line", body).IsStoredAt(i + 1)
 	}
-	db.LineRead(bucket, "line").Holds(line...).EndsWith(len(line)+1, true)
-	db.Storage.HoldsLine(bucket, "line", line...)
+	db.LineRead("line").Holds(line...).EndsWith(len(line)+1, true)
+	db.Storage.HoldsLine("line", line...)
 
 	// A file that somebody else has put there can be too large. The limit is that of line writes, even where a little more
 	// would still fit into a message. The client can go on behind it.
 	for i, size := range []int{db.LargestLineWrite() + 1, int(db.Conn.MaxPayload()) + 1} {
 		file := fmt.Sprintf("too large %d", i)
-		db.Storage.PutLine(bucket, file, 1, []byte("before"), make([]byte, size), []byte("behind"))
-		db.LineRead(bucket, file).Holds([]byte("before")).FailsWith(harness.TooLarge, 2)
-		db.LineRead(bucket, file, harness.From(2)).Holds().FailsWith(harness.TooLarge, 0)
-		db.LineRead(bucket, file, harness.From(3)).Holds([]byte("behind")).EndsWith(4, true)
+		db.Storage.PutLine(file, 1, []byte("before"), make([]byte, size), []byte("behind"))
+		db.LineRead(file).Holds([]byte("before")).FailsWith(harness.TooLarge, 2)
+		db.LineRead(file, harness.From(2)).Holds().FailsWith(harness.TooLarge, 0)
+		db.LineRead(file, harness.From(3)).Holds([]byte("behind")).EndsWith(4, true)
 	}
 }
 
@@ -164,17 +159,16 @@ func TestObjectsOfEverySize(t *testing.T) {
 func TestLineReadSeesFilesOfOthers(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
-	bucket := db.NewBucket()
 	line := harness.NumberedObjects(1, 40)
-	db.LineWrite(bucket, "line", line[0]).IsStoredAt(1)
-	db.LineRead(bucket, "line").Holds(line[0]).EndsWith(2, true)
+	db.LineWrite("line", line[0]).IsStoredAt(1)
+	db.LineRead("line").Holds(line[0]).EndsWith(2, true)
 	for _, count := range []int{2, 3, 10, 40} {
-		have := len(db.ReadLine(bucket, "line"))
-		db.Storage.PutLine(bucket, "line", have+1, line[have:count]...)
-		db.LineRead(bucket, "line").Holds(line[:count]...).EndsWith(count+1, true)
-		db.LineRead(bucket, "line", harness.From(count)).Holds(line[count-1]).EndsWith(count+1, true)
+		have := len(db.ReadLine("line"))
+		db.Storage.PutLine("line", have+1, line[have:count]...)
+		db.LineRead("line").Holds(line[:count]...).EndsWith(count+1, true)
+		db.LineRead("line", harness.From(count)).Holds(line[count-1]).EndsWith(count+1, true)
 	}
-	db.LineRead(bucket, "line", harness.From(10), harness.Limit(5)).Holds(line[9:14]...).EndsWith(15, false)
+	db.LineRead("line", harness.From(10), harness.Limit(5)).Holds(line[9:14]...).EndsWith(15, false)
 }
 
 // TestDamagedLine removes a file from the middle of a line. Everything before it is still right, and the read must not end
@@ -182,16 +176,15 @@ func TestLineReadSeesFilesOfOthers(t *testing.T) {
 func TestDamagedLine(t *testing.T) {
 	t.Parallel()
 	db := harness.OpenShared(t)
-	bucket := db.NewBucket()
 	line := harness.NumberedObjects(1, 20)
 	for i, body := range line {
-		db.LineWrite(bucket, "line", body).IsStoredAt(i + 1)
+		db.LineWrite("line", body).IsStoredAt(i + 1)
 	}
-	db.Storage.Remove(bucket, harness.LineFile("line", 13))
-	db.LineRead(bucket, "line").Holds(line[:12]...).FailsWith(harness.InternalError, 13)
-	db.LineRead(bucket, "line", harness.Limit(12)).Holds(line[:12]...).EndsWith(13, false)
-	db.LineRead(bucket, "line", harness.From(13)).Holds().FailsWith(harness.InternalError, 0)
-	db.LineRead(bucket, "line", harness.From(14)).Holds(line[13:]...).EndsWith(21, true)
+	db.Storage.Remove(harness.LineFile("line", 13))
+	db.LineRead("line").Holds(line[:12]...).FailsWith(harness.InternalError, 13)
+	db.LineRead("line", harness.Limit(12)).Holds(line[:12]...).EndsWith(13, false)
+	db.LineRead("line", harness.From(13)).Holds().FailsWith(harness.InternalError, 0)
+	db.LineRead("line", harness.From(14)).Holds(line[13:]...).EndsWith(21, true)
 }
 
 // TestStorageErrorsDuringAPage lets the storage fail at one object. What came before stays valid, and the last message says
@@ -201,7 +194,6 @@ func TestStorageErrorsDuringAPage(t *testing.T) {
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(nil).Connect()
-	bucket := db.NewBucket()
 	line := harness.NumberedObjects(1, 12)
 	for title, test := range map[string]struct {
 		// handle is what happens to every request for the object at position 7.
@@ -210,29 +202,29 @@ func TestStorageErrorsDuringAPage(t *testing.T) {
 		status int
 	}{
 		"slow-down":  {harness.Answer(http.StatusServiceUnavailable, "SlowDown"), harness.Busy},
-		"denied":     {harness.Answer(http.StatusForbidden, "AccessDenied"), harness.Forbidden},
+		"denied":     {harness.Answer(http.StatusForbidden, "AccessDenied"), harness.InternalError},
 		"unexpected": {harness.Answer(http.StatusTeapot, "E2EStrange"), harness.InternalError},
 		"connection breaks": {func(answer http.ResponseWriter, _ *http.Request, _ http.HandlerFunc) {
 			harness.DropConnection(t, answer)
 		}, harness.Busy},
 	} {
-		db.Storage.PutLine(bucket, title, 1, line...)
-		gate.Treat("GET", bucket, harness.LineFile(title, 7), harness.Always, test.handle)
-		db.LineRead(bucket, title).Holds(line[:6]...).FailsWith(test.status, 7)
-		db.LineRead(bucket, title, harness.From(7)).Holds().FailsWith(test.status, 0)
-		db.LineRead(bucket, title, harness.From(8)).Holds(line[7:]...).EndsWith(13, true)
+		db.Storage.PutLine(title, 1, line...)
+		gate.Treat("GET", harness.LineFile(title, 7), harness.Always, test.handle)
+		db.LineRead(title).Holds(line[:6]...).FailsWith(test.status, 7)
+		db.LineRead(title, harness.From(7)).Holds().FailsWith(test.status, 0)
+		db.LineRead(title, harness.From(8)).Holds(line[7:]...).EndsWith(13, true)
 		// An HTTP client may repeat a GET by itself when the connection breaks, so only the answers say how often it was tried.
-		if tries := gate.Arrived("GET", bucket, harness.LineFile(title, 7)); tries > 2*3 && title != "connection breaks" {
+		if tries := gate.Arrived("GET", harness.LineFile(title, 7)); tries > 2*3 && title != "connection breaks" {
 			t.Errorf("%s: two pages asked %d times for the broken object, want at most three times each", title, tries)
 		}
 	}
 
 	// Trouble that goes away stays hidden.
-	db.Storage.PutLine(bucket, "short", 1, line...)
-	gate.Treat("GET", bucket, harness.LineFile("short", 7), 2, harness.Answer(http.StatusServiceUnavailable, "SlowDown"))
-	gate.Treat("HEAD", bucket, harness.LineFile("short", 8), 2, harness.Answer(http.StatusServiceUnavailable, "SlowDown"))
-	gate.Treat("GET", bucket, harness.Manifest("short"), 2, harness.Answer(http.StatusServiceUnavailable, "SlowDown"))
-	db.LineRead(bucket, "short").Holds(line...).EndsWith(13, true)
+	db.Storage.PutLine("short", 1, line...)
+	gate.Treat("GET", harness.LineFile("short", 7), 2, harness.Answer(http.StatusServiceUnavailable, "SlowDown"))
+	gate.Treat("HEAD", harness.LineFile("short", 8), 2, harness.Answer(http.StatusServiceUnavailable, "SlowDown"))
+	gate.Treat("GET", harness.Manifest("short"), 2, harness.Answer(http.StatusServiceUnavailable, "SlowDown"))
+	db.LineRead("short").Holds(line...).EndsWith(13, true)
 }
 
 // TestPagesEndBeforeTheDeadline slows the storage down so much that a page cannot be complete in time. It has to end early
@@ -243,12 +235,11 @@ func TestPagesEndBeforeTheDeadline(t *testing.T) {
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": requestTimeout.String()}).Connect()
-	bucket := db.NewBucket()
 	line := harness.NumberedObjects(1, 400)
-	db.Storage.PutLine(bucket, "slow", 1, line...)
-	gate.Treat("GET", bucket, "slow/00*", harness.Always, harness.Delay(300*time.Millisecond))
+	db.Storage.PutLine("slow", 1, line...)
+	gate.Treat("GET", "slow/00*", harness.Always, harness.Delay(300*time.Millisecond))
 
-	page := db.LineRead(bucket, "slow").Within(requestTimeout + time.Second)
+	page := db.LineRead("slow").Within(requestTimeout + time.Second)
 	got := len(page.Objects)
 	if got == 0 || got == len(line) {
 		t.Fatalf("not a part of the %d objects came, the test proves nothing: %s", len(line), page.Outcome())
@@ -258,14 +249,14 @@ func TestPagesEndBeforeTheDeadline(t *testing.T) {
 	// Without a single object there is nothing to end with.
 	stuck := make(chan struct{})
 	defer close(stuck)
-	db.Storage.PutLine(bucket, "stuck", 1, line[:5]...)
-	gate.Treat("GET", bucket, "stuck/00*", harness.Always, harness.Hold(stuck))
-	db.LineRead(bucket, "stuck").Holds().FailsWith(harness.Busy, 0).Within(requestTimeout + time.Second)
+	db.Storage.PutLine("stuck", 1, line[:5]...)
+	gate.Treat("GET", "stuck/00*", harness.Always, harness.Hold(stuck))
+	db.LineRead("stuck").Holds().FailsWith(harness.Busy, 0).Within(requestTimeout + time.Second)
 	// Objects that have arrived are not lost because the next one hangs. The page may end there, or name the storage as the
 	// reason. In both cases the client goes on at the same position.
-	db.Storage.PutLine(bucket, "half", 1, line[:5]...)
-	gate.Treat("GET", bucket, harness.LineFile("half", 4), harness.Always, harness.Hold(stuck))
-	half := db.LineRead(bucket, "half").Holds(line[:3]...).Within(requestTimeout + time.Second)
+	db.Storage.PutLine("half", 1, line[:5]...)
+	gate.Treat("GET", harness.LineFile("half", 4), harness.Always, harness.Hold(stuck))
+	half := db.LineRead("half").Holds(line[:3]...).Within(requestTimeout + time.Second)
 	if half.Status == harness.Busy {
 		half.FailsWith(harness.Busy, 4)
 	} else {
@@ -275,19 +266,19 @@ func TestPagesEndBeforeTheDeadline(t *testing.T) {
 
 // fillLineReaders makes all line readers wait for the storage and fills their queue. The workers stay free. The next line
 // read must be refused at once. The returned function lets the pages go on and checks them.
-func fillLineReaders(t *testing.T, gate *harness.Gate, db *harness.DB, bucket string, readers, files int) (finish func()) {
+func fillLineReaders(t *testing.T, gate *harness.Gate, db *harness.DB, readers, files int) (finish func()) {
 	t.Helper()
 	const file = "occupied"
 	line := harness.NumberedObjects(1, files+3)
 	for i, body := range line {
-		db.LineWrite(bucket, file, body).IsStoredAt(i + 1)
+		db.LineWrite(file, body).IsStoredAt(i + 1)
 	}
 	gate.Forget()
 	release := make(chan struct{})
-	gate.Treat("GET", bucket, file+"/00*", harness.Always, harness.Hold(release))
+	gate.Treat("GET", file+"/00*", harness.Always, harness.Hold(release))
 	fetched := func(want int) func() error {
 		return func() error {
-			if files := gate.Arrived("GET", bucket, file+"/00*"); files != want {
+			if files := gate.Arrived("GET", file+"/00*"); files != want {
 				return fmt.Errorf("%d files are being fetched, want %d", files, want)
 			}
 			return nil
@@ -296,15 +287,15 @@ func fillLineReaders(t *testing.T, gate *harness.Gate, db *harness.DB, bucket st
 	var pages []*harness.PageStream
 	// One after the other, because the way from a container to this process can be slow to open many connections at once.
 	for reader := range readers {
-		pages = append(pages, db.OpenLineRead(db.LineReadRequest(bucket, file)))
+		pages = append(pages, db.OpenLineRead(db.LineReadRequest(file)))
 		harness.Eventually(t, 10*time.Second, "one more line reader fetches files", fetched((reader+1)*files))
 	}
 	for range readers {
-		pages = append(pages, db.OpenLineRead(db.LineReadRequest(bucket, file)))
+		pages = append(pages, db.OpenLineRead(db.LineReadRequest(file)))
 	}
 	// The worker of the line answers this read after it has handed over the pages above.
-	db.Read(bucket, file).FailsWith(harness.NotFound).Within(atOnce)
-	db.LineRead(bucket, file).Holds().FailsWith(harness.Busy, 0).Within(atOnce)
+	db.Read(file).FailsWith(harness.NotFound).Within(atOnce)
+	db.LineRead(file).Holds().FailsWith(harness.Busy, 0).Within(atOnce)
 	if err := fetched(readers * files)(); err != nil {
 		t.Errorf("the pages that wait must not fetch anything yet: %v", err)
 	}
@@ -324,15 +315,14 @@ func TestFullLineReaders(t *testing.T) {
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(harness.Env{"DB_LINE_READERS": "3", "DB_MAX_CONCURRENT_READS": "4", "DB_REQUEST_TIMEOUT": "1m", "DB_WORKER_COUNT": "2"}).Connect()
-	bucket := db.NewBucket()
-	finish := fillLineReaders(t, gate, db, bucket, 3, 4)
+	finish := fillLineReaders(t, gate, db, 3, 4)
 	for i := range 5 {
-		db.LineWrite(bucket, "other", []byte("x")).IsStoredAt(i + 1).Within(atOnce)
-		db.Write(bucket, "occupied", []byte("x")).IsAcknowledged().Within(atOnce)
-		db.Read(bucket, "occupied").Returns([]byte("x")).Within(atOnce)
+		db.LineWrite("other", []byte("x")).IsStoredAt(i + 1).Within(atOnce)
+		db.Write("occupied", []byte("x")).IsAcknowledged().Within(atOnce)
+		db.Read("occupied").Returns([]byte("x")).Within(atOnce)
 	}
 	finish()
-	db.LineRead(bucket, "other").EndsWith(6, true)
+	db.LineRead("other").EndsWith(6, true)
 }
 
 // TestDefaultLineReaders measures the defaults: 16 readers, as many waiting pages, and 8 files at a time for each.
@@ -341,7 +331,7 @@ func TestDefaultLineReaders(t *testing.T) {
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "1m"}).Connect()
-	fillLineReaders(t, gate, db, db.NewBucket(), 16, 8)()
+	fillLineReaders(t, gate, db, 16, 8)()
 }
 
 // TestClientDisappearsDuringAPage lets clients go away in the middle of their pages. The server must neither wait for them
@@ -351,21 +341,20 @@ func TestClientDisappearsDuringAPage(t *testing.T) {
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(harness.Env{"DB_LINE_READERS": "1", "DB_REQUEST_TIMEOUT": "1m"}).Connect()
-	bucket := db.NewBucket()
 	line := harness.NumberedObjects(1, 200)
-	db.Storage.PutLine(bucket, "line", 1, line...)
-	gate.Treat("GET", bucket, "line/00*", harness.Always, harness.Delay(20*time.Millisecond))
+	db.Storage.PutLine("line", 1, line...)
+	gate.Treat("GET", "line/00*", harness.Always, harness.Delay(20*time.Millisecond))
 	for range 3 {
 		// A connection of its own, so that NATS sees the client go.
 		gone := db.For(t)
 		gone.Conn = harness.Dial(t, db.Endpoints)
-		page := gone.OpenLineRead(gone.LineReadRequest(bucket, "line"))
+		page := gone.OpenLineRead(gone.LineReadRequest("line"))
 		if !page.Next(10 * time.Second) {
 			t.Fatal("no object came")
 		}
 		page.Stop()
 		gone.Conn.Close()
-		db.LineRead(bucket, "line").Holds(line...).EndsWith(201, true)
+		db.LineRead("line").Holds(line...).EndsWith(201, true)
 	}
 	waitForQueues(t, db, 0, 0)
 }
@@ -379,20 +368,19 @@ func TestShutdownEndsAPage(t *testing.T) {
 	settings := harness.Env{"DB_LINE_READERS": "1", "DB_MAX_CONCURRENT_READS": "2", "DB_REQUEST_TIMEOUT": "5m", "SHUTDOWN_TIMEOUT": "20s", "NATS_SUBJECT_PREFIX": "page-shutdown"}
 	server := lab.StartServer(settings)
 	db := server.Connect()
-	bucket := db.NewBucket()
 	line := harness.NumberedObjects(1, 600)
-	db.Storage.PutLine(bucket, "line", 1, line...)
+	db.Storage.PutLine("line", 1, line...)
 	// The complete page would need a minute.
-	gate.Treat("GET", bucket, "line/00*", harness.Always, harness.Delay(200*time.Millisecond))
+	gate.Treat("GET", "line/00*", harness.Always, harness.Delay(200*time.Millisecond))
 
-	running := db.OpenLineRead(db.LineReadRequest(bucket, "line"))
+	running := db.OpenLineRead(db.LineReadRequest("line"))
 	for range 2 {
 		if !running.Next(10 * time.Second) {
 			t.Fatal("the page does not begin")
 		}
 	}
-	waiting := db.OpenLineRead(db.LineReadRequest(bucket, "line"))
-	db.Read(bucket, "line").FailsWith(harness.NotFound)
+	waiting := db.OpenLineRead(db.LineReadRequest("line"))
+	db.Read("line").FailsWith(harness.NotFound)
 	server.Terminate()
 
 	page := running.Finish()
@@ -411,5 +399,5 @@ func TestShutdownEndsAPage(t *testing.T) {
 
 	gate.Cure()
 	db = lab.StartServer(settings).Connect()
-	db.LineRead(bucket, "line", harness.From(page.Next)).Holds(line[got:]...).EndsWith(601, true)
+	db.LineRead("line", harness.From(page.Next)).Holds(line[got:]...).EndsWith(601, true)
 }

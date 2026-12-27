@@ -32,7 +32,6 @@ accept 503 or start a server with more readers. The same goes for requests for o
 | The shard is the XXH64 (seed 0, unsigned) of the key modulo shardCount: the documented vectors with 10, 16 and 256 shards | `TestShardVectors`, by the numbers of the documentation. `TestShardOf` in `harness` checks the client of the tests |
 | One leading slash is not part of the key, so both spellings of a key have the same shard | `TestShardVectors` |
 | The key is hashed as it is: no normalisation, decoding or case folding | `TestNamesAreHashedAsTheyAre` |
-| The bucket is not part of the calculation | `TestShardVectors`: each key in two buckets |
 | A request on the wrong shard is 400, for all four operations | `TestShardVectors`: every key on every shard |
 | Such a request touches neither the storage nor a worker | `TestRequestsOnTheWrongShardNeverReachTheStorage`, `TestBusyServerAnswersAtOnce` |
 | Only the key decides, no other header | `TestUnneededPartsAreIgnored` |
@@ -43,11 +42,12 @@ accept 503 or start a server with more readers. The same goes for requests for o
 | Rule | Test |
 | --- | --- |
 | `type` is exactly `0`, `1`, `2` or `3`; any other spelling is 400 | `TestRequiredHeaders` |
-| `type`, `bucketName` and `partitionKey` are required; empty counts as missing | `TestRequiredHeaders` |
+| `type` and `partitionKey` are required; empty counts as missing | `TestRequiredHeaders` |
 | The old header `fileName` is unknown: alone it is 400, next to `partitionKey` it is ignored | `TestRequiredHeaders`, `TestUnneededPartsAreIgnored` |
 | Header names are case-sensitive | `TestRequiredHeaders` |
 | The first value of a repeated header counts | `TestFirstOfRepeatedHeadersCounts` |
 | Unknown headers are ignored | `TestUnneededPartsAreIgnored` |
+| The old header `bucketName` is unknown too: with any value the request goes to the bucket of the server | `TestBucketNameHeaderIsIgnored` |
 | `overwrite` is exactly `true` or `false`; missing or empty means `true`; any other spelling is 400 | `TestOverwrite` |
 | A read does not look at `overwrite` | `TestOverwrite` |
 | Line writes ignore `overwrite`; only line reads look at `from` and `limit` | `TestUnneededPartsAreIgnored` |
@@ -57,8 +57,6 @@ accept 503 or start a server with more readers. The same goes for requests for o
 
 | Rule | Test |
 | --- | --- |
-| Bucket names follow the strict S3 rules: what is forbidden | `TestInvalidBucketNames` |
-| Bucket names: everything that is allowed works, such as 3 or 63 characters, a digit first, dots, hyphens | `TestValidBucketNames` |
 | One leading slash is removed, for every operation and in the storage | `TestOneLeadingSlashIsIgnored`, `TestValidKeys` |
 | Keys: at most 1000 bytes, and it is bytes that count | `TestInvalidKeys`, `TestValidKeys`, `TestEveryRequestIsCounted` (the storage is not even asked) |
 | Keys: valid UTF-8, no backslash, no empty, `.` or `..` segment | `TestInvalidKeys` |
@@ -99,9 +97,12 @@ accept 503 or start a server with more readers. The same goes for requests for o
 | Rule | Test |
 | --- | --- |
 | 200 | `TestWriteThenRead` |
-| 400 for a missing or invalid header, or the wrong shard | `TestRequiredHeaders`, `TestShardVectors`, `TestOverwrite`, `TestInvalidKeys`, `TestInvalidBucketNames` |
-| 403 when the storage key may not do this, for reads, writes and create-only writes | `TestLeastStoragePermissions`, `TestStorageErrors` |
-| 404 for a missing object, and for a missing bucket also on writes | `TestMissingThings` |
+| 400 for a missing or invalid header, or the wrong shard | `TestRequiredHeaders`, `TestShardVectors`, `TestOverwrite`, `TestInvalidKeys` |
+| 403 does not exist | every reply |
+| 404 for a missing object | `TestMissingThings` |
+| 500, and never 404 or an empty line, when the bucket is missing | `TestBucketIsDeleted`, `TestStorageErrors`, `TestStorageErrorsOfLineWrites` |
+| 500 when the storage denies access or refuses the credentials | `TestAccessIsWithdrawn`, `TestStorageErrors` |
+| That 500 does not name the bucket, but the log does | `TestBucketIsDeleted`, `TestAccessIsWithdrawn` |
 | 500 for a line that is damaged or has a manifest of another format | `TestDamagedLine`, `TestManifestOfAnotherFormat` |
 | 409 only when `overwrite` is `false` and the object exists | `TestOverwrite`, C `TestCreateOnlyRaceInOneInstance` |
 | 413 | see Sizes |
@@ -112,7 +113,7 @@ accept 503 or start a server with more readers. The same goes for requests for o
 | 503 when the request took too long | `TestExpiredRequestsAreNeverExecuted`, R `TestStorageHangs` |
 | 503 when the storage is unreachable | R `TestStorageDown` |
 | 503 when the storage is too busy, timed out or failed (5xx, 429, `RequestTimeout`) | `TestStorageErrors` |
-| "No responders" when nobody is subscribed | `TestShards`, `TestSubjectPrefixSeparatesServers` |
+| "No responders" when nobody is subscribed | `TestShards` |
 
 ### Create-only writes
 
@@ -130,7 +131,6 @@ accept 503 or start a server with more readers. The same goes for requests for o
 | --- | --- |
 | The reply is `{"error":"","status":200,"position":n}`; positions start at 1 and have no gaps | `TestLineWriteThenRead`, `TestLineWriteBodyIsStrict` in `harness`, C `TestLineWritersOfOneServer` |
 | A point and a line under one name do not see each other: 404 both ways | `TestPointAndLineDoNotMix` |
-| The bucket is part of the key | `TestLinesOfTwoBuckets` |
 | Several servers may append to one line at once | C `TestLineWritersOfTwoServers` |
 | Line writes of one line happen in the order of arrival, one after the other | C `TestOrderedLineWrites`, C `TestLineWritesOfOneLineNeverOverlap` |
 | Acknowledged only when stored, and then never lost | C `TestNoLineWriteIsAcknowledgedBeforeItIsStored`, S `TestLines`, R all that use traffic |
@@ -203,7 +203,10 @@ accept 503 or start a server with more readers. The same goes for requests for o
 | A warning is logged while `blob.useSSL` is `false` | not tested: its wording is free |
 | `db.lineReaders`, `db.maxConcurrentReads`, `db.pointCacheMb`, `db.manifestCacheMb` | `TestEverySettingHasAnEffect`, `TestPointCacheOff`, `TestPointCacheBudget`, `TestManyLinesInASmallManifestCache` |
 | `nats.url`: several URLs, a scheme that is left out, except with credentials from the second on | `TestValidSettingsAreAccepted`, `TestInvalidSettingsFailStartup`, `TestSpecialCharactersInTheNATSLogin` |
-| `nats.subjectPrefix`: ASCII letters, digits, `_`, `-`, `:`, single dots | `TestInvalidSettingsFailStartup`, `TestSubjectPrefixSeparatesServers` |
+| `nats.subjectPrefix`: ASCII letters, digits, `_`, `-`, `:`, single dots | `TestInvalidSettingsFailStartup`, `TestTwoDatabases` |
+| `blob.bucket`: required, and what the strict S3 rules forbid is refused | `TestInvalidSettingsFailStartup` |
+| `blob.bucket`: everything that is allowed works, such as 3 or 63 characters, a digit first, dots, hyphens | `TestValidBucketNames` |
+| Deployments with their own prefix and bucket do not see each other | `TestTwoDatabases` |
 
 ### Arguments
 
@@ -295,8 +298,9 @@ accept 503 or start a server with more readers. The same goes for requests for o
 
 | Rule | Test |
 | --- | --- |
-| Every failure ends with exit code 1: settings, NATS, storage, key, subscription, HTTP port in use | `TestInvalidSettingsFailStartup`, `TestLeastNATSPermissions` |
-| The storage has 10 s to answer | `TestHangingStorageFailsStartup` |
+| Every failure ends with exit code 1: settings, NATS, bucket, key, subscription, HTTP port in use | `TestInvalidSettingsFailStartup`, `TestLeastNATSPermissions` |
+| A bucket that is missing or forbidden, or wrong credentials, end the start. The log names the bucket and the setting | `TestUnusableBucketEndsTheStart` |
+| When the storage gives no clear answer the server starts, within `db.requestTimeout`, and answers 503 until the storage is back | `TestUnclearAnswerDoesNotStopTheStart`, R `TestStorageIsDownAtTheStart` |
 | The order of the steps | not testable from outside, except that `/ready` comes when requests work: every `StartServer` |
 
 ### Shutdown

@@ -20,8 +20,6 @@ import (
 // Each write has a content of its own: name, number and checksum. So a lost, repeated, reordered or damaged write
 // cannot look like another one.
 type Ledger struct {
-	// bucket holds the objects.
-	bucket string
 	// size is the length of each object in bytes.
 	size int
 	// timeout is the request timeout of the server. Only a write that was refused after such a time may still reach the
@@ -54,14 +52,13 @@ const smallestSize = 128
 // NewLedger starts with a set of objects that do not exist yet.
 //
 // params:
-//   - bucket: The bucket of the objects.
 //   - size: The length of each object in bytes, at least 128.
 //   - timeout: The request timeout of the server, or 0 when even a quick 503 may be followed by a late write.
 //
 // return:
 //   - *Ledger: The empty ledger.
-func NewLedger(bucket string, size int, timeout time.Duration) *Ledger {
-	return &Ledger{bucket: bucket, size: max(size, smallestSize), timeout: timeout, writes: map[string][]writeState{}}
+func NewLedger(size int, timeout time.Duration) *Ledger {
+	return &Ledger{size: max(size, smallestSize), timeout: timeout, writes: map[string][]writeState{}}
 }
 
 // numberedContent builds the bytes of one write: name and number again and again, and a checksum.
@@ -182,7 +179,7 @@ func (l *Ledger) newestStored(file string, before int) int {
 //   - error: Why it could not be sent.
 func (l *Ledger) SubmitWrite(audit *Audit, db *harness.DB, file string) error {
 	body, answered := l.Write(file)
-	return audit.Submit(db.WriteRequest(l.bucket, file, body), func(status int, body []byte) error {
+	return audit.Submit(db.WriteRequest(file, body), func(status int, body []byte) error {
 		answered(status)
 		if status != harness.OK {
 			return nil
@@ -201,7 +198,7 @@ func (l *Ledger) SubmitWrite(audit *Audit, db *harness.DB, file string) error {
 // return:
 //   - error: Why it could not be sent.
 func (l *Ledger) SubmitRead(audit *Audit, db *harness.DB, file string) error {
-	return audit.Submit(db.ReadRequest(l.bucket, file), l.Read(file))
+	return audit.Submit(db.ReadRequest(file), l.Read(file))
 }
 
 // readers is how many objects are read from the storage at the same time.
@@ -268,7 +265,7 @@ func (l *Ledger) verify(storage *harness.Storage, file string) error {
 	l.mu.Lock()
 	before := len(l.writes[file])
 	l.mu.Unlock()
-	content, exists, err := storage.Find(l.bucket, harness.Point(file))
+	content, exists, err := storage.Find(harness.Point(file))
 	switch {
 	case err != nil:
 		return fmt.Errorf("read %s: %w", file, err)

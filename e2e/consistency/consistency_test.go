@@ -37,10 +37,8 @@ func TestReadYourWrite(t *testing.T) {
 // TestReadYourWriteAcrossInstances repeats it with two instances, where the read usually lands on another process.
 func TestReadYourWriteAcrossInstances(t *testing.T) {
 	t.Parallel()
-	lab := harness.CalmLab(t)
-	both := sharing("read-your-write")
-	lab.StartServer(both)
-	readYourWrite(t, lab.StartServer(both).Connect())
+	_, second := harness.CalmLab(t).StartTwo(sharing("read-your-write"))
+	readYourWrite(t, second.Connect())
 }
 
 // noPointCache is for servers that work on the same bucket. The point cache only knows the writes of its own server, so it
@@ -55,15 +53,14 @@ func sharing(prefix string) harness.Env {
 // readYourWrite runs the read-your-write check with 16 clients.
 func readYourWrite(t *testing.T, db *harness.DB) {
 	t.Helper()
-	bucket := db.NewBucket()
 	var clients sync.WaitGroup
 	for client := range 16 {
 		clients.Go(func() {
 			file := fmt.Sprintf("client-%d", client)
 			for round := range 50 {
 				body := fmt.Appendf(nil, "client %d round %d", client, round)
-				db.Write(bucket, file, body).IsAcknowledged()
-				db.Read(bucket, file).Returns(body)
+				db.Write(file, body).IsAcknowledged()
+				db.Read(file).Returns(body)
 				if t.Failed() {
 					return
 				}
@@ -81,7 +78,6 @@ func TestOrderedRequestsForOneObject(t *testing.T) {
 	t.Parallel()
 	const objects, rounds = 20, 60
 	db := harness.CalmLab(t).StartServer(roomyQueue).Connect()
-	bucket := db.NewBucket()
 	audit := load.NewAudit(t, db.Conn, 2*objects*rounds)
 	content := func(object, round int) []byte { return fmt.Appendf(nil, "object %d round %d", object, round) }
 
@@ -89,8 +85,8 @@ func TestOrderedRequestsForOneObject(t *testing.T) {
 		for object := range objects {
 			file := fmt.Sprintf("object-%d", object)
 			want := content(object, round)
-			audit.MustSubmit(t, db.WriteRequest(bucket, file, want), acknowledged)
-			audit.MustSubmit(t, db.ReadRequest(bucket, "/"+file), func(status int, body []byte) error {
+			audit.MustSubmit(t, db.WriteRequest(file, want), acknowledged)
+			audit.MustSubmit(t, db.ReadRequest("/"+file), func(status int, body []byte) error {
 				if status != harness.OK || !bytes.Equal(body, want) {
 					return fmt.Errorf("the read after write %q returned status %d, %s", want, status, harness.Preview(body))
 				}
@@ -102,7 +98,7 @@ func TestOrderedRequestsForOneObject(t *testing.T) {
 	t.Log(result)
 	result.EveryRequestAnsweredOnce(t)
 	for object := range objects {
-		db.Storage.Holds(bucket, harness.Point(fmt.Sprintf("object-%d", object)), content(object, rounds-1))
+		db.Storage.Holds(harness.Point(fmt.Sprintf("object-%d", object)), content(object, rounds-1))
 	}
 }
 
@@ -116,21 +112,20 @@ func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(nil).Connect()
-	bucket := db.NewBucket()
-	// The first request for a bucket can need another one to the storage, for writes and for reads. After this only objects are
+	// The first requests can need another one to the storage, for writes and for reads. After this only objects are
 	// asked for.
-	db.Write(bucket, "warm-up", nil).IsAcknowledged()
-	db.Read(bucket, "warm-up").Returns(nil)
+	db.Write("warm-up", nil).IsAcknowledged()
+	db.Read("warm-up").Returns(nil)
 	gate.Close()
 
 	audit := load.NewAudit(t, db.Conn, 2*requests)
 	for i := range requests {
 		request := []*nats.Msg{
-			db.ReadRequest(bucket, "one"),
-			db.ReadRequest(bucket, "/one"),
-			db.WriteRequest(bucket, "one", []byte("x")),
-			db.WriteRequest(bucket, "/one", []byte("x"), harness.CreateOnly()),
-			db.LineWriteRequest(bucket, "one", []byte("x")),
+			db.ReadRequest("one"),
+			db.ReadRequest("/one"),
+			db.WriteRequest("one", []byte("x")),
+			db.WriteRequest("/one", []byte("x"), harness.CreateOnly()),
+			db.LineWriteRequest("one", []byte("x")),
 		}[i%5]
 		audit.MustSubmit(t, request, nil)
 	}
@@ -150,7 +145,7 @@ func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 	}
 	// One of these other objects certainly has a worker of its own.
 	for i := range requests {
-		audit.MustSubmit(t, db.ReadRequest(bucket, db.KeyOn(harness.ShardOf("one", db.Shards), fmt.Sprintf("other-%d", i))), nil)
+		audit.MustSubmit(t, db.ReadRequest(db.KeyOn(harness.ShardOf("one", db.Shards), fmt.Sprintf("other-%d", i))), nil)
 	}
 	harness.Eventually(t, 10*time.Second, "other objects of the shard are processed meanwhile", func() error {
 		if waiting := gate.Waiting(); waiting < 2 {
@@ -158,7 +153,7 @@ func TestOneObjectIsNeverProcessedTwiceAtOnce(t *testing.T) {
 		}
 		return nil
 	})
-	if arrived := len(gate.Requests(bucket, "one/*")); arrived != 1 {
+	if arrived := len(gate.Requests("one/*")); arrived != 1 {
 		t.Errorf("%d requests for one object are at the storage at the same time, want 1", arrived)
 	}
 	gate.Open()
@@ -172,15 +167,14 @@ func TestNoWriteIsAcknowledgedBeforeItIsStored(t *testing.T) {
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "1m"}).Connect()
-	bucket := db.NewBucket()
-	db.Write(bucket, "exists", []byte("old")).IsAcknowledged()
+	db.Write("exists", []byte("old")).IsAcknowledged()
 
 	for file, options := range map[string][]harness.Option{
 		"new": nil, "exists": nil, "created": {harness.CreateOnly()},
 	} {
 		gate.Close()
 		audit := load.NewAudit(t, db.Conn, 1)
-		audit.MustSubmit(t, db.WriteRequest(bucket, file, []byte("x"), options...), acknowledged)
+		audit.MustSubmit(t, db.WriteRequest(file, []byte("x"), options...), acknowledged)
 		harness.Eventually(t, 10*time.Second, "the write is on its way to the storage", func() error {
 			if gate.Waiting() == 0 {
 				return errors.New("nothing arrived")
@@ -194,7 +188,7 @@ func TestNoWriteIsAcknowledgedBeforeItIsStored(t *testing.T) {
 		}
 		gate.Open()
 		audit.Finish(10 * time.Second).EveryRequestAnsweredOnce(t)
-		db.Storage.Holds(bucket, harness.Point(file), []byte("x"))
+		db.Storage.Holds(harness.Point(file), []byte("x"))
 	}
 }
 
@@ -203,16 +197,15 @@ func TestNoWriteIsAcknowledgedBeforeItIsStored(t *testing.T) {
 func TestLastWriteWinsAcrossInstances(t *testing.T) {
 	t.Parallel()
 	first, second := twoInstances(t)
-	bucket := first.NewBucket()
 	for round := range 100 {
 		body := fmt.Appendf(nil, "round %d", round)
 		writer, reader := first, second
 		if round%2 == 1 {
 			writer, reader = second, first
 		}
-		writer.Write(bucket, "object", body).IsAcknowledged()
-		first.Storage.Holds(bucket, harness.Point("object"), body)
-		reader.Read(bucket, "object").Returns(body)
+		writer.Write("object", body).IsAcknowledged()
+		first.Storage.Holds(harness.Point("object"), body)
+		reader.Read("object").Returns(body)
 	}
 }
 
@@ -227,10 +220,9 @@ func TestAcknowledgedWritesAreNeverUndone(t *testing.T) {
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(nil).Connect()
-	bucket := db.NewBucket()
 	var writes, broken, strange atomic.Int32
 	var late sync.WaitGroup
-	gate.Treat("PUT", bucket, "*", harness.Always, func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
+	gate.Treat("PUT", "*", harness.Always, func(answer http.ResponseWriter, request *http.Request, forward http.HandlerFunc) {
 		respond := harness.Answer(http.StatusTeapot, "E2EStrange")
 		switch writes.Add(1) % 10 {
 		case 0:
@@ -249,7 +241,7 @@ func TestAcknowledgedWritesAreNeverUndone(t *testing.T) {
 	})
 
 	// Without a time limit in the ledger, even a quick failure can be followed by a late write.
-	ledger := load.NewLedger(bucket, 200, 0)
+	ledger := load.NewLedger(200, 0)
 	var sent, busy, failed atomic.Int32
 	var running sync.WaitGroup
 	for client := range clients {
@@ -260,7 +252,7 @@ func TestAcknowledgedWritesAreNeverUndone(t *testing.T) {
 				for range rounds {
 					body, answered := ledger.Write(file)
 					sent.Add(1)
-					reply := db.Write(bucket, file, body)
+					reply := db.Write(file, body)
 					answered(reply.Status)
 					switch reply.Status {
 					case harness.OK:
@@ -274,7 +266,7 @@ func TestAcknowledgedWritesAreNeverUndone(t *testing.T) {
 					}
 					for range 2 {
 						check := ledger.Read(file)
-						seen := db.Read(bucket, file)
+						seen := db.Read(file)
 						if err := check(seen.Status, seen.Body); err != nil {
 							t.Error(err)
 							return
@@ -304,9 +296,8 @@ func TestAcknowledgedWritesAreNeverUndone(t *testing.T) {
 func TestReadsNeverSeeHalfAWrite(t *testing.T) {
 	t.Parallel()
 	first, second := twoInstances(t)
-	bucket := first.NewBucket()
 	const size = 200_000
-	first.Write(bucket, "object", bytes.Repeat([]byte("a"), size)).IsAcknowledged()
+	first.Write("object", bytes.Repeat([]byte("a"), size)).IsAcknowledged()
 
 	var clients sync.WaitGroup
 	for client := range 8 {
@@ -315,10 +306,10 @@ func TestReadsNeverSeeHalfAWrite(t *testing.T) {
 			for round := range 25 {
 				letter := []byte{byte('a' + (client+round)%26)}
 				if client < 4 {
-					db.Write(bucket, "object", bytes.Repeat(letter, size)).IsAcknowledged()
+					db.Write("object", bytes.Repeat(letter, size)).IsAcknowledged()
 					continue
 				}
-				reply := db.Read(bucket, "object")
+				reply := db.Read("object")
 				if len(reply.Body) == 0 {
 					t.Errorf("status %d, error %v and no data", reply.Status, reply.Err)
 					return
@@ -334,7 +325,7 @@ func TestReadsNeverSeeHalfAWrite(t *testing.T) {
 func TestCreateOnlyRaceInOneInstance(t *testing.T) {
 	t.Parallel()
 	db := harness.CalmLab(t).StartServer(roomyQueue).Connect()
-	raceCreates(t, db.NewBucket(), db)
+	raceCreates(t, db)
 }
 
 // TestCreateOnlyRaceAcrossInstances races them through two processes that share nothing but the storage. Each instance
@@ -342,11 +333,11 @@ func TestCreateOnlyRaceInOneInstance(t *testing.T) {
 func TestCreateOnlyRaceAcrossInstances(t *testing.T) {
 	t.Parallel()
 	first, second := twoInstances(t)
-	raceCreates(t, first.NewBucket(), first, second)
+	raceCreates(t, first, second)
 }
 
 // raceCreates lets 16 writers start at the same moment, 40 times, and expects one winner whose data stays.
-func raceCreates(t *testing.T, bucket string, instances ...*harness.DB) {
+func raceCreates(t *testing.T, instances ...*harness.DB) {
 	t.Helper()
 	const writers = 16
 	for round := range 40 {
@@ -359,7 +350,7 @@ func raceCreates(t *testing.T, bucket string, instances ...*harness.DB) {
 			bodies[writer] = fmt.Appendf(nil, "round %d writer %d", round, writer)
 			racers.Go(func() {
 				<-start
-				replies[writer] = instances[writer%len(instances)].Write(bucket, file, bodies[writer], harness.CreateOnly())
+				replies[writer] = instances[writer%len(instances)].Write(file, bodies[writer], harness.CreateOnly())
 			})
 		}
 		close(start)
@@ -377,7 +368,7 @@ func raceCreates(t *testing.T, bucket string, instances ...*harness.DB) {
 			t.Fatalf("round %d has the winners %v, want exactly one", round, winners)
 		}
 		for _, db := range instances {
-			db.Read(bucket, file).Returns(bodies[winners[0]])
+			db.Read(file).Returns(bodies[winners[0]])
 		}
 	}
 }
@@ -391,12 +382,12 @@ func TestNothingIsProcessedTwice(t *testing.T) {
 	lab := harness.CalmLab(t)
 	both := sharing("not-twice")
 	both["DB_WORKER_QUEUE_SIZE"] = "4096"
-	servers := []*harness.Server{lab.StartServer(both), lab.StartServer(both)}
-	db := servers[0].Connect()
-	bucket := db.Storage.NewVersionedBucket()
+	both["BLOB_BUCKET"] = lab.NewVersionedBucket()
+	first, second := lab.StartTwo(both)
+	db := first.Connect()
 
 	audit := load.NewAudit(t, db.Conn, 500)
-	ledger := load.NewLedger(bucket, 200, time.Minute)
+	ledger := load.NewLedger(200, time.Minute)
 	for i := range writes {
 		if err := ledger.SubmitWrite(audit, db, fmt.Sprintf("f-%d", i)); err != nil {
 			t.Fatal(err)
@@ -409,18 +400,18 @@ func TestNothingIsProcessedTwice(t *testing.T) {
 	ledger.Verify(t, db.Storage)
 
 	written := harness.Labels{"operation": "write"}
-	servers[0].HTTP.WaitForMetrics("both instances have counted their share", func(metrics harness.Metrics) error {
-		others, err := servers[1].HTTP.Scrape()
+	first.HTTP.WaitForMetrics("both instances have counted their share", func(metrics harness.Metrics) error {
+		others, err := second.HTTP.Scrape()
 		if err != nil {
 			return err
 		}
-		first, second := metrics.Value(harness.RequestsTotal, written), others.Value(harness.RequestsTotal, written)
-		if first+second != writes || first == 0 || second == 0 {
-			return fmt.Errorf("they counted %v and %v, want a sum of %d with both taking part", first, second, writes)
+		one, other := metrics.Value(harness.RequestsTotal, written), others.Value(harness.RequestsTotal, written)
+		if one+other != writes || one == 0 || other == 0 {
+			return fmt.Errorf("they counted %v and %v, want a sum of %d with both taking part", one, other, writes)
 		}
 		return nil
 	})
-	versions := db.Storage.Versions(bucket)
+	versions := db.Storage.Versions()
 	if len(versions) != writes {
 		t.Errorf("the bucket has %d objects, want %d", len(versions), writes)
 	}
@@ -436,18 +427,17 @@ func TestNothingIsProcessedTwice(t *testing.T) {
 func TestRepliesNeverGetMixedUp(t *testing.T) {
 	t.Parallel()
 	db := harness.CalmLab(t).StartServer(roomyQueue).Connect()
-	bucket := db.NewBucket()
 	const objects = 100
 	bodies := make([][]byte, objects)
 	audit := load.NewAudit(t, db.Conn, 200)
 	for i := range bodies {
 		// Neighbouring sizes share a buffer class, which is where a wrongly reused buffer would show.
 		bodies[i] = fmt.Appendf(nil, "object %d %s", i, strings.Repeat(fmt.Sprint(i%10), 1000+i))
-		db.Write(bucket, fmt.Sprint(i), bodies[i]).IsAcknowledged()
+		db.Write(fmt.Sprint(i), bodies[i]).IsAcknowledged()
 	}
 	for range 5000 {
 		i := rand.IntN(objects)
-		audit.MustSubmit(t, db.ReadRequest(bucket, fmt.Sprint(i)), func(status int, body []byte) error {
+		audit.MustSubmit(t, db.ReadRequest(fmt.Sprint(i)), func(status int, body []byte) error {
 			if status == harness.OK && !bytes.Equal(body, bodies[i]) {
 				return fmt.Errorf("asked for object %d, got %s", i, harness.Preview(body))
 			}
@@ -460,11 +450,11 @@ func TestRepliesNeverGetMixedUp(t *testing.T) {
 	result.OnlyStatuses(t, harness.OK)
 }
 
-// twoInstances starts two servers on one storage. Their subject prefixes differ, so a test decides who gets a request.
+// twoInstances starts two servers with one bucket. Their subject prefixes differ, so a test decides who gets a request.
 func twoInstances(t *testing.T) (first, second *harness.DB) {
 	t.Helper()
-	lab := harness.CalmLab(t)
-	return lab.StartServer(noPointCache).Connect(), lab.StartServer(noPointCache).Connect()
+	one, other := harness.CalmLab(t).StartTwo(noPointCache)
+	return one.Connect(), other.Connect()
 }
 
 // acknowledged checks that a write succeeded.

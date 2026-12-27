@@ -19,7 +19,6 @@ import (
 const (
 	OK            = 200
 	BadRequest    = 400
-	Forbidden     = 403
 	NotFound      = 404
 	Conflict      = 409
 	TooLarge      = 413
@@ -52,7 +51,7 @@ var leakedInternals = regexp.MustCompile(`(?i)://` +
 
 // knownStatus lists the codes a client has to be able to handle, exactly as the header spells them.
 var knownStatus = map[string]int{
-	"200": OK, "400": BadRequest, "403": Forbidden, "404": NotFound, "409": Conflict, "413": TooLarge,
+	"200": OK, "400": BadRequest, "404": NotFound, "409": Conflict, "413": TooLarge,
 	"500": InternalError, "503": Busy,
 }
 

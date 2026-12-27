@@ -13,8 +13,7 @@ func TestServerRestartUnderLoad(t *testing.T) {
 	lab := harness.NewLab(t)
 	server := lab.StartServer(nil)
 	db := server.Connect()
-	bucket := db.NewBucket()
-	clients := startTraffic(db, bucket)
+	clients := startTraffic(db)
 	clients.waitForProgress(t, 200)
 
 	restart(t, server)
@@ -27,20 +26,19 @@ func TestServerRestartUnderLoad(t *testing.T) {
 	if clients.noResponder == 0 {
 		t.Error("no request met the restart, the test proves nothing")
 	}
-	worksOnEveryShard(t, db, bucket)
+	worksOnEveryShard(t, db)
 }
 
 // TestRollingRestartIsInvisible restarts two servers one after the other, like a deployment does. No client request may
 // fail in any way.
 func TestRollingRestartIsInvisible(t *testing.T) {
 	t.Parallel()
-	lab := harness.NewLab(t)
-	servers := []*harness.Server{lab.StartServer(noPointCache), lab.StartServer(noPointCache)}
-	db := servers[0].Connect()
-	clients := startTraffic(db, db.NewBucket())
+	first, second := harness.NewLab(t).StartTwo(noPointCache)
+	db := first.Connect()
+	clients := startTraffic(db)
 	clients.waitForProgress(t, 200)
 
-	for _, server := range servers {
+	for _, server := range []*harness.Server{first, second} {
 		restart(t, server)
 		clients.waitForProgress(t, 200)
 	}
@@ -67,10 +65,9 @@ func restart(t *testing.T, server *harness.Server) {
 // acknowledged is lost, and the crashed one joins again.
 func TestServerCrash(t *testing.T) {
 	t.Parallel()
-	lab := harness.NewLab(t)
-	survivor, victim := lab.StartServer(noPointCache), lab.StartServer(noPointCache)
+	survivor, victim := harness.NewLab(t).StartTwo(noPointCache)
 	db := survivor.Connect()
-	clients := startTraffic(db, db.NewBucket())
+	clients := startTraffic(db)
 	clients.waitForProgress(t, 200)
 
 	victim.Kill()

@@ -82,16 +82,14 @@ type store interface {
 type viaNimbus struct {
 	// db builds the requests.
 	db *harness.DB
-	// bucket holds the objects.
-	bucket string
 	// connections share the load.
 	connections []*nats.Conn
 }
 
 // newViaNimbus opens the connections that share the load.
-func newViaNimbus(t *testing.T, db *harness.DB, bucket string, s settings) viaNimbus {
+func newViaNimbus(t *testing.T, db *harness.DB, s settings) viaNimbus {
 	t.Helper()
-	nimbus := viaNimbus{db: db, bucket: bucket}
+	nimbus := viaNimbus{db: db}
 	for range s.Connections {
 		nimbus.connections = append(nimbus.connections, harness.Dial(t, db.Endpoints))
 	}
@@ -153,7 +151,7 @@ func (v viaNimbus) send(msg *nats.Msg) ([]byte, error) {
 
 // read fetches an object through NimbusDb.
 func (v viaNimbus) read(key string, size int) error {
-	body, err := v.send(v.db.ReadRequest(v.bucket, key))
+	body, err := v.send(v.db.ReadRequest(key))
 	if err == nil && len(body) != size {
 		err = fmt.Errorf("got a body of the wrong length")
 	}
@@ -162,7 +160,7 @@ func (v viaNimbus) read(key string, size int) error {
 
 // write stores an object through NimbusDb.
 func (v viaNimbus) write(key string, body []byte) error {
-	_, err := v.send(v.db.WriteRequest(v.bucket, key, body))
+	_, err := v.send(v.db.WriteRequest(key, body))
 	return err
 }
 
@@ -170,33 +168,33 @@ func (v viaNimbus) write(key string, body []byte) error {
 type direct struct {
 	// client keeps one connection per load client open.
 	client *minio.Core
-	// bucket holds the objects.
-	bucket string
+	// db knows the bucket and the names of the objects.
+	db *harness.DB
 }
 
 // newDirect builds a storage client that is as good as the one a careful application would use.
-func newDirect(t *testing.T, endpoints harness.Endpoints, bucket string, clients int) direct {
+func newDirect(t *testing.T, db *harness.DB, clients int) direct {
 	t.Helper()
 	transport, err := minio.DefaultTransport(false)
 	if err != nil {
 		t.Fatalf("create transport: %v", err)
 	}
 	transport.MaxIdleConnsPerHost = clients
-	client, err := minio.NewCore(endpoints.S3Endpoint, &minio.Options{
-		Creds:     credentials.NewStaticV4(endpoints.S3AccessKey, endpoints.S3SecretKey, ""),
+	client, err := minio.NewCore(db.S3Endpoint, &minio.Options{
+		Creds:     credentials.NewStaticV4(db.S3AccessKey, db.S3SecretKey, ""),
 		Transport: http.RoundTripper(transport),
 	})
 	if err != nil {
 		t.Fatalf("create storage client: %v", err)
 	}
-	return direct{client: client, bucket: bucket}
+	return direct{client: client, db: db}
 }
 
 // read fetches an object from the storage.
 func (d direct) read(key string, size int) error {
 	ctx, cancel := context.WithTimeout(context.Background(), requestLimit)
 	defer cancel()
-	object, _, _, err := d.client.GetObject(ctx, d.bucket, harness.Point(key), minio.GetObjectOptions{})
+	object, _, _, err := d.client.GetObject(ctx, d.db.Bucket, harness.Point(d.db.Key(key)), minio.GetObjectOptions{})
 	if err != nil {
 		return err
 	}
@@ -212,7 +210,7 @@ func (d direct) read(key string, size int) error {
 func (d direct) write(key string, body []byte) error {
 	ctx, cancel := context.WithTimeout(context.Background(), requestLimit)
 	defer cancel()
-	_, err := d.client.PutObject(ctx, d.bucket, harness.Point(key), bytes.NewReader(body), int64(len(body)), "", "", minio.PutObjectOptions{})
+	_, err := d.client.PutObject(ctx, d.db.Bucket, harness.Point(d.db.Key(key)), bytes.NewReader(body), int64(len(body)), "", "", minio.PutObjectOptions{})
 	return err
 }
 
@@ -222,11 +220,10 @@ func TestPerformance(t *testing.T) {
 	started := time.Now()
 	s := readSettings(t)
 	db := harness.OpenShared(t)
-	bucket := db.NewBucket()
 	body := harness.RandomBytes(s.ObjectSize)
 
-	nimbus := newViaNimbus(t, db, bucket, s)
-	storage := newDirect(t, db.Endpoints, bucket, s.Clients)
+	nimbus := newViaNimbus(t, db, s)
+	storage := newDirect(t, db, s.Clients)
 	prepare(t, storage, s, body)
 
 	randomKey := func() string { return fmt.Sprintf("object-%d", rand.IntN(s.Objects)) }
@@ -247,7 +244,7 @@ func TestPerformance(t *testing.T) {
 	closed := func(work load.Work) load.Measurement { return load.Closed(work, s.Clients, s.Duration) }
 	open := func(work load.Work) load.Measurement { return load.Open(work, s.Rate, s.Duration) }
 
-	waitForCache(t, db, bucket)
+	waitForCache(t, db)
 	// The first reads of each object fill the cache, which has room for all of them.
 	warmUp(t, s, mixed(storage), mixed(nimbus), reads(nimbus))
 	var results []result
@@ -295,8 +292,7 @@ func withoutCache(t *testing.T, s settings, body []byte, reads func(store) load.
 	t.Helper()
 	const scenario = "read, no cache"
 	db := harness.CalmLab(t).StartServer(harness.Env{"DB_POINT_CACHE_MB": "0", "DB_MANIFEST_CACHE_MB": "0"}).Connect()
-	bucket := db.NewBucket()
-	nimbus, storage := newViaNimbus(t, db, bucket, s), newDirect(t, db.Endpoints, bucket, s.Clients)
+	nimbus, storage := newViaNimbus(t, db, s), newDirect(t, db, s.Clients)
 	prepare(t, storage, s, body)
 	warmUp(t, s, reads(storage), reads(nimbus))
 	results := []result{
@@ -324,7 +320,7 @@ func lines(t *testing.T, nimbus viaNimbus, s settings, body []byte, closed func(
 	db := nimbus.db
 	write := func(line func() string) load.Work {
 		return func(int) error {
-			_, err := nimbus.send(db.LineWriteRequest(nimbus.bucket, line(), body))
+			_, err := nimbus.send(db.LineWriteRequest(line(), body))
 			return err
 		}
 	}
@@ -337,9 +333,9 @@ func lines(t *testing.T, nimbus viaNimbus, s settings, body []byte, closed func(
 	}
 	for _, scenario := range slices.Sorted(maps.Keys(pages)) {
 		page := pages[scenario]
-		db.Storage.PutLine(nimbus.bucket, scenario, 1, slices.Repeat([][]byte{harness.RandomBytes(page.size)}, page.objects)...)
+		db.Storage.PutLine(scenario, 1, slices.Repeat([][]byte{harness.RandomBytes(page.size)}, page.objects)...)
 		// 8 clients read 64 objects at the same time, which already keeps the storage busy.
-		read := func(int) error { return nimbus.readPage(db.LineReadRequest(nimbus.bucket, scenario), page.objects) }
+		read := func(int) error { return nimbus.readPage(db.LineReadRequest(scenario), page.objects) }
 		results = append(results, newResult(scenario, "nimbusdb", load.Closed(read, min(s.Clients, 8), s.Duration)))
 	}
 	return results
@@ -351,10 +347,10 @@ func lines(t *testing.T, nimbus viaNimbus, s settings, body []byte, closed func(
 func crowds(t *testing.T, nimbus viaNimbus, s settings) []result {
 	t.Helper()
 	const line, length = "crowded", harness.MaxPageObjects
-	nimbus.db.Storage.PutLine(nimbus.bucket, line, 1, slices.Repeat([][]byte{harness.RandomBytes(s.ObjectSize)}, length)...)
+	nimbus.db.Storage.PutLine(line, 1, slices.Repeat([][]byte{harness.RandomBytes(s.ObjectSize)}, length)...)
 	read := func(int) error {
 		from := harness.From(1 + rand.IntN(length))
-		return nimbus.readPage(nimbus.db.LineReadRequest(nimbus.bucket, line, from, harness.Limit(1)), 1)
+		return nimbus.readPage(nimbus.db.LineReadRequest(line, from, harness.Limit(1)), 1)
 	}
 	var results []result
 	for _, clients := range []int{1, 16, 32, 64} {
@@ -376,13 +372,13 @@ func coldStarts(t *testing.T, nimbus viaNimbus, s settings) []result {
 	for _, length := range []int{1000, 10_000} {
 		for _, manifest := range []string{"no manifest", "manifest"} {
 			scenario := fmt.Sprintf("cold start, %d, %s", length, manifest)
-			db.Storage.PutLine(nimbus.bucket, scenario, 1, harness.NumberedObjects(1, length)...)
+			db.Storage.PutLine(scenario, 1, harness.NumberedObjects(1, length)...)
 			if manifest == "manifest" {
 				recorded := length / harness.ManifestInterval * harness.ManifestInterval
-				db.Storage.Put(nimbus.bucket, harness.Manifest(scenario), harness.ManifestContent(recorded))
+				db.Storage.Put(harness.Manifest(scenario), harness.ManifestContent(recorded))
 			}
 			read := func(int) error {
-				return nimbus.readPage(db.LineReadRequest(nimbus.bucket, scenario, harness.From(length)), 1)
+				return nimbus.readPage(db.LineReadRequest(scenario, harness.From(length)), 1)
 			}
 			results = append(results, newResult(scenario, "nimbusdb", load.Closed(read, 1, s.Duration)))
 		}
@@ -391,13 +387,13 @@ func coldStarts(t *testing.T, nimbus viaNimbus, s settings) []result {
 }
 
 // waitForCache reads one object until a read comes from the point cache, which a server fills only some time after its start.
-func waitForCache(t *testing.T, db *harness.DB, bucket string) {
+func waitForCache(t *testing.T, db *harness.DB) {
 	t.Helper()
-	db.Write(bucket, "cached", []byte("x")).IsAcknowledged()
+	db.Write("cached", []byte("x")).IsAcknowledged()
 	hits := func() float64 { return db.HTTP.Metrics().Value(harness.CacheHits, harness.Labels{"cache": "point"}) }
 	before := hits()
 	harness.Eventually(t, 2*time.Minute, "the point cache is filled", func() error {
-		db.Read(bucket, "cached").Returns([]byte("x"))
+		db.Read("cached").Returns([]byte("x"))
 		if hits() == before {
 			return errors.New("no read was answered from the cache")
 		}

@@ -40,9 +40,9 @@ type keySpace struct {
 	keys int
 }
 
-// newKeySpace makes a set of objects, none of which exists, in a bucket of its own.
+// newKeySpace makes a set of objects, none of which exists. Another set in the same test needs a client of its own, see harness.DB.NewRange.
 func newKeySpace(db *harness.DB, keys, size int, timeout time.Duration) *keySpace {
-	return &keySpace{Ledger: load.NewLedger(db.NewBucket(), size, timeout), db: db, keys: keys}
+	return &keySpace{Ledger: load.NewLedger(size, timeout), db: db, keys: keys}
 }
 
 // name returns the object name of a key. A few thousand names reach every one of 256 shards.
@@ -93,13 +93,12 @@ func observeRefusals(t *testing.T, db *harness.DB, duration time.Duration) load.
 	t.Helper()
 	own := db.For(t)
 	own.Conn = harness.Dial(t, db.Endpoints)
-	bucket := db.NewBucket()
-	objects := load.NewLedger(bucket, 1024, requestTimeout)
+	objects := load.NewLedger(1024, requestTimeout)
 	observed := load.Closed(func(number int) error {
 		// Every write has an object of its own, because these clients would overtake each other.
 		file := fmt.Sprintf("observer/%d", number)
 		body, answered := objects.Write(file)
-		reply := own.Write(bucket, file, body)
+		reply := own.Write(file, body)
 		if reply.Err != nil {
 			t.Errorf("an observer got no valid reply: %v", reply.Err)
 		}
@@ -157,13 +156,12 @@ func recovers(t *testing.T, db *harness.DB) {
 		}
 		return nil
 	})
-	bucket := db.NewBucket()
 	var latencies load.Latencies
 	for number := range 200 {
 		file, body := fmt.Sprintf("after/%d", number), harness.RandomBytes(1024)
 		latencies = append(latencies,
-			db.Write(bucket, file, body).IsAcknowledged().Elapsed,
-			db.Read(bucket, file).Returns(body).Elapsed)
+			db.Write(file, body).IsAcknowledged().Elapsed,
+			db.Read(file).Returns(body).Elapsed)
 	}
 	t.Logf("after the load: %s", latencies.Summary())
 	limit := harness.Duration(t, "E2E_STRESS_MAX_RECOVERED_P99", time.Second)
@@ -219,8 +217,8 @@ func TestOverload(t *testing.T) {
 // hot object may be refused; the others must hardly notice.
 func TestHotKey(t *testing.T) {
 	db := harness.OpenShared(t)
-	hot := newKeySpace(db, 1, 1024, requestTimeout)
-	others := newKeySpace(db, 1000, 1024, requestTimeout)
+	hot := newKeySpace(db.NewRange(), 1, 1024, requestTimeout)
+	others := newKeySpace(db.NewRange(), 1000, 1024, requestTimeout)
 	duration := share(t, 0.1)
 
 	var hotResult, otherResult load.Result
@@ -270,8 +268,8 @@ func TestManyShards(t *testing.T) {
 // workers.
 func TestLargeObjects(t *testing.T) {
 	db := withoutPointCache(t)
-	// The name of the bucket is as long as that of every other test bucket, and "key/100" is the longest object name.
-	size := db.LargestWrite(db.NewBucket(), "key/100")
+	// "key/100" is the longest object name.
+	size := db.LargestWrite("key/100")
 	keys := newKeySpace(db, 100, size, requestTimeout)
 	peak := watchMemory(db)
 
@@ -302,7 +300,7 @@ func TestMemoryIsBoundedWhenStorageHangs(t *testing.T) {
 		"DB_WORKER_COUNT": strconv.Itoa(workers), "DB_WORKER_QUEUE_SIZE": strconv.Itoa(queueSize),
 		"DB_REQUEST_TIMEOUT": requestTimeout.String(),
 	}).Connect()
-	keys := newKeySpace(db, writes, db.LargestWrite(db.NewBucket(), "key/400"), requestTimeout)
+	keys := newKeySpace(db, writes, db.LargestWrite("key/400"), requestTimeout)
 
 	lab.Storage.Pause()
 	peak := watchMemory(db)

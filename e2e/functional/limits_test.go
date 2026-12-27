@@ -58,33 +58,32 @@ func TestBusyServerAnswersAtOnce(t *testing.T) {
 	db := lab.StartServer(harness.Env{
 		"DB_WORKER_COUNT": "1", "DB_WORKER_QUEUE_SIZE": fmt.Sprint(queueSize), "DB_REQUEST_TIMEOUT": "1m",
 	}).Connect()
-	bucket := db.NewBucket()
-	db.Write(bucket, "file", []byte("before")).IsAcknowledged()
+	db.Write("file", []byte("before")).IsAcknowledged()
 
-	accepted := holdOneRequest(t, gate, db, bucket, queueSize)
+	accepted := holdOneRequest(t, gate, db, queueSize)
 	for range queueSize {
-		accepted.MustSubmit(t, db.ReadRequest(bucket, "file"), nil)
+		accepted.MustSubmit(t, db.ReadRequest("file"), nil)
 	}
 	waitForQueues(t, db, 1, queueSize)
 
 	before := db.HTTP.Metrics()
 	for range 5 {
-		db.Read(bucket, "file").FailsWith(harness.Busy).Within(atOnce)
-		db.Write(bucket, "refused", []byte("x")).FailsWith(harness.Busy).Within(atOnce)
-		db.Write(bucket, "refused", []byte("x"), harness.CreateOnly()).FailsWith(harness.Busy).Within(atOnce)
+		db.Read("file").FailsWith(harness.Busy).Within(atOnce)
+		db.Write("refused", []byte("x")).FailsWith(harness.Busy).Within(atOnce)
+		db.Write("refused", []byte("x"), harness.CreateOnly()).FailsWith(harness.Busy).Within(atOnce)
 		if t.Failed() {
 			// Without an answer each of the others would only wait for its timeout.
 			t.FailNow()
 		}
 	}
-	db.Read(bucket, "..").FailsWith(harness.BadRequest).Within(atOnce)
-	db.Write(bucket, "..", nil).FailsWith(harness.BadRequest).Within(atOnce)
-	db.Read(bucket, "file", harness.OnWrongShard()).FailsWith(harness.BadRequest).Within(atOnce)
-	db.Write(bucket, "file", nil, harness.OnWrongShard()).FailsWith(harness.BadRequest).Within(atOnce)
-	db.LineWrite(bucket, "file", nil, harness.OnWrongShard()).FailsWith(harness.BadRequest).Within(atOnce)
-	db.LineRead(bucket, "file", harness.With("limit", "0")).FailsWith(harness.BadRequest, 0).Within(atOnce)
-	db.LineWrite(bucket, "refused", []byte("x")).FailsWith(harness.Busy).Within(atOnce)
-	db.LineRead(bucket, "file").FailsWith(harness.Busy, 0).Within(atOnce)
+	db.Read("..").FailsWith(harness.BadRequest).Within(atOnce)
+	db.Write("..", nil).FailsWith(harness.BadRequest).Within(atOnce)
+	db.Read("file", harness.OnWrongShard()).FailsWith(harness.BadRequest).Within(atOnce)
+	db.Write("file", nil, harness.OnWrongShard()).FailsWith(harness.BadRequest).Within(atOnce)
+	db.LineWrite("file", nil, harness.OnWrongShard()).FailsWith(harness.BadRequest).Within(atOnce)
+	db.LineRead("file", harness.With("limit", "0")).FailsWith(harness.BadRequest, 0).Within(atOnce)
+	db.LineWrite("refused", []byte("x")).FailsWith(harness.Busy).Within(atOnce)
+	db.LineRead("file").FailsWith(harness.Busy, 0).Within(atOnce)
 	if db.ShardCount() != db.Shards {
 		t.Error("getShardCount must keep working while the workers are busy")
 	}
@@ -92,7 +91,7 @@ func TestBusyServerAnswersAtOnce(t *testing.T) {
 		"read 503": 5, "write 503": 10, "read 400": 2, "write 400": 2, "get_shard_count 200": 1,
 		"line_write 400": 1, "line_write 503": 1, "line_read 400": 1, "line_read 503": 1,
 	})
-	if arrived := gate.Requests(bucket, "refused*"); len(arrived) != 0 {
+	if arrived := gate.Requests("refused*"); len(arrived) != 0 {
 		t.Errorf("the refused writes led to %v at the storage", arrived)
 	}
 
@@ -103,10 +102,10 @@ func TestBusyServerAnswersAtOnce(t *testing.T) {
 		t.Errorf("%d of %d waiting requests were served after all", result.ByStatus[harness.OK], queueSize)
 	}
 	waitForQueues(t, db, 0, 0)
-	db.Storage.IsMissing(bucket, harness.Point("refused"))
-	db.Storage.HoldsLine(bucket, "refused")
-	db.Write(bucket, "file", []byte("after")).IsAcknowledged()
-	db.Read(bucket, "file").Returns([]byte("after"))
+	db.Storage.IsMissing(harness.Point("refused"))
+	db.Storage.HoldsLine("refused")
+	db.Write("file", []byte("after")).IsAcknowledged()
+	db.Read("file").Returns([]byte("after"))
 }
 
 // TestExpiredRequestsAreNeverExecuted lets requests wait behind a stuck one until their time is over. Each must be
@@ -122,29 +121,28 @@ func TestExpiredRequestsAreNeverExecuted(t *testing.T) {
 		"DB_WORKER_COUNT": "1", "DB_WORKER_QUEUE_SIZE": fmt.Sprint(waiting), "DB_REQUEST_TIMEOUT": requestTimeout.String(),
 	})
 	db := server.Connect()
-	bucket := db.NewBucket()
 	// A storage library may ask something about a new bucket first. After this it sends nothing but the requests.
-	db.Read(bucket, "f").FailsWith(harness.NotFound)
+	db.Read("f").FailsWith(harness.NotFound)
 	waitForQueues(t, db, 0, 0)
 	before := db.HTTP.Metrics()
 
-	audit := holdOneRequest(t, gate, db, bucket, waiting)
+	audit := holdOneRequest(t, gate, db, waiting)
 	// Each request asks the storage for something of its own object. A line write begins with a look for the manifest.
 	files := map[string]string{}
 	for i := range waiting {
 		switch file := fmt.Sprintf("expired-%d", i); i % 4 {
 		case 0:
 			files[file] = "GET"
-			audit.MustSubmit(t, db.ReadRequest(bucket, file), nil)
+			audit.MustSubmit(t, db.ReadRequest(file), nil)
 		case 1:
 			files[file] = "PUT"
-			audit.MustSubmit(t, db.WriteRequest(bucket, file, []byte("x")), nil)
+			audit.MustSubmit(t, db.WriteRequest(file, []byte("x")), nil)
 		case 2:
 			files[file] = "PUT"
-			audit.MustSubmit(t, db.WriteRequest(bucket, file, []byte("x"), harness.CreateOnly()), nil)
+			audit.MustSubmit(t, db.WriteRequest(file, []byte("x"), harness.CreateOnly()), nil)
 		case 3:
 			files[file] = "GET"
-			audit.MustSubmit(t, db.LineWriteRequest(bucket, file, []byte("x")), nil)
+			audit.MustSubmit(t, db.LineWriteRequest(file, []byte("x")), nil)
 		}
 	}
 	result := audit.Finish(requestTimeout + 20*time.Second)
@@ -164,7 +162,7 @@ func TestExpiredRequestsAreNeverExecuted(t *testing.T) {
 		return nil
 	})
 	gate.Open()
-	db.Write(bucket, "afterwards", []byte("x")).IsAcknowledged()
+	db.Write("afterwards", []byte("x")).IsAcknowledged()
 	// The end of the server is the only moment after which certainly nothing more happens.
 	server.Terminate()
 	if code := server.ExitCode(20 * time.Second); code != 0 {
@@ -172,12 +170,12 @@ func TestExpiredRequestsAreNeverExecuted(t *testing.T) {
 	}
 	arrived := 0
 	for file, method := range files {
-		arrived += min(1, len(gate.Requests(bucket, file+"/*")))
-		if gate.Passed(method, bucket, harness.Point(file))+gate.Passed(method, bucket, harness.Manifest(file)) > 0 {
+		arrived += min(1, len(gate.Requests(file+"/*")))
+		if gate.Passed(method, harness.Point(file))+gate.Passed(method, harness.Manifest(file)) > 0 {
 			t.Errorf("%s %s was executed after its 503", method, file)
 		}
-		db.Storage.IsMissing(bucket, harness.Point(file))
-		db.Storage.HoldsLine(bucket, file)
+		db.Storage.IsMissing(harness.Point(file))
+		db.Storage.HoldsLine(file)
 	}
 	// The stuck request came a little earlier than the others and gave up a little earlier. In that moment the worker may
 	// start some of them.

@@ -25,15 +25,15 @@ func TestMain(m *testing.M) {
 }
 
 // worksOnEveryShard asserts that writes and reads succeed on all shards, so no subscription was left behind.
-func worksOnEveryShard(t *testing.T, db *harness.DB, bucket string) {
+func worksOnEveryShard(t *testing.T, db *harness.DB) {
 	t.Helper()
 	for shard := range db.Shards {
 		key := db.KeyOn(shard, "check")
 		body := harness.RandomBytes(100)
-		db.Write(bucket, key, body).IsAcknowledged()
-		db.Read(bucket, key).Returns(body)
-		position := db.LineWrite(bucket, key, body).Position()
-		db.LineRead(bucket, key, harness.From(position)).Holds(body)
+		db.Write(key, body).IsAcknowledged()
+		db.Read(key).Returns(body)
+		position := db.LineWrite(key, body).Position()
+		db.LineRead(key, harness.From(position)).Holds(body)
 	}
 	if count := db.ShardCount(); count != db.Shards {
 		t.Errorf("the server reports %d shards, before it was %d", count, db.Shards)
@@ -41,10 +41,10 @@ func worksOnEveryShard(t *testing.T, db *harness.DB, bucket string) {
 }
 
 // writesSucceedAgain waits until a write is acknowledged.
-func writesSucceedAgain(t *testing.T, db *harness.DB, bucket string) {
+func writesSucceedAgain(t *testing.T, db *harness.DB) {
 	t.Helper()
 	took := harness.Eventually(t, recovery, "writes succeed again", func() error {
-		reply := db.Write(bucket, "recovery", []byte("x"))
+		reply := db.Write("recovery", []byte("x"))
 		if reply.Err != nil || reply.Status != harness.OK {
 			return errors.Join(fmt.Errorf("status %d", reply.Status), reply.Err)
 		}

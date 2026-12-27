@@ -57,10 +57,10 @@ type series struct {
 func commonSeries() []series {
 	var all []series
 	for operation, statuses := range map[string][]string{
-		"read":            {"200", "400", "403", "404", "413", "500", "503"},
-		"write":           {"200", "400", "403", "404", "409", "500", "503"},
-		"line_write":      {"200", "400", "403", "404", "413", "500", "503"},
-		"line_read":       {"200", "400", "403", "404", "413", "500", "503"},
+		"read":            {"200", "400", "404", "413", "500", "503"},
+		"write":           {"200", "400", "404", "409", "500", "503"},
+		"line_write":      {"200", "400", "404", "413", "500", "503"},
+		"line_read":       {"200", "400", "404", "413", "500", "503"},
 		"get_shard_count": {"200"},
 	} {
 		for _, status := range statuses {
@@ -156,58 +156,54 @@ func (s step) check(before, after harness.Metrics) error {
 func TestEveryRequestIsCounted(t *testing.T) {
 	t.Parallel()
 	db := harness.CalmLab(t).StartServer(nil).Connect()
-	bucket := db.NewBucket()
-	db.Storage.Put(bucket, harness.Point("exists"), harness.RandomBytes(300))
-	db.Storage.Put(bucket, harness.Point("big"), make([]byte, db.Conn.MaxPayload()+1))
+	db.Storage.Put(harness.Point("exists"), harness.RandomBytes(300))
+	db.Storage.Put(harness.Point("big"), make([]byte, db.Conn.MaxPayload()+1))
 	body := make([]byte, 60)
 
 	steps := []step{
-		{name: "write", request: db.WriteRequest(bucket, "new", make([]byte, 700)),
+		{name: "write", request: db.WriteRequest("new", make([]byte, 700)),
 			operation: "write", status: harness.OK, storageOperation: "write", result: "ok", payload: 700},
-		{name: "write exactly one bucket", request: db.WriteRequest(bucket, "bucket", make([]byte, 1024)),
+		{name: "write exactly one bucket", request: db.WriteRequest("full", make([]byte, 1024)),
 			operation: "write", status: harness.OK, storageOperation: "write", result: "ok", payload: 1024},
-		{name: "empty write", request: db.WriteRequest(bucket, "empty", nil),
+		{name: "empty write", request: db.WriteRequest("empty", nil),
 			operation: "write", status: harness.OK, storageOperation: "write", result: "ok"},
-		{name: "create", request: db.WriteRequest(bucket, "created", body, harness.CreateOnly()),
+		{name: "create", request: db.WriteRequest("created", body, harness.CreateOnly()),
 			operation: "write", status: harness.OK, storageOperation: "write_if_absent", result: "ok", payload: 60},
-		{name: "create existing", request: db.WriteRequest(bucket, "exists", body, harness.CreateOnly()),
+		{name: "create existing", request: db.WriteRequest("exists", body, harness.CreateOnly()),
 			operation: "write", status: harness.Conflict, storageOperation: "write_if_absent", result: "already_exists"},
-		{name: "write to a missing bucket", request: db.WriteRequest("nimbus-e2e-missing", "f", body),
-			operation: "write", status: harness.NotFound, storageOperation: "write", result: "not_found"},
-		{name: "write a name only the storage rejects", request: db.WriteRequest(bucket, strings.Repeat("s", 256), body),
+		{name: "write a name only the storage rejects", request: db.WriteRequest(strings.Repeat("s", 256), body),
 			operation: "write", status: harness.BadRequest, storageOperation: "write", result: "invalid_name"},
-		{name: "read", request: db.ReadRequest(bucket, "exists"),
+		{name: "read", request: db.ReadRequest("exists"),
 			operation: "read", status: harness.OK, storageOperation: "read", result: "ok", payload: 300},
-		{name: "empty read", request: db.ReadRequest(bucket, "empty"),
+		{name: "empty read", request: db.ReadRequest("empty"),
 			operation: "read", status: harness.OK, storageOperation: "read", result: "ok"},
-		{name: "read a missing object", request: db.ReadRequest(bucket, "missing"),
+		{name: "read a missing object", request: db.ReadRequest("missing"),
 			operation: "read", status: harness.NotFound, storageOperation: "read", result: "not_found"},
-		{name: "read a large object", request: db.ReadRequest(bucket, "big"),
+		{name: "read a large object", request: db.ReadRequest("big"),
 			operation: "read", status: harness.TooLarge, storageOperation: "read", result: "too_large"},
 
-		{name: "read an invalid name", request: db.ReadRequest(bucket, ".."), operation: "read", status: harness.BadRequest},
-		{name: "read without a bucket", request: db.ReadRequest(bucket, "f", harness.Without("bucketName")),
+		{name: "read an invalid name", request: db.ReadRequest(".."), operation: "read", status: harness.BadRequest},
+		{name: "read without a key", request: db.ReadRequest("f", harness.Without("partitionKey")),
 			operation: "read", status: harness.BadRequest},
-		{name: "write an invalid name", request: db.WriteRequest(bucket, "a//b", body), operation: "write", status: harness.BadRequest},
+		{name: "write an invalid name", request: db.WriteRequest("a//b", body), operation: "write", status: harness.BadRequest},
 		// The storage would refuse this name as well. That it is not asked proves that NimbusDb counts bytes.
-		{name: "write a name with too many bytes", request: db.WriteRequest(bucket, longMultiByteName(1001), body),
+		{name: "write a name with too many bytes", request: db.WriteRequest(longMultiByteName(1001), body),
 			operation: "write", status: harness.BadRequest},
-		{name: "write to an invalid bucket", request: db.WriteRequest("NO", "f", body), operation: "write", status: harness.BadRequest},
-		{name: "write with an invalid overwrite", request: db.WriteRequest(bucket, "f", body, harness.Overwrite("maybe")),
+		{name: "write with an invalid overwrite", request: db.WriteRequest("f", body, harness.Overwrite("maybe")),
 			operation: "write", status: harness.BadRequest},
-		{name: "write on the wrong shard", request: db.WriteRequest(bucket, "f", body, harness.OnWrongShard()),
+		{name: "write on the wrong shard", request: db.WriteRequest("f", body, harness.OnWrongShard()),
 			operation: "write", status: harness.BadRequest},
-		{name: "read on the wrong shard", request: db.ReadRequest(bucket, "f", harness.OnWrongShard()),
+		{name: "read on the wrong shard", request: db.ReadRequest("f", harness.OnWrongShard()),
 			operation: "read", status: harness.BadRequest},
-		{name: "line write on the wrong shard", request: db.LineWriteRequest(bucket, "f", body, harness.OnWrongShard()),
+		{name: "line write on the wrong shard", request: db.LineWriteRequest("f", body, harness.OnWrongShard()),
 			operation: "line_write", status: harness.BadRequest},
-		{name: "line write that is too large", request: db.LineWriteRequest(bucket, "f", make([]byte, db.LargestLineWrite()+1)),
+		{name: "line write that is too large", request: db.LineWriteRequest("f", make([]byte, db.LargestLineWrite()+1)),
 			operation: "line_write", status: harness.TooLarge},
-		{name: "line read with an invalid page", request: db.LineReadRequest(bucket, "f", harness.With("from", "0")),
+		{name: "line read with an invalid page", request: db.LineReadRequest("f", harness.With("from", "0")),
 			operation: "line_read", status: harness.BadRequest},
-		{name: "unknown type", request: db.ReadRequest(bucket, "f", harness.With("type", "surprise")),
+		{name: "unknown type", request: db.ReadRequest("f", harness.With("type", "surprise")),
 			operation: "unknown", status: harness.BadRequest},
-		{name: "empty type", request: db.ReadRequest(bucket, "f", harness.With("type", "")),
+		{name: "empty type", request: db.ReadRequest("f", harness.With("type", "")),
 			operation: "unknown", status: harness.BadRequest},
 		{name: "no headers", request: &nats.Msg{Subject: db.ShardSubject(0)}, operation: "unknown", status: harness.BadRequest},
 		{name: "shard count", request: &nats.Msg{Subject: db.SubjectPrefix + ".config.getShardCount"},
@@ -260,7 +256,7 @@ func checkFamilies(t *testing.T, metrics harness.Metrics) {
 	}
 	allowed := map[string]map[string][]string{
 		harness.RequestsTotal: {"operation": {"write", "read", "line_write", "line_read", "get_shard_count", "unknown"},
-			"status": {"200", "400", "403", "404", "409", "413", "500", "503"}},
+			"status": {"200", "400", "404", "409", "413", "500", "503"}},
 		harness.RequestDuration: {"operation": {"write", "read", "line_write", "line_read", "get_shard_count", "unknown"}},
 		harness.PayloadBytes:    {"operation": {"write", "read", "line_write", "line_read"}},
 		harness.StorageDuration: {"operation": {"read", "write", "write_if_absent", "head", "create", "replace"},
@@ -293,9 +289,8 @@ func TestDurationsAreSeconds(t *testing.T) {
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(harness.Env{"DB_REQUEST_TIMEOUT": "2s"}).Connect()
-	bucket := db.NewBucket()
 	gate.Close()
-	db.Read(bucket, "f").FailsWith(harness.Busy)
+	db.Read("f").FailsWith(harness.Busy)
 
 	db.HTTP.WaitForMetrics("the slow request is measured", func(metrics harness.Metrics) error {
 		request := metrics.Sum(harness.RequestDuration, harness.Labels{"operation": "read"})
@@ -318,9 +313,8 @@ func TestRequestDurationIncludesTheQueue(t *testing.T) {
 	lab := harness.CalmLab(t)
 	gate := lab.GateStorage()
 	db := lab.StartServer(harness.Env{"DB_WORKER_COUNT": "1", "DB_REQUEST_TIMEOUT": "3s"}).Connect()
-	bucket := db.NewBucket()
-	first := holdOneRequest(t, gate, db, bucket, 0)
-	answered := db.Write(bucket, "waits", []byte("x")).FailsWith(harness.Busy).Elapsed.Seconds()
+	first := holdOneRequest(t, gate, db, 0)
+	answered := db.Write("waits", []byte("x")).FailsWith(harness.Busy).Elapsed.Seconds()
 	first.Finish(10 * time.Second).EveryRequestAnsweredOnce(t)
 
 	db.HTTP.WaitForMetrics("the waiting request is measured", func(metrics harness.Metrics) error {
@@ -335,13 +329,12 @@ func TestRequestDurationIncludesTheQueue(t *testing.T) {
 func TestLineMetrics(t *testing.T) {
 	t.Parallel()
 	gate, db := gatedServer(t, nil)
-	bucket := db.NewBucket()
 	line := harness.NumberedObjects(1, 64)
-	db.Storage.PutLine(bucket, "line", 1, line[:63]...)
-	gate.Treat("PUT", bucket, harness.Manifest("line"), harness.Always, harness.Answer(http.StatusForbidden, "AccessDenied"))
-	db.LineWrite(bucket, "line", line[63]).IsStoredAt(64)
-	db.LineRead(bucket, "line").Holds(line...).EndsWith(65, true)
-	db.LineRead(bucket, "line", harness.From(10), harness.Limit(5)).Holds(line[9:14]...).EndsWith(15, false)
+	db.Storage.PutLine("line", 1, line[:63]...)
+	gate.Treat("PUT", harness.Manifest("line"), harness.Always, harness.Answer(http.StatusForbidden, "AccessDenied"))
+	db.LineWrite("line", line[63]).IsStoredAt(64)
+	db.LineRead("line").Holds(line...).EndsWith(65, true)
+	db.LineRead("line", harness.From(10), harness.Limit(5)).Holds(line[9:14]...).EndsWith(15, false)
 	db.HTTP.WaitForMetrics("everything about the line is counted", func(metrics harness.Metrics) error {
 		var problems []error
 		for name, want := range map[string]float64{

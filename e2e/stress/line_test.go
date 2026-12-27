@@ -18,7 +18,7 @@ import (
 func TestLines(t *testing.T) {
 	const lines, connections, unanswered = 200, 4, 2000
 	db := harness.OpenShared(t)
-	ledger := load.NewLineLedger(db.NewBucket(), 512)
+	ledger := load.NewLineLedger(512)
 	name := func() string {
 		if rand.IntN(2) == 0 {
 			return "hot"
@@ -69,19 +69,18 @@ func TestLines(t *testing.T) {
 func TestLargePages(t *testing.T) {
 	const clients, objects = 24, 30
 	db := withoutPointCache(t)
-	bucket := db.NewBucket()
 	line := make([][]byte, objects)
 	for i := range line {
 		line[i] = harness.RandomBytes(db.LargestLineWrite())
 	}
-	db.Storage.PutLine(bucket, "large", 1, line...)
+	db.Storage.PutLine("large", 1, line...)
 	peak := watchMemory(db)
 	results := load.Closed(func(number int) error {
 		client := db.For(t)
 		client.Conn = harness.Dial(t, db.Endpoints)
 		defer client.Conn.Close()
 		from := 1 + number%objects
-		page := client.LineRead(bucket, "large", harness.From(from))
+		page := client.LineRead("large", harness.From(from))
 		if page.Err == nil && page.Status == harness.Busy && len(page.Objects) == 0 {
 			return errors.New("status 503")
 		}
@@ -110,16 +109,15 @@ func TestPointCacheStaysInItsBudget(t *testing.T) {
 	})
 	server.WaitUntilReady()
 	db := server.Connect()
-	bucket := db.NewBucket()
 	content := harness.RandomBytes(900_000)
 	peak := watchMemory(db)
 	results := load.Closed(func(number int) error {
 		// Most objects are small, but most bytes are in the large ones.
 		size := []int{0, 10, 100, 1000, 5000, 50_000, 400_000, 900_000}[number%8]
 		file := fmt.Sprintf("object-%d", number)
-		db.Write(bucket, file, content[:size]).IsAcknowledged()
-		db.Read(bucket, file).Returns(content[:size])
-		db.Read(bucket, file).Returns(content[:size])
+		db.Write(file, content[:size]).IsAcknowledged()
+		db.Read(file).Returns(content[:size])
+		db.Read(file).Returns(content[:size])
 		return nil
 	}, clients, share(t, 0.1))
 	memory := peak()
