@@ -11,10 +11,10 @@ import (
 
 // shardVectors are the test vectors of devdocs/api.md. They were made with the C
 // reference library xxHash 0.8.4, not with the Go library this server uses.
-// Names over 32 bytes take another code path of XXH64, and several hashes have the top
+// Keys over 32 bytes take another code path of XXH64, and several hashes have the top
 // bit set, so that signed arithmetic gives another shard for 10 shards.
 var shardVectors = []struct {
-	fileName             string
+	key                  string
 	hash                 uint64
 	mod16, mod10, mod256 uint64
 }{
@@ -32,29 +32,29 @@ var shardVectors = []struct {
 
 func TestShardOf_MatchesTheReferenceVectors(t *testing.T) {
 	for _, vector := range shardVectors {
-		t.Run(vector.fileName, func(t *testing.T) {
+		t.Run(vector.key, func(t *testing.T) {
 			// With 2^64 shards the shard id would be the hash itself; the largest divisor
 			// that fits shows all but the highest bit of it.
-			if got := ShardOf(vector.fileName, 1<<63); got != vector.hash&(1<<63-1) {
+			if got := ShardOf(vector.key, 1<<63); got != vector.hash&(1<<63-1) {
 				t.Errorf("hash without its top bit = %x, want %x", got, vector.hash&(1<<63-1))
 			}
 			for shardCount, want := range map[uint64]uint64{16: vector.mod16, 10: vector.mod10, 256: vector.mod256, 1: 0} {
-				if got := ShardOf(vector.fileName, shardCount); got != want {
-					t.Errorf("ShardOf(%q, %d) = %d, want %d", vector.fileName, shardCount, got, want)
+				if got := ShardOf(vector.key, shardCount); got != want {
+					t.Errorf("ShardOf(%q, %d) = %d, want %d", vector.key, shardCount, got, want)
 				}
 			}
 		})
 	}
 }
 
-// onShard builds a point request for a file in bucket "bucket", sent to the given shard.
-func onShard(operationType string, shard int, fileName string) *nats.Msg {
-	msg := shardRequest("data", "type", operationType, "bucketName", "bucket", "fileName", fileName)
+// onShard builds a point request for a key in bucket "bucket", sent to the given shard.
+func onShard(operationType string, shard int, key string) *nats.Msg {
+	msg := shardRequest("data", "type", operationType, "bucketName", "bucket", "partitionKey", key)
 	msg.Subject = fmt.Sprintf("nimbus.shards.%d.op", shard)
 	return msg
 }
 
-// Every file name of the vectors is served on its own shard and refused with 400 on
+// Every key of the vectors is served on its own shard and refused with 400 on
 // all others, for writes and for reads. A refused request does not reach the object store.
 func TestShard_ObjectIsServedOnItsShardOnly(t *testing.T) {
 	h := startHarness(t, func(cfg *configurations.Config) { cfg.ShardCount = 10 })
@@ -70,9 +70,9 @@ func TestShard_ObjectIsServedOnItsShardOnly(t *testing.T) {
 				refused++
 			}
 			for _, operationType := range []string{"0", "1"} {
-				reply := h.request(onShard(operationType, shard, vector.fileName))
+				reply := h.request(onShard(operationType, shard, vector.key))
 				if got := reply.Header.Get(StatusHeader); got != fmt.Sprint(want) {
-					t.Errorf("type %s for %q on shard %d = %s, want %d", operationType, vector.fileName, shard, got, want)
+					t.Errorf("type %s for %q on shard %d = %s, want %d", operationType, vector.key, shard, got, want)
 				}
 			}
 		}
@@ -87,8 +87,8 @@ func TestShard_ObjectIsServedOnItsShardOnly(t *testing.T) {
 }
 
 // "/visits/42" and "visits/42" are the same object, so both spellings belong to the
-// shard of the name without the slash, shard 1 of 16. On the other 15 shards both are
-// refused. One of them is shard 15, where a hash over the name with its slash would
+// shard of the key without the slash, shard 1 of 16. On the other 15 shards both are
+// refused. One of them is shard 15, where a hash over the key with its slash would
 // send "/visits/42".
 func TestShard_LeadingSlashDoesNotChangeTheShard(t *testing.T) {
 	h := startHarness(t, func(cfg *configurations.Config) { cfg.ShardCount = 16 })
@@ -98,9 +98,9 @@ func TestShard_LeadingSlashDoesNotChangeTheShard(t *testing.T) {
 		if shard == 1 {
 			want = "200"
 		}
-		for _, fileName := range []string{"/visits/42", "visits/42"} {
-			if got := h.request(onShard("0", shard, fileName)).Header.Get(StatusHeader); got != want {
-				t.Errorf("write of %q on shard %d = %s, want %s", fileName, shard, got, want)
+		for _, key := range []string{"/visits/42", "visits/42"} {
+			if got := h.request(onShard("0", shard, key)).Header.Get(StatusHeader); got != want {
+				t.Errorf("write of %q on shard %d = %s, want %s", key, shard, got, want)
 			}
 		}
 	}
@@ -139,8 +139,8 @@ func TestShard_WrongShardTouchesNeitherQueueNorStorage(t *testing.T) {
 	}
 }
 
-// The bucket is not part of the hash: a file name is on the same shard in every bucket.
-func TestShard_SameFileNameInTwoBucketsIsOnTheSameShard(t *testing.T) {
+// The bucket is not part of the hash: a key is on the same shard in every bucket.
+func TestShard_SameKeyInTwoBucketsIsOnTheSameShard(t *testing.T) {
 	h := startHarness(t, func(cfg *configurations.Config) { cfg.ShardCount = 16 })
 
 	for _, vector := range shardVectors {
@@ -150,10 +150,10 @@ func TestShard_SameFileNameInTwoBucketsIsOnTheSameShard(t *testing.T) {
 				if uint64(shard) == vector.mod16 {
 					want = "200"
 				}
-				msg := onShard("0", shard, vector.fileName)
+				msg := onShard("0", shard, vector.key)
 				msg.Header.Set("bucketName", bucket)
 				if got := h.request(msg).Header.Get(StatusHeader); got != want {
-					t.Errorf("write of %q in bucket %q on shard %d = %s, want %s", vector.fileName, bucket, shard, got, want)
+					t.Errorf("write of %q in bucket %q on shard %d = %s, want %s", vector.key, bucket, shard, got, want)
 				}
 			}
 		}

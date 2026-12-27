@@ -9,9 +9,9 @@ import "strconv"
 //	{key}/0000000001.bin   the first object of the line, then 0000000002.bin and so on
 //	{key}/manifest.json    the manifest of the line
 //
-// The key is the normalised file name. Because NimbusDb adds the last segment itself,
+// The key is the normalised partition key. Because NimbusDb adds the last segment itself,
 // the paths of two different keys can never be equal, and "a" and "a/b" can both exist.
-// S3 limits a path to 1024 bytes, which is why a key may have at most maxFileNameLength.
+// S3 limits a path to 1024 bytes, which is why a key may have at most maxKeyLength.
 const (
 	pointFile    = "/0.bin"
 	manifestFile = "/manifest.json"
@@ -28,7 +28,7 @@ func pointObject(key string) string {
 // lineObject returns the path of one object of the line of a key.
 //
 // params:
-//   - key: The normalised file name
+//   - key: The normalised partition key
 //   - position: The position in the line, from 1
 func lineObject(key string, position int64) string {
 	digits := strconv.FormatInt(position, 10)

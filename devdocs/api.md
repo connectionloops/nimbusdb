@@ -27,7 +27,7 @@ This is the whole message that saves the result of the visit:
 Subject   nimbus.shards.1.op          the address: shard 1, calculated from the key
 Headers   type: 0                     what to do: point write
           bucketName: nimbus-data     where: the bucket ...
-          fileName: visits/42         ... and the key in it
+          partitionKey: visits/42     ... and the key in it
 Body      some-data                   the object itself
 ```
 
@@ -54,15 +54,16 @@ replaces or reads whole files. It never changes a part of a file, and it never a
 
 ### Key
 
-The key says where your objects are, like a primary key. You choose it, and send it in the header `fileName`. It looks like a
-path, and in the bucket it is one: the files of your objects are below it.
+The partition key, short **key**, says where your objects are, like a primary key. You choose it, and send it in the header
+`partitionKey`. It looks like a path, and in the bucket it is one: the files of your objects are below it.
 
 - **How to build one:** from ids that you will know when you want to read, for example `visits/{visitId}`. NimbusDb cannot list
   or search keys: without the key you do not find the object again. A key can have several parts, such as
   `{tenantId}/visits/{visitId}/bills/{billId}`, and you would be surprised how many workloads can be modelled like this.
 - **It must be unique in the bucket.** If two customers can both have a visit 42, put the customer into the key:
   `customer-8/visits/42`.
-- **It also decides the [shard](#shard).** For readers who know other databases: in NimbusDb the key is the partition key.
+- **It also decides the [shard](#shard).** That is why it is called partition key: other databases call something like a shard
+  a partition.
 - **Where the comparison stops:** there are no other indexes, and no request to delete anything.
 
 ### Point and line
@@ -194,7 +195,7 @@ With 16 shards the keys `visits/42` and `visits/43` belong to shard 1, and `audi
 **Save an object (point write):**
 
 ```bash
-nimbus nimbus.shards.1.op -H type:0 -H bucketName:nimbus-data -H fileName:visits/42 "some-data"
+nimbus nimbus.shards.1.op -H type:0 -H bucketName:nimbus-data -H partitionKey:visits/42 "some-data"
 ```
 
 ```
@@ -206,7 +207,7 @@ nimbusStatus: 200
 **Save it again, but only if it does not exist yet:**
 
 ```bash
-nimbus nimbus.shards.1.op -H type:0 -H bucketName:nimbus-data -H fileName:visits/42 \
+nimbus nimbus.shards.1.op -H type:0 -H bucketName:nimbus-data -H partitionKey:visits/42 \
   -H overwrite:false "other-data"
 ```
 
@@ -219,7 +220,7 @@ nimbusStatus: 409
 **Read it (point read):**
 
 ```bash
-nimbus nimbus.shards.1.op -H type:1 -H bucketName:nimbus-data -H fileName:visits/42 ""
+nimbus nimbus.shards.1.op -H type:1 -H bucketName:nimbus-data -H partitionKey:visits/42 ""
 ```
 
 ```
@@ -231,7 +232,7 @@ some-data
 **Read an object that does not exist:**
 
 ```bash
-nimbus nimbus.shards.1.op -H type:1 -H bucketName:nimbus-data -H fileName:visits/43 ""
+nimbus nimbus.shards.1.op -H type:1 -H bucketName:nimbus-data -H partitionKey:visits/43 ""
 ```
 
 ```
@@ -243,19 +244,19 @@ nimbusStatus: 404
 **Send a request to the wrong shard,** here 3 instead of 1:
 
 ```bash
-nimbus nimbus.shards.3.op -H type:1 -H bucketName:nimbus-data -H fileName:visits/42 ""
+nimbus nimbus.shards.3.op -H type:1 -H bucketName:nimbus-data -H partitionKey:visits/42 ""
 ```
 
 ```
 nimbusStatus: 400
 
-{"error":"wrong shard for this 'fileName' header: the shard id is XXH64 of the file name, without its leading slash, modulo the shard count, calculated with unsigned numbers","status":400}
+{"error":"wrong shard for this 'partitionKey' header: the shard id is XXH64 of the key, without its leading slash, modulo the shard count, calculated with unsigned numbers","status":400}
 ```
 
 **Save objects to a line (line write):**
 
 ```bash
-nimbus nimbus.shards.14.op -H type:2 -H bucketName:nimbus-data -H fileName:audits/users/7 "logged in"
+nimbus nimbus.shards.14.op -H type:2 -H bucketName:nimbus-data -H partitionKey:audits/users/7 "logged in"
 ```
 
 ```
@@ -267,7 +268,7 @@ nimbusStatus: 200
 The reply says where the object is in the line. Two more:
 
 ```bash
-nimbus nimbus.shards.14.op -H type:2 -H bucketName:nimbus-data -H fileName:audits/users/7 "opened visit 42"
+nimbus nimbus.shards.14.op -H type:2 -H bucketName:nimbus-data -H partitionKey:audits/users/7 "opened visit 42"
 ```
 
 ```
@@ -277,7 +278,7 @@ nimbusStatus: 200
 ```
 
 ```bash
-nimbus nimbus.shards.14.op -H type:2 -H bucketName:nimbus-data -H fileName:audits/users/7 "logged out"
+nimbus nimbus.shards.14.op -H type:2 -H bucketName:nimbus-data -H partitionKey:audits/users/7 "logged out"
 ```
 
 ```
@@ -290,7 +291,7 @@ nimbusStatus: 200
 CLI takes all of them, and stops when no more arrive. The order of the headers can differ:
 
 ```bash
-nimbus nimbus.shards.14.op -H type:3 -H bucketName:nimbus-data -H fileName:audits/users/7 --replies=1001 ""
+nimbus nimbus.shards.14.op -H type:3 -H bucketName:nimbus-data -H partitionKey:audits/users/7 --replies=1001 ""
 ```
 
 ```
@@ -317,7 +318,7 @@ nimbusStatus: 200
 **Read the line in pages,** here of two objects:
 
 ```bash
-nimbus nimbus.shards.14.op -H type:3 -H bucketName:nimbus-data -H fileName:audits/users/7 \
+nimbus nimbus.shards.14.op -H type:3 -H bucketName:nimbus-data -H partitionKey:audits/users/7 \
   -H limit:2 --replies=1001 ""
 ```
 
@@ -340,7 +341,7 @@ nimbusStatus: 200
 `end` is `false`, so there is more. The next page starts at `next`:
 
 ```bash
-nimbus nimbus.shards.14.op -H type:3 -H bucketName:nimbus-data -H fileName:audits/users/7 \
+nimbus nimbus.shards.14.op -H type:3 -H bucketName:nimbus-data -H partitionKey:audits/users/7 \
   -H from:3 -H limit:2 --replies=1001 ""
 ```
 
@@ -534,7 +535,7 @@ Header names are case-sensitive. If a header occurs more than once, the first va
 | --- | --- | --- |
 | `type` | yes | exactly `0`, `1`, `2` or `3` |
 | `bucketName` | yes | see [Bucket names](#bucket-names) |
-| `fileName` | yes | the [key](#keys). It must belong to the [shard](#shards) of the subject. |
+| `partitionKey` | yes | the [key](#keys). It must belong to the [shard](#shards) of the subject. |
 | `overwrite` | no, only used by point writes | exactly `true` (default) or `false` |
 | `from` | no, only used by line reads | the first position to read, 1 or more, by default `1` |
 | `limit` | no, only used by line reads | the most objects to send, `1` to `1000`, by default `1000` |
@@ -559,7 +560,7 @@ The bucket must exist. NimbusDb has no request to create one.
 
 #### Keys
 
-The key is the value of the header `fileName`. One leading slash is removed: `/visits/42` and `visits/42` are the same key.
+The key is the value of the header `partitionKey`. One leading slash is removed: `/visits/42` and `visits/42` are the same key.
 What is left must be:
 
 - not empty, not made of white space only (Unicode property White_Space), and at most 1000 bytes

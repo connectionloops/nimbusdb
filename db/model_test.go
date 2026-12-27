@@ -199,7 +199,7 @@ func (m *model) request(slot *modelServer, operationType, key, body string, head
 	msg := nats.NewMsg(slot.prefix + ".shards.0.op")
 	msg.Header.Set("type", operationType)
 	msg.Header.Set("bucketName", modelBucket)
-	msg.Header.Set("fileName", key)
+	msg.Header.Set("partitionKey", key)
 	for i := 0; i+1 < len(headers); i += 2 {
 		msg.Header.Set(headers[i], headers[i+1])
 	}

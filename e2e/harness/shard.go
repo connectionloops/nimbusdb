@@ -10,8 +10,8 @@ import (
 
 // ShardVector is one line of the table of test vectors in the documentation.
 type ShardVector struct {
-	// File is the file name.
-	File string
+	// Key is the partition key.
+	Key string
 	// Hash is its XXH64 with seed 0.
 	Hash uint64
 	// Mod16, Mod10 and Mod256 are the shards with that many shards.
@@ -36,41 +36,41 @@ var ShardVectors = []ShardVector{
 // ShardOf calculates the shard of an object, as every client has to.
 //
 // params:
-//   - file: The file name, with or without its one optional leading slash. It need not be valid.
+//   - key: The partition key, with or without its one optional leading slash. It need not be valid.
 //   - shards: The shard count of the server.
 //
 // return:
 //   - int: The shard id.
-func ShardOf(file string, shards int) int {
-	return int(xxhash.Sum64String(strings.TrimPrefix(file, "/")) % uint64(shards))
+func ShardOf(key string, shards int) int {
+	return int(xxhash.Sum64String(strings.TrimPrefix(key, "/")) % uint64(shards))
 }
 
-// FileOn returns a file name that belongs to a shard.
+// KeyOn returns a key that belongs to a shard.
 //
 // params:
 //   - shard: The shard id, which must exist.
-//   - name: The start of the file name. Different names give different files.
+//   - name: The start of the key. Different names give different keys.
 //
 // return:
-//   - string: The file name, always the same for the same arguments.
-func (db *DB) FileOn(shard int, name string) string {
+//   - string: The key, always the same for the same arguments.
+func (db *DB) KeyOn(shard int, name string) string {
 	for number := 0; ; number++ {
-		if file := fmt.Sprintf("%s-%d", name, number); ShardOf(file, db.Shards) == shard {
-			return file
+		if key := fmt.Sprintf("%s-%d", name, number); ShardOf(key, db.Shards) == shard {
+			return key
 		}
 	}
 }
 
-// fileShard returns the shard of a request: that of its first fileName header. A request without that header goes where
+// keyShard returns the shard of a request: that of its first partitionKey header. A request without that header goes where
 // it would go with it, so that nothing else is wrong with it.
-func (db *DB) fileShard(msg *nats.Msg, file string) int {
-	if values := msg.Header["fileName"]; len(values) > 0 {
-		file = values[0]
+func (db *DB) keyShard(msg *nats.Msg, key string) int {
+	if values := msg.Header["partitionKey"]; len(values) > 0 {
+		key = values[0]
 	}
-	return ShardOf(file, db.Shards)
+	return ShardOf(key, db.Shards)
 }
 
-// OnShard sends the request to this shard, whether or not the file belongs there.
+// OnShard sends the request to this shard, whether or not the key belongs there.
 //
 // params:
 //   - shard: The shard id. It need not exist.
@@ -81,10 +81,10 @@ func OnShard(shard int) Option {
 	return func(db *DB, msg *nats.Msg) { msg.Subject = db.ShardSubject(shard) }
 }
 
-// OnWrongShard sends the request to the shard after the one that the file belongs to.
+// OnWrongShard sends the request to the shard after the one that the key belongs to.
 //
 // return:
 //   - Option: The change to apply to the request.
 func OnWrongShard() Option {
-	return func(db *DB, msg *nats.Msg) { msg.Subject = db.ShardSubject((db.fileShard(msg, "") + 1) % db.Shards) }
+	return func(db *DB, msg *nats.Msg) { msg.Subject = db.ShardSubject((db.keyShard(msg, "") + 1) % db.Shards) }
 }

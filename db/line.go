@@ -43,7 +43,7 @@ func sizeOfLineState(state lineState) int {
 // params:
 //   - ctx: Carries the deadline of the request
 //   - bucketName: The bucket of the line
-//   - key: The normalised file name
+//   - key: The normalised partition key
 //
 // return:
 //   - lineState: The state, with the position of the last object
@@ -92,7 +92,7 @@ func (s *Server) coldStart(ctx context.Context, bucketName, key string) (lineSta
 // params:
 //   - ctx: Carries the deadline of the request
 //   - bucketName: The bucket of the line
-//   - key: The normalised file name
+//   - key: The normalised partition key
 //   - start: A position that is known to exist, or 0
 //
 // return:

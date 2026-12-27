@@ -194,7 +194,7 @@ func TestShardCountSetting(t *testing.T) {
 				t.Fatalf("the server has %d shards, want %d", db.Shards, want)
 			}
 			bucket := db.NewBucket()
-			db.Write(bucket, db.FileOn(want-1, "last"), []byte("x")).IsAcknowledged()
+			db.Write(bucket, db.KeyOn(want-1, "last"), []byte("x")).IsAcknowledged()
 			db.Read(bucket, "last", harness.OnShard(want)).HasNoResponder()
 		})
 	}

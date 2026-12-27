@@ -447,13 +447,13 @@ func shardRequest(body string, headers ...string) *nats.Msg {
 }
 
 // writeRequest builds a point write for shard 0.
-func writeRequest(fileName, body string, headers ...string) *nats.Msg {
-	return shardRequest(body, append([]string{"type", "0", "bucketName", "bucket", "fileName", fileName}, headers...)...)
+func writeRequest(key, body string, headers ...string) *nats.Msg {
+	return shardRequest(body, append([]string{"type", "0", "bucketName", "bucket", "partitionKey", key}, headers...)...)
 }
 
 // readRequest builds a point read for shard 0.
-func readRequest(fileName string) *nats.Msg {
-	return shardRequest("", "type", "1", "bucketName", "bucket", "fileName", fileName)
+func readRequest(key string) *nats.Msg {
+	return shardRequest("", "type", "1", "bucketName", "bucket", "partitionKey", key)
 }
 
 // request sends a message and waits for the reply.

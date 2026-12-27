@@ -85,7 +85,7 @@ func BenchmarkDispatch(b *testing.B) {
 	server := benchmarkServer(b)
 	msg := benchmarkWrite()
 	headers, _ := ExtractShardOperationHeaders(msg)
-	queue := server.queues[workerIndex(headers.BucketName, headers.FileName, len(server.queues))]
+	queue := server.queues[workerIndex(headers.BucketName, headers.PartitionKey, len(server.queues))]
 	b.ReportAllocs()
 	for b.Loop() {
 		server.handleShardOperation(0, msg)

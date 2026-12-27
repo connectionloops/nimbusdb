@@ -17,12 +17,12 @@ const entryOverhead = 150
 // values cannot push everything else out.
 const largestShare = 8
 
-// Key names a cached value: the bucket and the normalised file name. The bucket is
-// part of it because the same file name in two buckets is two different objects.
+// Key names a cached value: the bucket and the normalised partition key. The bucket
+// is part of it because the same partition key in two buckets is two different objects.
 type Key struct {
 	// Bucket is the name of the bucket.
 	Bucket string
-	// Name is the normalised file name.
+	// Name is the normalised partition key.
 	Name string
 }
 

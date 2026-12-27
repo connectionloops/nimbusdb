@@ -42,10 +42,10 @@ func TestLeastNATSPermissions(t *testing.T) {
 	db := server.Connect()
 	bucket := db.NewBucket()
 	for shard := range db.Shards {
-		file := db.FileOn(shard, "f")
-		db.Write(bucket, file, []byte("allowed")).IsAcknowledged()
-		db.Read(bucket, file).Returns([]byte("allowed"))
-		db.LineWrite(bucket, file, []byte("allowed")).IsStoredAt(1)
+		key := db.KeyOn(shard, "f")
+		db.Write(bucket, key, []byte("allowed")).IsAcknowledged()
+		db.Read(bucket, key).Returns([]byte("allowed"))
+		db.LineWrite(bucket, key, []byte("allowed")).IsStoredAt(1)
 	}
 	line := harness.NumberedObjects(1, harness.MaxPageObjects)
 	db.Storage.PutLine(bucket, "longest-page", 1, line...)

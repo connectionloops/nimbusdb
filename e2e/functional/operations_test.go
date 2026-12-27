@@ -168,10 +168,10 @@ func TestFirstOfRepeatedHeadersCounts(t *testing.T) {
 		db.Read(bucket, "first", harness.Repeated("bucketName", bucket, other)).Returns([]byte("first"))
 		db.Read(bucket, "first", harness.Repeated("bucketName", other, bucket)).Returns([]byte("other bucket"))
 	})
-	t.Run("fileName", func(t *testing.T) {
+	t.Run("partitionKey", func(t *testing.T) {
 		db := db.For(t)
-		db.Read(bucket, "", harness.Repeated("fileName", "first", "second")).Returns([]byte("first"))
-		db.Read(bucket, "", harness.Repeated("fileName", "second", "first")).Returns([]byte("second"))
+		db.Read(bucket, "", harness.Repeated("partitionKey", "first", "second")).Returns([]byte("first"))
+		db.Read(bucket, "", harness.Repeated("partitionKey", "second", "first")).Returns([]byte("second"))
 	})
 	t.Run("overwrite", func(t *testing.T) {
 		db := db.For(t)
@@ -196,8 +196,8 @@ func TestUnneededPartsAreIgnored(t *testing.T) {
 	unknown := []harness.Option{
 		harness.With("Type", "9"), harness.With("OVERWRITE", "maybe"), harness.With("traceparent", "00-ab-cd-01"),
 		harness.With("nimbusStatus", "500"),
-		// These sound as if they could choose a shard. Only the file name does.
-		harness.With("partitionKey", "other"), harness.With("shardId", "0"), harness.With("Nats-Partition", "0"),
+		// These sound as if they could choose an object or a shard. Only the key does.
+		harness.With("fileName", "other"), harness.With("shardId", "0"), harness.With("Nats-Partition", "0"),
 	}
 	db.Write(bucket, "f", []byte("x"), unknown...).IsAcknowledged()
 	db.Read(bucket, "f", unknown...).Returns([]byte("x"))
@@ -302,7 +302,7 @@ func TestRequiredHeaders(t *testing.T) {
 	db := harness.OpenShared(t)
 	bucket := db.NewBucket()
 
-	for _, header := range []string{"type", "bucketName", "fileName"} {
+	for _, header := range []string{"type", "bucketName", "partitionKey"} {
 		t.Run("without "+header, func(t *testing.T) {
 			refusedOnEveryShard(db.For(t), bucket, "f", harness.Without(header))
 		})
@@ -315,12 +315,16 @@ func TestRequiredHeaders(t *testing.T) {
 			db.For(t).Read(bucket, "f", harness.With("type", unknown)).FailsWith(harness.BadRequest)
 		})
 	}
-	for right, wrong := range map[string]string{"type": "Type", "bucketName": "bucketname", "fileName": "FileName"} {
+	for right, wrong := range map[string]string{"type": "Type", "bucketName": "bucketname", "partitionKey": "PartitionKey"} {
 		t.Run("header names are case-sensitive: "+wrong, func(t *testing.T) {
 			// The value stays valid, so only the name can be the reason.
 			refusedOnEveryShard(db.For(t), bucket, "f", harness.Renamed(right, wrong))
 		})
 	}
+	t.Run("only the old header fileName", func(t *testing.T) {
+		// The key had this header before. There is no second name for it, so the request has no key.
+		refusedOnEveryShard(db.For(t), bucket, "f", harness.Renamed("partitionKey", "fileName"))
+	})
 	t.Run("overwrite is case-sensitive too", func(t *testing.T) {
 		db := db.For(t)
 		db.Write(bucket, "twice", []byte("1")).IsAcknowledged()
@@ -340,11 +344,11 @@ func TestShards(t *testing.T) {
 	bucket := db.NewBucket()
 
 	for shard := range db.Shards {
-		file := db.FileOn(shard, "shard")
-		db.Write(bucket, file, []byte(file)).IsAcknowledged()
-		db.Read(bucket, file).Returns([]byte(file))
-		db.LineWrite(bucket, file, []byte(file)).IsStoredAt(1)
-		db.LineRead(bucket, file).Holds([]byte(file)).EndsWith(2, true)
+		key := db.KeyOn(shard, "shard")
+		db.Write(bucket, key, []byte(key)).IsAcknowledged()
+		db.Read(bucket, key).Returns([]byte(key))
+		db.LineWrite(bucket, key, []byte(key)).IsStoredAt(1)
+		db.LineRead(bucket, key).Holds([]byte(key)).EndsWith(2, true)
 	}
 	db.LineWrite(bucket, "f", []byte("x"), harness.OnShard(db.Shards)).HasNoResponder()
 	db.LineRead(bucket, "f", harness.OnShard(db.Shards)).HasNoResponder()

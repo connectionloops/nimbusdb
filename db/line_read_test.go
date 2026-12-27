@@ -152,7 +152,7 @@ func TestExtractShardOperationHeaders_FromAndLimit(t *testing.T) {
 		}
 	}
 	for _, operationType := range []string{"0", "1", "2"} {
-		msg := shardRequest("", "type", operationType, "bucketName", "bucket", "fileName", "k", "from", "abc", "limit", "0")
+		msg := shardRequest("", "type", operationType, "bucketName", "bucket", "partitionKey", "k", "from", "abc", "limit", "0")
 		headers, err := ExtractShardOperationHeaders(msg)
 		if err != nil || headers.From != 0 || headers.Limit != 0 {
 			t.Errorf("type %s: from = %d, limit = %d, error = %v, want from and limit ignored", operationType, headers.From, headers.Limit, err)

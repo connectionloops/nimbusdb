@@ -11,7 +11,7 @@ import (
 
 // lineWriteRequest builds a line write for shard 0.
 func lineWriteRequest(key, body string, headers ...string) *nats.Msg {
-	return shardRequest(body, append([]string{"type", "2", "bucketName", "bucket", "fileName", key}, headers...)...)
+	return shardRequest(body, append([]string{"type", "2", "bucketName", "bucket", "partitionKey", key}, headers...)...)
 }
 
 // add writes an object to the line of a key and returns the position it got.
@@ -109,7 +109,7 @@ func (h *harness) settled(key string) {
 // lineReadRequest builds a line read for shard 0. headers are name, value pairs, for
 // example "from", "5", "limit", "10".
 func lineReadRequest(key string, headers ...string) *nats.Msg {
-	return shardRequest("", append([]string{"type", "3", "bucketName", "bucket", "fileName", key}, headers...)...)
+	return shardRequest("", append([]string{"type", "3", "bucketName", "bucket", "partitionKey", key}, headers...)...)
 }
 
 // linePage is what a client got for one line read.
