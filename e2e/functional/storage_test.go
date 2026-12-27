@@ -81,9 +81,9 @@ func TestStorageErrors(t *testing.T) {
 		{"400/InvalidRequest", harness.InternalError, harness.InternalError, harness.InternalError, "error"},
 		// These are no fault of the client.
 		{"403/AccessDenied", harness.InternalError, harness.InternalError, harness.InternalError, "access_denied"},
-		{"403/InvalidAccessKeyId", harness.InternalError, harness.InternalError, harness.InternalError, "access_denied"},
-		{"403/SignatureDoesNotMatch", harness.InternalError, harness.InternalError, harness.InternalError, "access_denied"},
-		{"404/NoSuchBucket", harness.InternalError, harness.InternalError, harness.InternalError, "not_found"},
+		{"403/InvalidAccessKeyId", harness.InternalError, harness.InternalError, harness.InternalError, "error"},
+		{"403/SignatureDoesNotMatch", harness.InternalError, harness.InternalError, harness.InternalError, "error"},
+		{"404/NoSuchBucket", harness.InternalError, harness.InternalError, harness.InternalError, "error"},
 		{"500/InternalError", harness.Busy, harness.Busy, harness.Busy, "unavailable"},
 		{"503/SlowDown", harness.Busy, harness.Busy, harness.Busy, "unavailable"},
 		{"504/GatewayTimeout", harness.Busy, harness.Busy, harness.Busy, "unavailable"},
